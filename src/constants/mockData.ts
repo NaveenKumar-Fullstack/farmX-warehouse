@@ -866,3 +866,346 @@ export const MOCK_STATUS_TRANSITIONS: StatusTransition[] = [
   {from: 'Delivered', to: 'Returned', event: 'Approved return received', role: 'Returns team'},
   {from: 'Returned', to: 'Quarantine', event: 'Return inspection hold', role: 'Quality team'},
 ];
+
+// ════════════════════════════════════════════════════════════════════════════
+// ORDER FULFILMENT OPERATIONS (W3.x screens) — one object, one key per screen.
+// The ops repository loads / saves each key whole (GET / PUT /wms/ops/<key>).
+// ════════════════════════════════════════════════════════════════════════════
+const opsAt = <T,>(a: readonly T[], i: number): T => a[i % a.length]!;
+const opsPad = (n: number, l = 2) => String(n).padStart(l, '0');
+const opsClock = (min: number) => {
+  const h = Math.floor(min / 60) % 24;
+  return `${opsPad(((h + 11) % 12) + 1)}:${opsPad(min % 60)} ${h < 12 ? 'AM' : 'PM'}`;
+};
+const OPS_FARMS = [
+  ['Green Valley Farm', 'Medchal, Hyd'], ['Sunrise Dairy', 'Kompally, Hyd'], ['Sai Poultry Farm', 'Shamirpet'], ['Krishna Feeds', 'Kukatpally'],
+  ['Lakshmi Farms', 'Medchal Sector 4'], ['Ranga Poultry', 'Shamirpet Outpost'], ['Shree Dairy', 'Kompally Cold Storage'], ['Anil Feeds', 'Bowenpally Market Yard'],
+  ['Venkatesh Dairy', 'Gajwel Agricultural Cluster'], ['Ramesh Dairy', 'Zaheerabad Express Lane'], ['Patel Agro Supplies', 'Nizamabad Hub'], ['Raju Poultry Farms', 'Siddipet'],
+] as const;
+
+// ── W3.08 FEFO stock allocation ─────────────────────────────────────────────
+const fefoBatch = (batch: string, expiry: string, bin: string, available: number, reserve: number) => ({batch, expiry, bin, available, reserve});
+const fefoItems = [
+  {sku: 'CF-20KG', name: 'Cattle Feed 20 Kg', ordered: 200, tone: '#16a34a', batches: [fefoBatch('CF240901', '2025-03-15', 'A-01-02', 120, 120), fefoBatch('CF240902', '2025-03-25', 'A-01-03', 100, 80), fefoBatch('CF240903', '2025-04-10', 'A-01-04', 300, 0)]},
+  {sku: 'MM-5KG', name: 'Mineral Mixture 5 Kg', ordered: 100, tone: '#ca8a04', batches: [fefoBatch('MM240811', '2025-02-28', 'B-02-01', 60, 60), fefoBatch('MM240812', '2025-03-30', 'B-02-02', 80, 40), fefoBatch('MM240901', '2025-05-12', 'B-02-05', 150, 0)]},
+  {sku: 'CT-1L', name: 'Cattle Tonic 1 L', ordered: 50, tone: '#0ea5e9', batches: [fefoBatch('CT240710', '2025-03-05', 'C-01-01', 70, 50), fefoBatch('CT240802', '2025-04-18', 'C-01-02', 90, 0)]},
+];
+
+// ── W3.09 order processing ──────────────────────────────────────────────────
+const OPS_OPERATORS: Record<string, [string, string][]> = {
+  Picking: [['Ravi K.', 'Zone Lead (North)'], ['Kiran M.', 'Picker · Zone B']],
+  Packing: [['Meena S.', 'Station 02 Packer'], ['Farida B.', 'Station 04 Packer']],
+  QC: [['Ajay P.', 'Quality Auditor'], ['Neha R.', 'QC Inspector']],
+  'Ready to Dispatch': [['Sanjay V.', 'Dock Marshall'], ['Arif S.', 'Dock Lead']],
+};
+const procRow = (id: string, tag: string, min: number, bay: string, customer: string, place: string, skus: number, stage: string, progress: number, note: string, operator: string, role: string, warehouse: string) => ({id, tag, time: opsClock(min), bay, customer, place, skus, stage, progress, note, operator, role, warehouse, date: 'Today'});
+const procNote = (stage: string, skus: number, p: number) => (stage === 'Picking' ? `${Math.round((skus * p) / 100)} of ${skus} picked` : stage === 'Packing' ? (p >= 100 ? 'Box 2/2 sealed' : 'Box 1/2 sealed') : stage === 'QC' ? 'Weight OK, Seal pass' : 'Staged Bay 03');
+const buildProcessing = () => {
+  const rows = [
+    procRow('ORD-25011846', 'Standard', 624, 'A4', 'Green Valley Farm', 'Medchal, Hyd • Tier 1 Hub', 5, 'Picking', 60, '3 of 5 picked', 'Ravi K.', 'Zone Lead (North)', 'CW01 Central'),
+    procRow('ORD-25011847', 'Priority', 648, 'B2', 'Sunrise Dairy', 'Kompally, Hyd • Cold Chain', 8, 'Packing', 100, 'Box 2/2 sealed', 'Meena S.', 'Station 02 Packer', 'CW01 Central'),
+    procRow('ORD-25011848', 'Batch', 675, 'C1', 'Sai Poultry Farm', 'Shamirpet • Feed Bulk', 4, 'QC', 75, 'Weight OK, Seal pass', 'Ajay P.', 'Quality Auditor', 'CW01 Central'),
+    procRow('ORD-25011849', 'Standard', 700, 'A1', 'Krishna Feeds', 'Kukatpally • Retail Wholesaler', 10, 'Ready to Dispatch', 100, 'Staged Bay 03', 'Sanjay V.', 'Dock Marshall', 'CW01 Central'),
+  ];
+  const plan: [string, number][] = [['Picking', 25], ['Packing', 17], ['QC', 11], ['Ready to Dispatch', 11]];
+  let n = 0;
+  for (const [stage, count] of plan)
+    for (let i = 0; i < count; i++, n++) {
+      const [customer, place] = opsAt(OPS_FARMS, n + 4);
+      const skus = 3 + (n % 9);
+      const p = stage === 'Picking' ? 20 + ((n * 13) % 70) : stage === 'QC' ? 25 + ((n * 17) % 70) : stage === 'Packing' ? (n % 2 ? 50 : 100) : 100;
+      const [op, role] = opsAt(OPS_OPERATORS[stage]!, n);
+      rows.push(procRow(`ORD-${25011850 + n}`, opsAt(['Standard', 'Priority', 'Batch', 'Standard'], n), 710 + n * 7, `${opsAt(['A', 'B', 'C'], n)}${1 + (n % 6)}`, customer, `${place} • ${opsAt(['Feed Bulk', 'Cold Chain', 'Retail', 'Tier 1 Hub'], n)}`, skus, stage, p, procNote(stage, skus, p), op, role, n % 3 === 2 ? 'WH02 Medchal' : 'CW01 Central'));
+    }
+  return rows;
+};
+
+// ── W3.11 delivered orders ──────────────────────────────────────────────────
+const delRow = (id: string, route: string, customer: string, place: string, qty: number, otp: string, date: string, time: string, onTime: boolean, warehouse: string) => ({id, route, customer, place, delivered: qty, ordered: qty, otp, date, time, onTime, status: 'Delivered', warehouse, receiver: `${customer.split(' ')[0]} (Farm Manager)`, weightKg: qty * 50});
+const buildDelivered = () => {
+  const rows = [
+    delRow('ORD-25011841', 'Route #HYD-MED-04', 'Lakshmi Farms', 'Medchal Sector 4, Hyderabad', 5, '4821', '2025-01-16', '04:30 PM', true, 'Central Warehouse'),
+    delRow('ORD-25011842', 'Route #HYD-SHP-01', 'Ranga Poultry', 'Shamirpet Outpost, Rangareddy', 8, '7705', '2025-01-16', '03:45 PM', true, 'Central Warehouse'),
+    delRow('ORD-25011843', 'Route #HYD-KMP-02', 'Shree Dairy', 'Kompally Cold Storage Unit 3', 10, '6628', '2025-01-16', '02:15 PM', true, 'Central Warehouse'),
+    delRow('ORD-25011844', 'Route #HYD-BPT-06', 'Anil Feeds', 'Bowenpally Market Yard Gate 2', 6, '9153', '2025-01-16', '01:10 PM', true, 'Central Warehouse'),
+    delRow('ORD-25011845', 'Route #HYD-GJW-05', 'Venkatesh Dairy', 'Gajwel Agricultural Cluster', 12, '5291', '2025-01-16', '11:40 AM', true, 'Central Warehouse'),
+  ];
+  for (let n = 0; n < 79; n++) {
+    const [customer, place] = opsAt(OPS_FARMS, n);
+    rows.push(delRow(`ORD-${25011840 - n}`, `Route #HYD-${opsAt(['MED', 'SHP', 'KMP', 'BPT', 'GJW'], n)}-${opsPad(1 + (n % 9))}`, customer, `${place}, Hyderabad`, 4 + (n % 10), String(1000 + ((n * 7919) % 9000)), `2025-01-${opsPad(16 + Math.floor(n / 10))}`, opsClock(540 + ((n * 37) % 540)), n % 23 !== 5, n % 4 === 3 ? 'Medchal Hub' : 'Central Warehouse'));
+  }
+  return rows;
+};
+
+// ── W3.12 fulfilled orders (settlement) ─────────────────────────────────────
+const fulRow = (id: string, ref: string, customer: string, place: string, tons: number, value: number, method: string, status: string, date: string, time: string, overdue: boolean, type: string) => ({id, ref, customer, place, tons, value, method, status, date, time, overdue, type});
+const buildFulfilled = () => {
+  const rows = [
+    fulRow('ORD-25011790', 'INV-88219 • CW01-D4', 'Green Valley Farm', 'Medchal Cluster #14 • Tier 1', 5, 24000, 'NEFT • Verified', 'Settled', '2025-01-17', '14:22 IST', false, 'Bank transfer'),
+    fulRow('ORD-25011791', 'INV-88220 • CW01-D2', 'Sunrise Dairy', 'Gajwel Agro Park • Direct', 8, 39500, 'UPI Auto-Debit', 'Settled', '2025-01-17', '11:05 IST', false, 'UPI'),
+    fulRow('ORD-25011792', 'PENDING-DISCREPANCY', 'Sai Poultry Farm', 'Secunderabad Ring • Bay 7', 10, 16800, 'Awaiting Driver Reciept', 'Pending', '2025-01-17', '09:40 IST', true, 'Credit'),
+    fulRow('ORD-25011793', 'INV-88212 • CW01-D1', 'Krishna Feeds', 'Shadnagar Industrial Belt', 6, 31200, 'Reconciled • RTGS', 'Settled', '2025-01-16', '18:45 IST', false, 'Bank transfer'),
+    fulRow('ORD-25011794', 'INV-88208 • CW01-D6', 'Ramesh Dairy', 'Zaheerabad Express Lane', 15, 48000, 'Paid In Advance', 'Settled', '2025-01-16', '15:10 IST', false, 'Advance'),
+  ];
+  const methods: [string, string][] = [['NEFT • Verified', 'Bank transfer'], ['UPI Auto-Debit', 'UPI'], ['Reconciled • RTGS', 'Bank transfer'], ['Paid In Advance', 'Advance']];
+  for (let n = 0; n < 357; n++) {
+    const [customer, place] = opsAt(OPS_FARMS, n + 2);
+    const pending = n < 43;
+    const [method, type] = pending ? [opsAt(['Awaiting Driver Reciept', 'Credit check', 'OTP lock'], n), 'Credit'] : opsAt(methods, n);
+    rows.push(fulRow(`ORD-${25011789 - n}`, pending ? 'PENDING-SETTLEMENT' : `INV-${88200 - n} • CW01-D${1 + (n % 6)}`, customer, place, 2 + (n % 14), 8000 + ((n * 1373) % 52000), method, pending ? 'Pending' : 'Settled', `2025-01-${opsPad(17 - Math.floor(n / 25))}`, `${opsPad(8 + (n % 11))}:${opsPad((n * 7) % 60)} IST`, pending && n < 11, type));
+  }
+  return rows;
+};
+
+// ── W3.10 order exceptions ──────────────────────────────────────────────────
+const exRow = (id: string, po: string, units: string, customer: string, place: string, type: string, title: string, detail: string, progress: number, date: string, time: string, status: string, critical: boolean) => ({id, po, units, customer, place, type, title, detail, progress, date, time, status, critical});
+const buildExceptions = () => {
+  const rows = [
+    exRow('ORD-25011832', 'PO-8849201', '8 Pallets', 'Green Valley Farm', 'Rangareddy Dist, TG', 'Shortage', 'SKU: FEED-001 (-2 Qty)', 'Required: 10 Qty • Available: 8 Qty in CW01', 0, '18 Jan 2025', '09:15 AM (Dock 03)', 'Open', true),
+    exRow('ORD-25011835', 'PO-8849288', '10 Bags', 'Sunrise Dairy Corp', 'Medchal Node, TG', 'Partial', '6 of 10 fulfilled', 'Balance 4 waiting on batch B-442', 60, '18 Jan 2025', '08:42 AM (Gate 01)', 'In Review', false),
+    exRow('ORD-25011836', 'PO-8849102', '2 Drums', 'Raju Poultry Farms', 'Siddipet, TG', 'Cancellation', 'Customer requested cancel', 'Staged at Bay 4. Requires return to bin.', 0, '17 Jan 2025', '05:20 PM', 'Closed', false),
+    exRow('ORD-25011837', 'PO-8849411', '15 Casks', 'Shakti Feeds Ltd', 'Hyderabad Outer Ring', 'Allocation Issue', 'Zero stock at assigned WH', 'Propose route transfer: CW01 → WH-02', 0, '17 Jan 2025', '03:10 PM', 'Open', true),
+    exRow('ORD-25011838', 'PO-8849774', '400 Ltr', 'Patel Agro Supplies', 'Nizamabad Hub', 'Shortage', 'Cold limit breached (+8.4°C)', 'Lot L-902 quarantined • Need replenishment', 0, '16 Jan 2025', '11:05 AM', 'Open', false),
+  ];
+  const plan: [string, number][] = [['Shortage', 10], ['Partial', 7], ['Cancellation', 3], ['Allocation Issue', 5]];
+  let n = 0;
+  for (const [type, count] of plan)
+    for (let i = 0; i < count; i++, n++) {
+      const [customer, place] = opsAt(OPS_FARMS, n);
+      const q = 4 + (n % 9);
+      const title = type === 'Shortage' ? `SKU: FEED-00${1 + (n % 5)} (-${1 + (n % 4)} Qty)` : type === 'Partial' ? `${q - 3} of ${q} fulfilled` : type === 'Cancellation' ? 'Customer requested cancel' : 'Zero stock at assigned WH';
+      const detail = type === 'Shortage' ? `Required: ${q} Qty • Available: ${q - 1 - (n % 4)} Qty in CW01` : type === 'Partial' ? `Balance 3 waiting on batch B-${440 + n}` : type === 'Cancellation' ? 'Staged at dock. Requires return to bin.' : `Propose route transfer: CW01 → WH-0${2 + (n % 2)}`;
+      rows.push(exRow(`ORD-${25011831 - n}`, `PO-88${49000 + n * 17}`, `${q} ${opsAt(['Bags', 'Pallets', 'Drums', 'Cans'], n)}`, customer, `${place}, TG`, type, title, detail, type === 'Partial' ? Math.round(((q - 3) / q) * 100) : 0, `${opsPad(16 - Math.floor(n / 9))} Jan 2025`, opsClock(480 + ((n * 41) % 540)), type === 'Cancellation' ? 'Closed' : n % 5 === 1 ? 'In Review' : 'Open', n % 6 === 0));
+    }
+  return rows;
+};
+
+// ── W3.13 available-to-promise ──────────────────────────────────────────────
+const atpRow = (sku: string, name: string, lot: string, icon: string, category: string, hub: string, zone: string, onHand: number, reserved: number, safety: number, pipeline: number, qc: number, sync: string) => ({id: sku, sku, name, lot, icon, category, hub, zone, onHand, reserved, safety, pipeline, qc, sync});
+const buildAtp = () => {
+  const rows = [
+    atpRow('FEED-001', 'Cattle Feed High-Protein (50kg)', 'LOT-CW-8841', 'sack', 'Cattle Feed', 'CW01 - Central', 'Bay 04 • Ambient Palletized', 8000, 1200, 500, 300, 0, 'Live'),
+    atpRow('FEED-002', 'Broiler Finisher Feed (25kg)', 'LOT-CW-9012', 'sack', 'Poultry Premix', 'CW01 - Central', 'Bay 02 • Ambient Silo Pack', 6000, 900, 300, 250, 50, 'Live'),
+    atpRow('RAW-005', 'Maize Grain Premium Grade 1 (Bulk)', 'LOT-RAW-4410', 'boxes', 'Raw Grains', 'CW01 - Central', 'Silo Tower A • Aerated', 10000, 2000, 400, 500, 130, 'Live'),
+    atpRow('MED-012', 'Bovine Immunoglob Booster (1L)', 'LOT-COLD-121', 'flask', 'Cold Vaccines', 'Medchal Hub', 'Cold Room CH-01 (4°C)', 3200, 450, 150, 100, 20, 'Live'),
+    atpRow('VACC-004', 'Newcastle Live Vaccine (100ml)', 'EXP: 28-MAR-2025', 'snow', 'Cold Vaccines', 'Medchal Hub', 'Freezer Vault -20°C', 850, 120, 50, 80, 10, 'Throttled'),
+  ];
+  const names: [string, string, string][] = [['Layer Mash Crumble (50kg)', 'Poultry Premix', 'sack'], ['Silage Bales Grade A', 'Raw Grains', 'boxes'], ['Calcium Liquid Feed (5L)', 'Cattle Feed', 'flask'], ['Mineral Mix Cattle (10kg)', 'Cattle Feed', 'vitamin'], ['IBD Gumboro Vaccine (1000d)', 'Cold Vaccines', 'syringe'], ['Soybean Meal 48% (Bulk)', 'Raw Grains', 'boxes']];
+  for (let n = 0; n < 137; n++) {
+    const [name, category, icon] = opsAt(names, n);
+    const onHand = 400 + ((n * 211) % 3600);
+    const hub = n % 3 === 2 ? 'Vijayawada Depot' : n % 3 === 1 ? 'Medchal Hub' : 'CW01 - Central';
+    rows.push(atpRow(`SKU-${opsPad(100 + n, 3)}`, name, `LOT-${opsAt(['CW', 'MH', 'VJ'], n)}-${5000 + n * 13}`, icon, category, hub, `Bay ${opsPad(1 + (n % 8))}`, onHand, Math.round(onHand * (0.08 + (n % 7) * 0.03)), 40 + (n % 6) * 25, (n % 4) * 60, (n % 9) * 6, n % 11 === 3 ? 'Throttled' : 'Live'));
+  }
+  return rows;
+};
+
+// ── W3.18 payment & credit ──────────────────────────────────────────────────
+const payRow = (id: string, inv: string, at: string, customer: string, custId: string, tier: string, amount: number, advance: number, kind: string, terms: string, termNote: string, util: number, limit: number, status: string, refund: boolean) => ({id, inv, at, customer, custId, tier, amount, advance, kind, terms, termNote, util, limit, status, refund});
+const buildPayments = () => {
+  const rows = [
+    payRow('ORD-25011846', 'INV-9912', '18 Jan, 10:45 AM', 'Hyderabad Rural Agri Co-op', 'FARMX-CUST-8021', 'Tier 2', 12400, 12400, 'Prepaid', 'Prepaid (Razorpay/UPI)', '', 0, 0, 'Cleared', false),
+    payRow('ORD-25011847', 'INV-9913', '18 Jan, 11:15 AM', 'Krishna Feeds Wholesaler', 'FARMX-CUST-3104', 'Tier 1 Dealer', 85000, 0, 'Locked', 'Credit 30-Day', 'Exceeds limit by ₹15,000', 107.5, 200000, 'Hold', false),
+    payRow('ORD-25011848', 'INV-9914', '18 Jan, 11:40 AM', 'Ranga Dairy Network', 'FARMX-CUST-4918', 'Tier 2', 36500, 0, 'Credit', 'Credit 15-Day', 'Due: 02 Feb 2025', 62, 100000, 'Approved', false),
+    payRow('ORD-25011849', 'INV-9915', '18 Jan, 12:05 PM', 'Lakshmi Poultry Farms', 'FARMX-CUST-9122', 'Tier 2', 120000, 60000, 'Split', 'Split (50% Adv + COD)', 'Pending Delivery OTP', 40, 150000, 'Partial', false),
+    payRow('ORD-25011850', 'INV-9916', '18 Jan, 12:40 PM', 'Venkatesh Dairy Producers', 'FARMX-CUST-7741', 'Tier 1', 48000, 0, 'Credit', 'Credit 30-Day', 'Due: 17 Feb 2025', 85, 300000, 'Approved', false),
+  ];
+  const plan: [string, number][] = [['Prepaid', 55], ['Credit', 26], ['Split', 11], ['Locked', 7]];
+  let n = 0;
+  for (const [kind, count] of plan)
+    for (let i = 0; i < count; i++, n++) {
+      const [customer] = opsAt(OPS_FARMS, n);
+      const limit = opsAt([100000, 150000, 200000, 300000], n);
+      const amount = 6000 + ((n * 2311) % 90000);
+      const util = kind === 'Prepaid' ? 0 : kind === 'Locked' ? 101 + (n % 12) : 20 + ((n * 7) % 70);
+      rows.push(payRow(`ORD-${25011851 + n}`, `INV-${9917 + n}`, `${opsPad(18 - Math.floor(n / 20))} Jan, ${opsClock(540 + ((n * 23) % 480))}`, customer, `FARMX-CUST-${1000 + ((n * 97) % 9000)}`, opsAt(['Tier 1', 'Tier 2', 'Tier 1 Dealer'], n), amount, kind === 'Prepaid' ? amount : kind === 'Split' ? Math.round(amount / 2) : 0, kind, kind === 'Prepaid' ? 'Prepaid (Razorpay/UPI)' : kind === 'Split' ? 'Split (50% Adv + COD)' : `Credit ${opsAt(['15', '30'], n)}-Day`, kind === 'Locked' ? 'Exceeds limit' : kind === 'Split' ? 'Pending Delivery OTP' : kind === 'Credit' ? `Due: ${opsPad(1 + (n % 27))} Feb 2025` : '', util, kind === 'Prepaid' ? 0 : limit, kind === 'Prepaid' ? 'Cleared' : kind === 'Locked' ? 'Hold' : kind === 'Split' ? 'Partial' : 'Approved', kind === 'Prepaid' && n < 2));
+    }
+  return rows;
+};
+
+// ── W3.17 scheduled & repeat orders ─────────────────────────────────────────
+const schRow = (id: string, customer: string, sub: string, node: string, product: string, qty: string, tons: number, recurrence: string, recurNote: string, next: string, nextNote: string, soon: boolean, payment: string, state: string, kind: string) => ({id, customer, sub, node, product, qty, tons, recurrence, recurNote, next, nextNote, soon, payment, state, kind});
+const buildScheduled = () => {
+  const rows = [
+    schRow('SCH-00123', 'Green Valley Farm', 'Zone 4 • Dairy Milk Run #12', 'Central WH CW01', 'Cattle Feed High Protein', '100 Bags', 5, 'Monthly', '(Every 1st)', '01 Feb 2025', 'T-5 Days', false, 'Auto-Debit NACH', 'Active', 'scheduled'),
+    schRow('SCH-00124', 'Lakshmi Dairy Cluster #14', 'Direct Bulk Tanker Line', 'Medchal Hub WH02', 'Silage Bales & Hay', '50 Bales', 3.2, 'Weekly', '(Mon)', '25 Jan 2025', 'Upcoming (24h)', true, 'Pre-approved Credit', 'Active', 'scheduled'),
+    schRow('SCH-00125', 'Krishna Feeds Co-op', 'North Corridor Hub #09', 'Central WH CW01', 'Mineral Booster Premix', '20 Bags', 1, 'Fortnightly', '(1st & 15th)', '01 Feb 2025', 'Scheduled', false, 'Auto-Debit NACH', 'Paused', 'scheduled'),
+    schRow('SCH-00126', 'Ranga Poultry Mega-Farm', 'Medak Broiler Complex', 'Shamshabad Depot', 'Broiler Starter Mash #01', '200 Bags', 10, '10-Day Cycle', '(Buffer Replenish)', '28 Jan 2025', 'T-3 Days', false, 'Pre-approved Credit', 'Active', 'scheduled'),
+    schRow('SCH-00127', 'Godavari Cattle Herd Co.', 'East Delta Section B', 'Central WH CW01', 'Lactation Pellet Blend', '80 Bags', 4, 'Weekly', '(Wed)', '29 Jan 2025', 'T-4 Days', false, 'Wallet Pre-funded', 'Active', 'scheduled'),
+  ];
+  const plan: [string, number][] = [['scheduled', 19], ['subscription', 18], ['history', 6]];
+  let n = 0;
+  for (const [kind, count] of plan)
+    for (let i = 0; i < count; i++, n++) {
+      const [customer, place] = opsAt(OPS_FARMS, n);
+      const bags = 20 + ((n * 15) % 180);
+      rows.push(schRow(`SCH-${opsPad(128 + n, 5)}`, customer, place, opsAt(['Central WH CW01', 'Medchal Hub WH02', 'Shamshabad Depot'], n), opsAt(['Cattle Feed High Protein', 'Layer Mash Crumble', 'Mineral Booster Premix', 'Broiler Starter Mash'], n), `${bags} Bags`, Math.round(bags * 0.05 * 10) / 10, opsAt(['Weekly', 'Monthly', 'Fortnightly', '10-Day Cycle'], n), opsAt(['(Mon)', '(Every 1st)', '(1st & 15th)', '(Buffer Replenish)'], n), `${opsPad(26 + (n % 6))} Jan 2025`, `T-${1 + (n % 6)} Days`, n % 7 === 0, opsAt(['Auto-Debit NACH', 'Pre-approved Credit', 'Wallet Pre-funded'], n), kind === 'history' ? opsAt(['Paused', 'Completed'], n) : 'Active', kind));
+    }
+  return rows;
+};
+
+// ── W3.19 bulk & direct-to-farm ─────────────────────────────────────────────
+const bulkRow = (id: string, slot: string, gate: string, farm: string, place: string, product: string, grade: string, tons: number, trucks: string, vehicle: string, carrier: string, loading: string, loadingNote: string, status: string, kind: string) => ({id, slot, gate, farm, place, product, grade, tons, trucks, vehicle, carrier, loading, loadingNote, status, kind});
+const buildBulk = () => {
+  const rows = [
+    bulkRow('BLK-2501007', '08:30', 'Gate 03', 'Sri Reddy Cattle Mega-Farms', 'Medchal Sector 4, TG', 'Maize Grain', 'Grade A Raw Bulk (Silage)', 30, '1 Multi-axle (30T)', 'AP 16 TX 8841', 'Balaji Heavy Haulers', 'Bay 04 Scale', 'Net: 30.12 T Verified', 'Dispatched', 'bulk'),
+    bulkRow('BLK-2501008', '09:15', 'Gate 01', 'Venkatesh Feeds Cooperative', 'Suryapet Direct Hub', 'Cattle Feed Mash', 'High Protein 24% (Pelletized)', 25, '1 Tipper (25T)', 'TS 08 UB 9920', 'Dedicated FarmX Fleet', 'Bay 01 Hopper', 'Telemetry Active (64 km/h)', 'In Transit', 'bulk'),
+    bulkRow('BLK-2501009', '11:00', 'Heavy Bay 02', 'Omega Dairy Agro-Complex', 'Nizamabad Dairy Corridor', 'Poultry Mash Pellets', 'Bulk Breeder Diet (Grade B)', 40, '2 Trucks (20T + 20T)', 'TS 07 UA 4410', 'Truck 2: Awaiting Driver', 'Bay 02 Conveyor', 'Tare: 14.20 T • Loading 60%', 'Pending Loading', 'bulk'),
+    bulkRow('BLK-2501010', '13:30', 'Unscheduled', 'Godavari Silo Facility', 'Rajahmundry East Hub', 'Soy Meal Extraction', 'Bulk De-oiled Cake 48%', 50, '2 Large Rakes (25T)', '', '', 'Awaiting Vehicle Entry', 'Tare unrecorded', 'Allocating Vehicle', 'bulk'),
+    bulkRow('BLK-2501011', '14:00', 'Weighbridge 01', 'Coastal Aqua Feeds Unit', 'Bhimavaram Coastal Line', 'Fish Meal Powder', 'Special Bulk Marine Mix', 20, '1 Multi-axle (20T)', 'AP 39 V 1109', 'Delta Express Fleet', 'Bay 03 Active Scale', 'Gross: 34.40 T Finalizing', 'Dispatched', 'bulk'),
+  ];
+  const plan: [string, number][] = [['bulk', 31], ['direct', 12], ['plan', 8]];
+  let n = 0;
+  for (const [kind, count] of plan)
+    for (let i = 0; i < count; i++, n++) {
+      const [farm, place] = opsAt(OPS_FARMS, n);
+      const tons = opsAt([20, 25, 30, 40, 15], n);
+      const status = opsAt(['Dispatched', 'In Transit', 'Pending Loading', 'Allocating Vehicle', 'Dispatched'], n);
+      const assigned = status !== 'Allocating Vehicle';
+      rows.push(bulkRow(`BLK-${2501012 + n}`, `${opsPad(8 + (n % 9))}:${opsAt(['00', '15', '30', '45'], n)}`, opsAt(['Gate 01', 'Gate 03', 'Heavy Bay 02', 'Weighbridge 01'], n), farm, `${place}, TG`, opsAt(['Maize Grain', 'Cattle Feed Mash', 'Soy Meal Extraction', 'Rice Bran'], n), opsAt(['Grade A Raw Bulk', 'High Protein 24%', 'Bulk De-oiled Cake 48%', 'Grade B'], n), tons, `1 ${opsAt(['Multi-axle', 'Tipper'], n)} (${tons}T)`, assigned ? `TS ${opsPad(5 + (n % 9))} UB ${4000 + n * 37}` : '', assigned ? opsAt(['Balaji Heavy Haulers', 'Dedicated FarmX Fleet', 'Delta Express Fleet'], n) : '', assigned ? `Bay 0${1 + (n % 4)} Scale` : 'Awaiting Vehicle Entry', assigned ? `Net: ${tons}.0${n % 9} T` : 'Tare unrecorded', status, kind));
+    }
+  return rows;
+};
+
+// ── W3.16 compliance ────────────────────────────────────────────────────────
+const compCheck = (type: string, law: string, rule: string, detail: string, status: string, doc: string) => ({type, law, rule, detail, status, doc});
+const compOrder = (id: string, client: string, place: string, account: string, skus: number, units: number, restricted: number, value: number, tag: string, status: string, cutoff: string, checks: ReturnType<typeof compCheck>[]) => ({id, client, place, account, skus, units, restricted, value, tag, status, cutoff, checks, note: ''});
+const COMP_TEMPLATE = [
+  compCheck('Veterinary Prescription', 'Drugs & Cosmetics Act (Sch. H1)', 'Antibiotic & Hormone Injections', 'Rx: R-VET-889104 by Dr. K. Rao • State Reg #TS-VET-2018 • Valid till 25 Feb 2025', 'Verified', 'Rx PDF'),
+  compCheck('Retailer Drug Licence', 'Form 20B / Form 21B Wholesale', 'Wholesale Drug Distribution Permit', 'Licence: DL-HYD-2022-9912 • Verified on State Drugs Portal • Valid: Dec 2027', 'Verified Auto', 'License'),
+  compCheck('Restricted Agrochemical Permit', 'Insecticide Act • Schedule 1 Compound', 'Organophosphate Sheep Dip (Diazinon 20%)', 'Quantity: 5 Litres (High Toxicity) • Mandatory Farmer End-User Declaration Missing', 'Pending Upload', 'Declaration'),
+  compCheck('Certificate of Analysis (COA)', 'Quality Assurance Lab Batch Clearance', 'Batch B24001 Potency & Heavy Metals', 'Report #QA-88201 • Clearance: 99.4% Purity • Tested by FarmX Central QC Labs • Passed', 'Cleared', 'COA'),
+];
+
+export const MOCK_OPS = {
+  fefo: {order: {id: 'FX-ORD-10456', status: 'New', customer: 'Ramesh Dairy Farm', pin: '411057', date: '26 Jan 2025', from: 'Central Warehouse (CW01)'}, reserved: false, items: fefoItems},
+  processing: {batch: 'Batch #B-9024 Live', rows: buildProcessing(), kpis: {velocity: '14.2 min', velocityDelta: '18% vs target', bayLoad: '82%', bayNote: 'Bays 01-04 active', pallets: '12 pallets awaiting morning fleet', qc: '99.4%', qcHold: 0}},
+  dispatch: {
+    id: 'ORD-25011847', status: 'Dispatched', picked: 'CW01 - Bay 4', gross: '12,480 kg', destination: 'Medchal Hub Node', partner: 'FarmX Logistics', driver: 'Ramesh Kumar', kyc: 'KYC PASS', phone: '+91 98765 43210', vehicle: 'TS 09 AB 4587',
+    config: '5 Ton Closed Container (Refrigerated)', assigned: '02:15 PM', assignedDate: '18 Jan 2025', gateOut: '02:35 PM', eta: '18 Jan 2025, 06:00 PM', speed: 42, remainingKm: 18, totalKm: 32, etaMins: 45,
+    corridor: 'NH-44 Express Corridor', route: ['HYD Central', 'Medchal Bypass', 'Gajwel Receiving Node'], routeIndex: 1, milestones: ['Medchal Toll Plaza', 'Medchal Node', 'Gajwel Receiving Node'], milestoneIndex: 0, milestoneMins: 12,
+    drivers: [['Ramesh Kumar', '+91 98765 43210', 'TS 09 AB 4587'], ['Suresh Yadav', '+91 99490 22118', 'TS 08 UB 9920'], ['Imran Pasha', '+91 90003 55721', 'AP 16 TX 8841']], log: [] as string[],
+  },
+  delivered: {rows: buildDelivered(), kpis: {today: 18, todayDelta: '+12% vs y’day', sla: '98.4%', slaTarget: 'Target: 95%', slaNote: '17/18 On- Schedule', pod: '100%', podNote: '18/18 Complete', otp: '100%', otpNote: 'Secure Handover'}},
+  fulfilled: {rows: buildFulfilled(), kpis: {processed: 362, processedToday: '+14 today', valuation: 8450000, pending: 924500}},
+  exceptions: {rows: buildExceptions(), sop: {title: 'Shortage Protocol FEFO-2025', body: 'Items reporting inventory deficits exceeding 15% must automatically trigger stock reallocation from North Satellite Node (WH-02) within a 45-minute dispatch SLA.', version: 'Protocol v3.4 Active'}, kpis: {shortageQty: '1,420 kg', shortageNew: '+3 since 08:00', partialAvg: '68% Avg', partialReady: '6 Ready to split', cancelRestock: '4 Orders', reroutes: 'WH-02 / WH-03'}},
+  routing: {
+    routed: '99.84%',
+    rules: [
+      {id: 'r1', name: 'PIN Based Allocation 1', tag: 'GEO-CORE', desc: 'Urban Hyderabad metro radial clusters', icon: 'target', conditions: ['PIN: 500001 – 500099', 'Radius ≤ 25 km'], primary: 'HYD-Central (CW01)', fallback: 'Next Nearest Node (WH-02)', enabled: true, pin: [500001, 500099], cold: false, minTons: 0},
+      {id: 'r2', name: 'Stock & SLA Rule', tag: 'TIME-CRITICAL', desc: 'Guaranteed same-day poultry & live animal feeds', icon: 'timer', conditions: ['Stock ≥ Order Qty', 'SLA ≤ 24h'], primary: 'Medchal Hub (WH-02)', fallback: 'Alternate Regional Hub', enabled: true, pin: [0, 0], cold: false, minTons: 0},
+      {id: 'r3', name: 'Cost Optimized Multi-Drop', tag: 'EXPENSE-CAP', desc: 'Automated freight cost bracket optimization', icon: 'receipt', conditions: ['Min Logistics Cost Target', 'Order Value < ₹50,000'], primary: 'Shamshabad Depot (WH-03)', fallback: 'Backup Node (WH-04)', enabled: true, pin: [0, 0], cold: false, minTons: 0},
+      {id: 'r4', name: 'Cold Chain Rule', tag: 'TEMP-CONTROL', desc: 'Vaccines, biological inoculants & frozen bovine semen', icon: 'snow', conditions: ['Cold Required = Yes', 'Temp Spec: 2°C – 8°C'], primary: 'Cold Hub Patancheru (CH-01)', fallback: 'Medchal Bio-Vault (BV-02)', enabled: true, pin: [0, 0], cold: true, minTons: 0},
+      {id: 'r5', name: 'Bulk-Feeds Direct Dispatch', tag: 'HEAVY-FREIGHT', desc: 'Concentrated cattle mash and maize silage bulk consignments', icon: 'truck', conditions: ['Consignment Load ≥ 1.0 Ton', 'Dock Type = Heavy Weighbridge'], primary: 'Central WH (Heavy Bay B)', fallback: 'Direct Mill Dispatch (FM-01)', enabled: true, pin: [0, 0], cold: false, minTons: 1},
+      {id: 'r6', name: 'Medchal-Agri Belt', tag: 'CLUSTER', desc: 'Specialized agrochemical & fertilizer retail shops', icon: 'grid', conditions: ['PIN: 501401 – 501450', 'Category: AgroChem'], primary: 'Medchal Agri-Hub (WH-02)', fallback: 'Central WH (CW01)', enabled: true, pin: [501401, 501450], cold: false, minTons: 0},
+      {id: 'r7', name: 'South Coastal Secondary Link', tag: 'DRAFT', desc: 'Vijayawada backup corridor test pilot', icon: 'swap', conditions: ['PIN: 520001 – 520015'], primary: 'Coastal WH-06', fallback: 'None (Quarantine Order)', enabled: false, pin: [520001, 520015], cold: false, minTons: 0},
+      {id: 'r8', name: 'Festival Surge Overflow', tag: 'DRAFT', desc: 'Sankranti peak overflow to satellite node', icon: 'chart', conditions: ['Daily Orders > 1,500'], primary: 'Shamshabad Depot (WH-03)', fallback: 'Central WH (CW01)', enabled: false, pin: [0, 0], cold: false, minTons: 0},
+    ],
+    nodes: [
+      {name: 'CW01 – Hyderabad Central', pct: 78, note: '1,240 pkts', tone: 'orange'},
+      {name: 'WH02 – Medchal Agri-Hub', pct: 54, note: '820 pkts', tone: 'blue'},
+      {name: 'WH03 – Shamshabad South', pct: 32, note: '410 pkts', tone: 'blue'},
+      {name: 'CH01 – Patancheru Cold Vault', pct: 89, note: 'Cold Saturated', tone: 'red'},
+    ],
+    steps: [
+      {n: '01', title: 'PIN Code Filter', body: 'Validates destination radial delivery zone', foot: 'STEP 1 PASSES', icon: 'target'},
+      {n: '02', title: 'Stock Check', body: 'On-hand ATP ≥ ordered item units', foot: 'STOCK ALLOCATED', icon: 'archive'},
+      {n: '03', title: 'SLA & Transit', body: 'Cut-off windows & vehicle turnaround', foot: 'TIME MATCH', icon: 'clock'},
+      {n: '04', title: 'Cold / Hazmat', body: 'Reefer truck availability & dock cold seal', foot: 'CAPABILITY VERIFIED', icon: 'snow'},
+      {n: '05', title: 'Optimal WH Node', body: 'Generates automated Pick-List manifest', foot: 'PICK RELEASED', icon: 'check'},
+    ],
+    fallback: [
+      {when: 'Primary node stock < order qty', then: 'Route to next nearest node with full ATP', node: 'WH-02 Medchal'},
+      {when: 'Cold node saturated (> 85%)', then: 'Divert to bio-vault with reefer pickup', node: 'BV-02 Medchal'},
+      {when: 'No rule matches the PIN', then: 'Zero-failure default node', node: 'CW01 Central'},
+      {when: 'All nodes short', then: 'Create backorder & notify customer', node: 'Backorder queue'},
+    ],
+    history: [
+      {at: '18 Jan 2025, 09:12', by: 'FM FarmX Admin', change: 'Cold Chain Rule fallback set to Medchal Bio-Vault (BV-02)'},
+      {at: '16 Jan 2025, 17:40', by: 'Ops Supervisor', change: 'South Coastal Secondary Link disabled (pilot paused)'},
+      {at: '12 Jan 2025, 11:05', by: 'FM FarmX Admin', change: 'Bulk-Feeds Direct Dispatch threshold lowered to 1.0 Ton'},
+    ],
+  },
+  split: {
+    order: {id: 'ORD-25011848', po: 'PO-8849201', customer: 'Kiran Poultry Farm', place: 'Shamirpet Hub, Rangared', sku: 'Cattle Feed 50kg', skuCode: 'FEED-001 • Grade A Pelletized', qty: 100, sla: '20-21 Jan 2025'},
+    strategy: 'Least Cost Multi-Hub', executed: false,
+    nodes: [
+      {code: 'CW01', name: 'CW01 – Central Warehouse (Main)', onHand: 60, distance: 'Origin', km: 0},
+      {code: 'WH02', name: 'WH-02 – Medchal Agri-Hub', onHand: 75, distance: '18 km from destination', km: 18},
+      {code: 'WH03', name: 'WH-03 – Shamshabad Depot', onHand: 120, distance: '46 km from destination', km: 46},
+    ],
+    legs: [
+      {id: 'L1', node: 'CW01', qty: 60, window: 'Immediate Same-Day', dispatch: '20 Jan 2025 • 02:00 PM Slot', slotNote: 'Slot Confirmed', fleet: 'FarmX Fleet (Truck TS 09 AB 4587)', dock: 'Dock Bay 04 • Driver: Ramesh K.', state: 'Ready to Pick', locked: false},
+      {id: 'L2', node: 'WH02', qty: 40, window: 'Next-Day Scheduled', dispatch: '21 Jan 2025 • 10:00 AM Slot', slotNote: 'ETA +18h', fleet: 'Regional Logistics Partner (3PL)', dock: 'Vehicle auto-dispatch on confirmation', state: 'Route Proposed', locked: false},
+    ],
+    checklist: [
+      {label: 'Min consignment threshold (≥ 1.0 MT) met', done: true},
+      {label: 'Farmer tele-consent logged for split drop', done: true},
+      {label: 'Batch FEFO integrity preserved across hubs', done: true},
+    ],
+    partial: Array.from({length: 8}, (_, i) => ({id: `ORD-${25011860 + i}`, customer: opsAt(OPS_FARMS, i)[0], shipped: 4 + i, ordered: 10 + i, status: i % 3 ? 'Awaiting balance' : 'Ready to split'})),
+    backorder: Array.from({length: 14}, (_, i) => ({id: `ORD-${25011880 + i}`, customer: opsAt(OPS_FARMS, i + 3)[0], sku: opsAt(['FEED-001', 'FEED-002', 'MIN-010', 'VACC-004'], i), qty: 10 + ((i * 7) % 40), eta: `${opsPad(21 + (i % 6))} Jan 2025`})),
+  },
+  atp: {rows: buildAtp(), synced: '2 mins ago', cartLeaseMins: 15, floorPct: 5, nodes: [{name: 'Central Warehouse (CW01)', sub: 'Primary Mother Hub', units: 15240, tone: '#c2410c'}, {name: 'Medchal Cold Hub (WH02)', sub: 'Specialized Pharma & Biotech', units: 6145, tone: '#2563eb'}, {name: 'Vijayawada Depo (WH03)', sub: 'Delta Coastal Feeder', units: 3195, tone: '#f59e0b'}]},
+  compliance: {
+    approvedArchive: 260, auditSla: '14m avg', portal: 'Live (TS-VET-REG)', active: 'ORD-25011846',
+    inspector: {name: 'Dr. Aisha Sheikh', title: 'Chief Regulatory Pharmacist', reg: 'Govt Reg: VET-HYD-0418', notes: 'Prescription verified with state veterinary registry (Dr. K. Rao confirmed validity). Organophosphate Schedule 1 declaration still awaited from the farm.'},
+    ledger: [{name: 'Ivermectin 10mg / ml Inj (50ml)', qty: '12 Vials', lot: 'Lot: B24001 • Exp: Nov 2026', state: 'Rx Cleared'}, {name: 'Diazinon 20% EC Dip Concentrated', qty: '6 Cans (5L)', lot: 'Lot: DZ-902 • Exp: Aug 2025', state: 'Permit Req'}],
+    queue: [
+      compOrder('ORD-25011846', 'Sri Sai Veterinary Care & Dairy Farm', 'Medchal Rural Hub', 'CL-7729', 4, 18, 2, 48200, 'ACTIVE CHECK', 'Pending', '18:30 Today', COMP_TEMPLATE),
+      compOrder('ORD-25011848', 'Godavari Agro Clinic', 'Rajahmundry', 'CL-5521', 6, 24, 1, 112500, 'RX VERIFIED', 'Pending', '19:00 Today', COMP_TEMPLATE.map((c, i) => ({...c, status: i === 2 ? 'Pending Upload' : c.status}))),
+      compOrder('ORD-25011851', 'Nagarjuna Animal Feed Hub', 'Guntur', 'CL-6610', 3, 9, 1, 32450, 'PERMIT EXPIRED', 'Pending', '20:00 Today', COMP_TEMPLATE.map((c, i) => ({...c, status: i === 1 ? 'Rejected' : i === 2 ? 'Pending Upload' : c.status, detail: i === 1 ? 'Licence DL-GNT-2019-1102 expired on 30 Dec 2024' : c.detail}))),
+      compOrder('ORD-25011853', 'Kavitha Dairy Co-op', 'Siddipet', 'CL-8803', 8, 30, 2, 64300, 'ACTIVE CHECK', 'Pending', '21:00 Today', COMP_TEMPLATE),
+      ...Array.from({length: 10}, (_, i) => compOrder(`ORD-${25011860 + i}`, opsAt(OPS_FARMS, i)[0], opsAt(OPS_FARMS, i)[1], `CL-${7000 + i * 31}`, 2 + (i % 5), 6 + i, i % 3 ? 1 : 0, 15000 + i * 4300, i % 3 ? 'ACTIVE CHECK' : 'RX VERIFIED', 'Pending', 'Tomorrow 10:00', COMP_TEMPLATE)),
+      ...Array.from({length: 6}, (_, i) => compOrder(`ORD-${25011800 + i}`, opsAt(OPS_FARMS, i + 4)[0], opsAt(OPS_FARMS, i + 4)[1], `CL-${6000 + i * 17}`, 3, 10, 1, 20000 + i * 2500, 'APPROVED', 'Approved', 'Released', COMP_TEMPLATE.map(c => ({...c, status: 'Verified'})))),
+      ...Array.from({length: 6}, (_, i) => compOrder(`ORD-${25011780 + i}`, opsAt(OPS_FARMS, i + 1)[0], opsAt(OPS_FARMS, i + 1)[1], `CL-${5000 + i * 23}`, 2, 6, 1, 9000 + i * 1800, 'FLAGGED', 'Rejected', 'Quarantined', COMP_TEMPLATE.map((c, j) => ({...c, status: j === 2 ? 'Rejected' : c.status})))),
+    ],
+  },
+  hold: {
+    id: 'ORD-25011852', po: 'PO-9912048', status: 'On Hold', reason: 'Customer Request', placed: '19 Jan 2025, 10:14 AM', hub: 'Central Warehouse (CW01)', client: 'Ranga Poultry Farms, Shamirpet', pickState: 'Locked',
+    customer: 'Ranga Poultry Farms', phone: '+91 98765 43210', address: 'Sy No. 124, Shamirpet Outpost, Rangareddy Dist, Telangana - 500078', landmark: 'Gate #2, Near Bio-Security Tank', postal: '500078', reschedule: '2025-01-22',
+    items: [
+      {sku: 'LF-050', name: 'Layer Feed 50kg', hsn: '230990', price: 1250, qty: 20, atp: 140},
+      {sku: 'MM-010', name: 'Mineral Mix Cattle 10kg', hsn: '230910', price: 650, qty: 10, atp: 85},
+      {sku: 'CL-005', name: 'Calcium Liquid Feed 5L', hsn: '300420', price: 850, qty: 5, atp: 32},
+    ],
+    catalogue: [
+      {sku: 'BS-040', name: 'Broiler Starter Crumble 40kg', hsn: '230990', price: 1480, qty: 1, atp: 60},
+      {sku: 'DCP-025', name: 'Dicalcium Phosphate 25kg', hsn: '283525', price: 920, qty: 1, atp: 74},
+      {sku: 'VP-010', name: 'Vitamin Premix 10kg', hsn: '230990', price: 2150, qty: 1, atp: 0},
+    ],
+    gstPct: 5, holdBy: 'FM FarmX Admin', holdAt: '19 Jan 2025, 11:30 AM', release: 'Auto: 21 Jan, 08:00 AM', holdExpiry: '2025-01-21T08:00', holdNote: 'Delivery date due to farm silo cleaning.',
+    audit: [
+      {title: 'Order status set to ON HOLD', by: 'By FM FarmX Admin • Reason: Silo Maintenance', at: '19 Jan, 11:30 AM', tone: 'amber'},
+      {title: 'Payment Confirmed', by: 'HDFC NetBanking (₹37,537.50) • Ref #TXN-99182', at: '19 Jan, 10:20 AM', tone: 'green'},
+      {title: 'Order Ingested', by: 'Placed via FarmX Partner Portal (WH CW01)', at: '19 Jan, 10:14 AM', tone: 'blue'},
+    ],
+  },
+  scheduled: {
+    rows: buildScheduled(), autoGen: '98.2%', tonnage: 142, tonnageMix: 'Dairy (68%) • Poultry (32%)', valuation48h: 214000,
+    demand: [{day: 'Mon', tons: 14}, {day: 'Tue', tons: 12}, {day: 'Wed', tons: 18}, {day: 'Thu', tons: 10}, {day: 'Fri', tons: 16}, {day: 'Sat', tons: 9}, {day: 'Sun', tons: 17}],
+    capacity: '64% utilisation for Bay D1-D4', nextRun: 'Today at 23:59 IST',
+    rules: [
+      {id: 'prehold', title: 'T-48h Inventory Pre-Hold', body: 'FEFO batch allocation auto-reserves stock to avoid storefront stockouts.', badge: 'Enabled', on: true},
+      {id: 'nach', title: 'Auto-Debit NACH Fallback', body: 'If pre-debit fails, trigger SMS alert + 12h grace window before dispatch halt.', badge: 'Auto', on: true},
+      {id: 'cluster', title: 'Cluster Route Aggregation', body: 'Merge deliveries under same PIN cluster into dedicated 5-Ton vehicles.', badge: 'Smart', on: true},
+    ],
+  },
+  bulk: {
+    rows: buildBulk(), kpis: {active: 36, activeNote: '+8 orders from 06:00', slot: '100% On-Slot', gross: 820, trucks: '41 Multi-axle / Tippers', target: 950, dispatched: 540, fulfilledPct: 65.8, trips: '27 Trips Active', pending: 280, unassigned: '14 Truckloads Unassigned'},
+    bays: [
+      {name: 'Bay 01 (Hopper A)', pct: 90, note: 'TS 08 UB 9920 • Discharging', state: ''},
+      {name: 'Bay 02 (Conveyor)', pct: 85, note: 'TS 07 UA 4410 • Loading 20T', state: ''},
+      {name: 'Bay 03 (Scale 1)', pct: 0, note: 'Available for next slot (11:30)', state: 'Free'},
+      {name: 'Bay 04 (Weighbridge)', pct: 100, note: 'AP 16 TX 8841 • Tare Recorded', state: 'Active Scale'},
+    ],
+    carriers: ['Balaji Heavy Haulers', 'Dedicated FarmX Fleet', 'Delta Express Fleet', 'Godavari Roadlines'],
+    corridor: {name: 'NH-44 Bypass Express', eta: '-12 min (No Toll Jam)', total: '420 km Total Transit', convoys: 3},
+  },
+  payments: {
+    rows: buildPayments(), period: 'Jan 2025 (FY24-25 Q4)', node: 'WH-01 Node',
+    kpis: {prepaid: 1840000, credit: 2480000, avgCredit: '68.4%', split: 412000, locked: 685000},
+    sla: [['Prepaid Webhook Clearance', '< 3 mins'], ['Credit Check Engine Latency', '180 ms'], ['Daily Settlement Batch', 'Scheduled 23:30 IST']],
+    guarantee: {id: 'SBI Bank Guarantee #BG-88219', collateral: 500000},
+  },
+};

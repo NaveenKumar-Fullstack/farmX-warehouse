@@ -1,6 +1,31 @@
 /** Sidebar (Figma order) and dashboard tabs. `icon` names map to components/ui/Icon. */
 export const SIDEBAR = [
-  {label: 'Dashboard', href: '/dashboard', icon: 'dashboard', match: ['/dashboard', '/alerts', '/search', '/orders']},
+  {label: 'Dashboard', href: '/dashboard', icon: 'dashboard', match: ['/dashboard', '/alerts', '/search']},
+  {
+    label: 'Order Fulfilment',
+    href: '/orders',
+    icon: 'cart',
+    children: [
+      {label: 'Fulfilment Dashboard', href: '/dashboard/orders'},
+      {label: 'New Orders', href: '/orders'},
+      {label: 'Warehouse Allocation', href: '/orders/FX-ORD-48291/allocate'},
+      {label: 'FEFO Stock Allocation', href: '/orders/fefo'},
+      {label: 'Assign Task', href: '/orders/FX-ORD-48291/task'},
+      {label: 'Order Processing', href: '/orders/processing'},
+      {label: 'Dispatched Orders', href: '/orders/dispatched/ORD-25011847'},
+      {label: 'Delivered Orders', href: '/orders/delivered'},
+      {label: 'Fulfilled Orders', href: '/orders/fulfilled'},
+      {label: 'Order Exceptions', href: '/orders/exceptions'},
+      {label: 'Routing Rules', href: '/orders/routing'},
+      {label: 'Available-to-Promise', href: '/orders/atp'},
+      {label: 'Split & Backorder', href: '/orders/split'},
+      {label: 'Order Hold & Edit', href: '/orders/hold'},
+      {label: 'Compliance Check', href: '/orders/compliance'},
+      {label: 'Scheduled Orders', href: '/orders/scheduled'},
+      {label: 'Payment & Credit', href: '/orders/payments'},
+      {label: 'Bulk & Direct-to-Farm', href: '/orders/bulk'},
+    ],
+  },
   {
     label: 'Gate & Weighbridge',
     href: '/gate',

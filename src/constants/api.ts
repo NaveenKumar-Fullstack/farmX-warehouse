@@ -37,5 +37,6 @@ export const ENDPOINTS = {
   EXCEPTIONS: '/wms/inventory/exceptions',
   SALES_ORDERS: '/wms/sales-orders',
   SALES_ORDER: (id: string) => `/wms/sales-orders/${encodeURIComponent(id)}`,
+  OPS: (key: string) => `/wms/ops/${encodeURIComponent(key)}`,
   MODULE: (slug: string) => `/wms/modules/${encodeURIComponent(slug)}`,
 } as const;
