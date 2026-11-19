@@ -356,7 +356,7 @@ export interface Reservation {
 }
 
 // ── Stock ledger (W4.0x screens: packs per batch × warehouse) ───────────────
-export type Ownership = 'Vendor-owned (SOR)' | 'FarmX-owned';
+export type Ownership = 'Vendor-owned (SOR)' | 'FarmX-owned' | 'Vendor-title (JIT)';
 export type QualityStatus = 'Released' | 'Partially held' | 'On hold';
 
 export interface StockRecord {
@@ -406,8 +406,9 @@ export interface OrderReservation {
 export interface StockMovement {
   id: string;
   at: string;
-  type: 'Received' | 'Put-away' | 'Reserved' | 'Picked' | 'Released' | 'QC hold' | 'Quarantined' | 'Transfer' | 'Adjustment';
+  type: 'Receipt' | 'Issue' | 'Transfer out' | 'Transfer in' | 'Return' | 'Adjustment' | 'Reserved' | 'Released' | 'QC hold' | 'Quarantined';
   recordId: string;
+  sku: string;
   batch: string;
   product: string;
   warehouse: string;
@@ -436,4 +437,109 @@ export interface CoaParam {
   spec: string;
   result: string;
   pass: boolean;
+}
+
+export type RestockStatus = 'Draft' | 'Pending approval' | 'Approved' | 'Rejected';
+export interface RestockLine {
+  recordId: string;
+  product: string;
+  sku: string;
+  warehouse: string;
+  available: number;
+  suggested: number;
+  qty: number;
+}
+export interface RestockRequest {
+  id: string;
+  type: 'Procurement' | 'Warehouse transfer';
+  destination: string;
+  /** Vendor for procurement, source warehouse for transfers. */
+  source: string;
+  requiredBy: string;
+  notes: string;
+  lines: RestockLine[];
+  status: RestockStatus;
+  createdOn: string;
+}
+
+// ── Sales orders: New Order → Warehouse Allocation → Fulfilment Task ────────
+export type OrderStage = 'New' | 'Paid' | 'Pending' | 'Unassigned';
+export type OrderRegion = 'UP' | 'MP';
+
+export interface SalesOrderItem {
+  sku: string;
+  name: string;
+  qty: number;
+  unit: string;
+  icon: string;
+}
+
+export interface FulfilmentTask {
+  operator: string;
+  priority: 'High' | 'Medium' | 'Low';
+  deadline: string;
+  checklist: boolean[];
+  assignedAt: string;
+}
+
+export interface SalesOrder {
+  id: string;
+  customer: string;
+  place: string;
+  state: string;
+  region: OrderRegion;
+  pin: string;
+  product: string;
+  pack: string;
+  productTone: string;
+  qty: number;
+  unit: string;
+  payment: 'Paid' | 'Pending';
+  warehouse?: string;
+  stage: OrderStage;
+  date: string;
+  items: SalesOrderItem[];
+  deliveryType: 'Normal Delivery' | 'Express Delivery';
+  task?: FulfilmentTask;
+}
+
+export interface AllocationCandidate {
+  code: string;
+  name: string;
+  type: string;
+  stock: 'All items available' | 'Partial stock';
+  distanceKm: number;
+  eta: string;
+  etaHint: string;
+  sameDay: boolean;
+  area: string;
+  cold: boolean;
+  /** Position on the region map (0–100). */
+  x: number;
+  y: number;
+}
+
+export interface PickLine {
+  sku: string;
+  name: string;
+  batch: string;
+  expiry: string;
+  bin: string;
+  pickQty: number;
+  unit: string;
+  available: number;
+  tone: string;
+}
+
+export interface StatusTransition {
+  from: string;
+  to: string;
+  event: string;
+  role: string;
+}
+export interface RuleProposal extends Omit<StatusTransition, 'event' | 'role'> {
+  id: string;
+  reason: string;
+  date: string;
+  status: 'Pending approval' | 'Approved' | 'Rejected';
 }

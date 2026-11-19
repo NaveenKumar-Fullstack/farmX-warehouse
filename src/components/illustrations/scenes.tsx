@@ -256,3 +256,21 @@ export function RouteMapArt({className}: {className?: string}) {
     </svg>
   );
 }
+
+/** Feed product thumbnail: grain sack with a bowl of pellets. `tone` tints the sack label. */
+export function ProductArt({className, tone = '#16a34a'}: {className?: string; tone?: string}) {
+  return (
+    <svg viewBox="0 0 64 64" className={className} role="img" aria-label="Feed product">
+      <ellipse cx="32" cy="57" rx="24" ry="4" fill="#000" opacity="0.12" />
+      <path d="M14 20 Q12 12 20 10 L44 10 Q52 12 50 20 L52 50 Q52 56 46 56 L18 56 Q12 56 12 50 Z" fill="#e8d6ad" stroke="#c7a873" />
+      <path d="M18 10 Q24 4 32 8 Q40 4 46 10" fill="none" stroke="#b08850" strokeWidth="2" />
+      <rect x="18" y="26" width="28" height="16" rx="3" fill={tone} />
+      <path d="M22 34 h20 M22 38 h12" stroke="#fff" strokeWidth="2" opacity="0.85" />
+      <ellipse cx="44" cy="52" rx="13" ry="5" fill="#8b5a2b" />
+      {[[38, 49], [42, 48], [46, 49], [50, 50], [40, 52], [45, 51], [48, 53]].map(([x, y], i) => (
+        <circle key={i} cx={x} cy={y} r="1.8" fill="#d9a441" />
+      ))}
+      <path d="M6 40 q6 -8 10 2" stroke="#4d7c0f" strokeWidth="2" fill="#65a30d" />
+    </svg>
+  );
+}

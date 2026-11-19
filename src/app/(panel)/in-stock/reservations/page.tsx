@@ -1,15 +1,20 @@
 'use client';
-import Link from 'next/link';
 import {useState} from 'react';
-import {OutlineBtn, Panel, StatTile, StockHeader, StockTabs, SubTabs, recordHref} from '@/components/stock/StockShell';
+import {X} from 'lucide-react';
+import {OutlineBtn, StatTile, StockHeader, StockTabs, recordHref} from '@/components/stock/StockShell';
 import {Modal} from '@/components/ui/Modal';
-import {Button, EmptyState, ErrorState, PageSkeleton} from '@/components/ui/primitives';
+import {Button, ErrorState, PageSkeleton} from '@/components/ui/primitives';
 import {cn, fmt, useResource} from '@/lib/hooks';
 import {warehouseRepository} from '@/repositories/warehouse.repository';
 import {toast} from '@/store';
 import type {OrderReservation, ReservationState} from '@/types';
 
-const STATE_TONE: Record<ReservationState, string> = {Reserved: 'bg-blue-soft text-blue', Picked: 'bg-green-soft text-green', Released: 'bg-muted text-ink-2'};
+const TABS: {id: ReservationState; label: string}[] = [
+  {id: 'Reserved', label: 'Active reservations'},
+  {id: 'Picked', label: 'Picked'},
+  {id: 'Released', label: 'Released history'},
+];
+const STATE_TONE: Record<ReservationState, string> = {Reserved: 'bg-green-soft text-green', Picked: 'bg-blue-soft text-blue', Released: 'bg-muted text-ink-2'};
 
 export default function ReservationsPage() {
   const res = useResource(warehouseRepository.ledger.all);
@@ -23,6 +28,7 @@ export default function ReservationsPage() {
   const rows = d.reservations.filter(r => r.state === tab);
   const packs = active.reduce((t, r) => t + r.qty, 0);
   const batches = new Set(active.map(r => r.recordId)).size;
+  const rec = view ? d.records.find(r => r.id === view.recordId) : undefined;
 
   const act = async (action: 'pick' | 'release') => {
     if (!view) return;
@@ -41,105 +47,158 @@ export default function ReservationsPage() {
 
   return (
     <div className="rise space-y-5">
-      <StockHeader crumb="Reserved Stock" title="Reserved Stock" subtitle="Review stock reserved for FarmX customer orders." action={<OutlineBtn href="/in-stock/overview">Stock overview</OutlineBtn>} />
+      <StockHeader crumb="Reserved Stock" title="Reserved Stock" badge="W4.05" subtitle="Review stock reserved for FarmX customer orders." action={<OutlineBtn href="/in-stock/overview">Stock overview</OutlineBtn>} />
       <StockTabs />
       <div className="grid gap-3 sm:grid-cols-3">
         <StatTile label="Reserved packs" value={packs} hint="All linked reservations" color="green" />
         <StatTile label="Reserved batches" value={batches} hint="Across selected warehouses" color="blue" />
-        <StatTile label="Stock release" value="Controlled" hint="Via OMS approval" color="orange" />
+        <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
+          <p className="text-[0.84rem] text-ink-2">Stock release</p>
+          <p className="mt-1 text-[1.75rem] leading-tight font-bold tracking-tight text-[#5f6b66] dark:text-ink-2">Controlled</p>
+          <p className="text-[0.78rem] text-ink-3">Via OMS approval</p>
+        </div>
       </div>
-      <SubTabs
-        tabs={[
-          {id: 'Reserved', label: 'Active reservations', count: active.length},
-          {id: 'Picked', label: 'Picked', count: d.reservations.filter(r => r.state === 'Picked').length},
-          {id: 'Released', label: 'Released history', count: d.reservations.filter(r => r.state === 'Released').length},
-        ]}
-        value={tab}
-        onChange={setTab}
-      />
-      <Panel title={tab === 'Reserved' ? 'Active reservations' : tab === 'Picked' ? 'Picked orders' : 'Released history'} action={<OutlineBtn href="/in-stock/all">Back to stock</OutlineBtn>}>
-        {rows.length ? (
-          <div className="thin-scroll overflow-x-auto">
+
+      <section className="overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
+        <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
+          <div role="tablist" className="no-scrollbar flex flex-1 gap-1 overflow-x-auto">
+            {TABS.map(t => (
+              <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)} className={cn('shrink-0 rounded-lg px-3.5 py-2 text-[0.88rem] font-medium', tab === t.id ? 'brand-gradient text-white' : 'text-ink-2 hover:bg-muted')}>
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <OutlineBtn href="/in-stock/all">Back to stock</OutlineBtn>
+        </div>
+        {tab !== 'Reserved' ? <h2 className="px-5 pt-5 pb-3 text-[1.05rem] font-semibold">{tab === 'Picked' ? 'Picked reservations' : 'Released history'}</h2> : null}
+        <div className="thin-scroll overflow-x-auto">
+          {tab === 'Reserved' ? (
             <table className="w-full min-w-[860px] text-left text-[0.9rem]">
-              <thead className="bg-surface-2 text-[0.86rem] font-semibold">
+              <thead className="bg-surface-2 text-[0.74rem] font-semibold tracking-[0.04em] text-ink-2 uppercase">
                 <tr>
-                  <th className="px-3 py-3 pl-5">Order ID</th>
-                  <th className="px-3 py-3">Product</th>
-                  <th className="px-3 py-3">Warehouse</th>
-                  <th className="px-3 py-3">Batch / bin</th>
-                  <th className="px-3 py-3">Reserved qty</th>
-                  <th className="px-3 py-3">Status</th>
-                  <th className="px-3 py-3 pr-5">Action</th>
+                  <th className="px-3 py-3.5 pl-5">Order ID</th>
+                  <th className="px-3 py-3.5">Product Name</th>
+                  <th className="px-3 py-3.5">Warehouse</th>
+                  <th className="px-3 py-3.5">Batch / Bin</th>
+                  <th className="px-3 py-3.5 text-center">Reserved Qty</th>
+                  <th className="px-3 py-3.5 text-center">Status</th>
+                  <th className="px-3 py-3.5 pr-5 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
                 {rows.map(r => (
                   <tr key={r.id} className="hover:bg-surface-2">
-                    <td className="px-3 py-3.5 pl-5">{r.orderId}</td>
-                    <td className="px-3 py-3.5 font-semibold">{r.product}</td>
+                    <td className="px-3 py-3.5 pl-5 font-medium">{r.orderId}</td>
+                    <td className="px-3 py-3.5">{r.product}</td>
                     <td className="px-3 py-3.5">{r.warehouse}</td>
                     <td className="px-3 py-3.5">
                       {r.batch} / {r.bin}
                     </td>
-                    <td className="px-3 py-3.5">{fmt(r.qty)}</td>
-                    <td className="px-3 py-3.5">
-                      <span className={cn('rounded-md px-2 py-0.5 text-[0.78rem] font-semibold', STATE_TONE[r.state])}>{r.state}</span>
+                    <td className="px-3 py-3.5 text-center font-bold">{fmt(r.qty)}</td>
+                    <td className="px-3 py-3.5 text-center">
+                      <span className={cn('rounded-md px-2 py-0.5 text-[0.76rem] font-semibold', STATE_TONE[r.state])}>{r.state}</span>
                     </td>
-                    <td className="px-3 py-3.5 pr-5">
-                      <OutlineBtn onClick={() => setView(r)}>View reservation</OutlineBtn>
+                    <td className="px-3 py-3.5 pr-5 text-right">
+                      <Button size="sm" onClick={() => setView(r)}>
+                        View reservation
+                      </Button>
                     </td>
                   </tr>
                 ))}
+                {!rows.length ? (
+                  <tr>
+                    <td colSpan={7} className="py-14 text-center text-ink-2">
+                      No records match your selection.
+                    </td>
+                  </tr>
+                ) : null}
               </tbody>
             </table>
-          </div>
-        ) : (
-          <EmptyState title={tab === 'Reserved' ? 'No active reservations' : `Nothing ${tab.toLowerCase()} yet`} />
-        )}
-      </Panel>
+          ) : (
+            <table className="w-full min-w-[640px] text-left text-[0.9rem]">
+              <thead className="bg-surface-2 text-[0.86rem] font-semibold">
+                <tr>
+                  <th className="px-3 py-3 pl-7">Order ID</th>
+                  <th className="px-3 py-3">Product</th>
+                  <th className="px-3 py-3">Quantity</th>
+                  <th className="px-3 py-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {rows.map(r => (
+                  <tr key={r.id}>
+                    <td className="px-3 py-3.5 pl-7 font-medium">{r.orderId}</td>
+                    <td className="px-3 py-3.5">
+                      {r.product} <span className="text-[0.8rem] text-ink-3">· {r.warehouse}</span>
+                    </td>
+                    <td className="px-3 py-3.5">{fmt(r.qty)}</td>
+                    <td className="px-3 py-3.5">
+                      <span className={cn('rounded-md px-2 py-0.5 text-[0.76rem] font-semibold', STATE_TONE[r.state])}>{r.state}</span>
+                      {r.closedOn ? <span className="ml-2 text-[0.8rem] text-ink-3">{r.closedOn}</span> : null}
+                    </td>
+                  </tr>
+                ))}
+                {!rows.length ? (
+                  <tr>
+                    <td colSpan={4} className="py-16 text-center text-ink-2">
+                      No records match your selection.
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
 
-      <Modal open={!!view} onClose={() => !busy && setView(null)} label="Reservation" className="max-w-md p-6">
-        {view ? (
+      <Modal open={!!view} onClose={() => !busy && setView(null)} label="Reservation" className="max-w-[580px] p-6 sm:p-8">
+        {view && rec ? (
           <>
-            <div className="flex items-center gap-3">
-              <p className="flex-1 text-[1.2rem] font-semibold">{view.orderId}</p>
-              <span className={cn('rounded-md px-2 py-0.5 text-[0.78rem] font-semibold', STATE_TONE[view.state])}>{view.state}</span>
+            <div className="flex items-start gap-3">
+              <div className="flex-1">
+                <p className="text-[1.45rem] font-bold tracking-tight">Reservation {view.orderId}</p>
+                <p className="text-[0.86rem] text-ink-2">FarmX · In-stock Management</p>
+              </div>
+              <button onClick={() => setView(null)} aria-label="Close" className="grid size-9 place-items-center rounded-full bg-surface-2 hover:bg-muted">
+                <X size={16} />
+              </button>
             </div>
-            <dl className="mt-4 space-y-2.5 text-[0.9rem]">
+            <dl className="mt-7 grid grid-cols-2 gap-x-8 gap-y-5">
               {(
                 [
-                  ['Customer', view.customer],
-                  ['Product', view.product],
+                  ['SKU', rec.sku],
+                  ['Product', rec.product],
                   ['Warehouse', view.warehouse],
-                  ['Batch / bin', `${view.batch} / ${view.bin}`],
-                  ['Quantity', `${fmt(view.qty)} packs`],
-                  ['Reserved on', view.reservedOn],
-                  ...(view.closedOn ? [[view.state === 'Picked' ? 'Picked on' : 'Released on', view.closedOn]] : []),
-                ] as [string, string][]
+                  ['Batch', view.batch],
+                  ['Bin', view.bin],
+                  ['Available', fmt(rec.available)],
+                  ['Reserved', fmt(view.qty)],
+                  ['Ownership', rec.ownership],
+                ] as const
               ).map(([k, v]) => (
-                <div key={k} className="flex justify-between gap-3 border-b border-line pb-2">
-                  <dt className="text-ink-2">{k}</dt>
-                  <dd className="text-right font-semibold">{v}</dd>
+                <div key={k}>
+                  <dt className="text-[0.74rem] font-semibold tracking-[0.06em] text-ink-2 uppercase">{k}</dt>
+                  <dd className="mt-1 font-semibold">{v}</dd>
                 </div>
               ))}
             </dl>
-            <Link href={recordHref(view.recordId)} className="mt-3 inline-block text-[0.86rem] font-semibold text-brand hover:underline">
-              Open batch {view.batch} →
-            </Link>
-            {view.state === 'Reserved' ? (
-              <div className="mt-5 grid grid-cols-2 gap-3">
-                <Button variant="outline" loading={busy === 'release'} disabled={!!busy} onClick={() => act('release')}>
-                  Release stock
-                </Button>
-                <Button loading={busy === 'pick'} disabled={!!busy} onClick={() => act('pick')}>
-                  Mark picked
-                </Button>
+            <div className="mt-8 flex flex-wrap items-center gap-3">
+              <div className="flex flex-1 gap-3 text-[0.86rem]">
+                <button disabled={!!busy} onClick={() => act('pick')} className="font-semibold text-blue hover:underline disabled:opacity-50">
+                  {busy === 'pick' ? 'Picking…' : 'Mark picked'}
+                </button>
+                <button disabled={!!busy} onClick={() => act('release')} className="font-semibold text-red hover:underline disabled:opacity-50">
+                  {busy === 'release' ? 'Releasing…' : 'Release stock'}
+                </button>
+                <a href={recordHref(view.recordId)} className="font-semibold text-ink-2 hover:text-brand">
+                  Open batch
+                </a>
               </div>
-            ) : (
-              <Button className="mt-5 w-full" variant="outline" onClick={() => setView(null)}>
-                Close
+              <Button variant="outline" onClick={() => setView(null)}>
+                Cancel
               </Button>
-            )}
+              <Button onClick={() => setView(null)}>Done</Button>
+            </div>
           </>
         ) : null}
       </Modal>

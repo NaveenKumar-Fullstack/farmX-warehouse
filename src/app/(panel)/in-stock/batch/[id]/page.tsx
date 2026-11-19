@@ -3,13 +3,15 @@ import {useParams} from 'next/navigation';
 import {useEffect, useMemo, useState} from 'react';
 import QRCode from 'qrcode';
 import {CheckCircle2, ChevronLeft, ChevronRight, Download, XCircle} from 'lucide-react';
+import {ProductArt} from '@/components/illustrations/scenes';
+import {MovementDetails, MovementTable} from '@/components/stock/Movements';
 import {OutlineBtn, Panel, StatTile, StockHeader, StockTabs, SubTabs} from '@/components/stock/StockShell';
 import {Modal} from '@/components/ui/Modal';
 import {Button, EmptyState, ErrorState, PageSkeleton} from '@/components/ui/primitives';
 import {cn, fmt, useResource} from '@/lib/hooks';
 import {downloadBlob, makePdf} from '@/lib/pdf';
 import {warehouseRepository} from '@/repositories/warehouse.repository';
-import type {StockRecord} from '@/types';
+import type {StockMovement, StockRecord} from '@/types';
 
 type Tab = 'overview' | 'qr' | 'coa' | 'moves';
 type UnitState = 'Available' | 'Reserved' | 'QC hold' | 'Damaged' | 'Quarantined';
@@ -46,6 +48,7 @@ export default function BatchDetailsPage() {
   const [page, setPage] = useState(1);
   const [unitState, setUnitState] = useState<'all' | UnitState>('all');
   const [qr, setQr] = useState<{serial: string; svg: string} | null>(null);
+  const [move, setMove] = useState<StockMovement | null>(null);
   const d = res.data;
   const units = useMemo(() => (d ? unitsOf(d.record) : []), [d]);
   const filtered = units.filter(u => unitState === 'all' || u.state === unitState);
@@ -73,15 +76,16 @@ export default function BatchDetailsPage() {
 
   return (
     <div className="rise space-y-5">
-      <StockHeader noCrumb crumb="Batch Details" title="Batch Details" badge="W4.04" subtitle="Trace a batch from receipt to its storage location and quality record." action={<OutlineBtn href="/in-stock/overview">Stock overview</OutlineBtn>} />
+      <StockHeader crumb="Batch Details" title="Batch Details" badge="W4.04" subtitle="Trace a batch from receipt to its storage location and quality record." action={<OutlineBtn href="/in-stock/overview">Stock overview</OutlineBtn>} />
       <StockTabs />
 
       <Panel>
         <div className="flex flex-wrap items-center gap-3 border-b border-line px-6 py-5">
+          <ProductArt className="size-12 shrink-0" tone={r.category === 'Feed' ? '#16a34a' : '#2563eb'} />
           <h2 className="flex-1 text-[1.15rem] font-semibold">
             {r.product} · {r.batch}
           </h2>
-          <OutlineBtn href="/in-stock/all">Back to product</OutlineBtn>
+          <OutlineBtn href={`/in-stock/product/${encodeURIComponent(r.sku)}`}>Back to product</OutlineBtn>
         </div>
         <div className="grid gap-x-10 gap-y-5 px-6 py-6 sm:grid-cols-2">
           <Field label="Consignment number" value={r.cn} />
@@ -192,9 +196,16 @@ export default function BatchDetailsPage() {
 
         {tab === 'coa' ? (
           <div className="p-6">
+            <h3 className="mb-4 text-[1.15rem] font-semibold">Quality &amp; certificate</h3>
+            <div className="grid gap-x-10 gap-y-4 sm:grid-cols-2">
+              <Field label="COA reference" value={d.coa?.certificate ?? `COA-${r.batch}`} />
+              <Field label="Certificate status" value="Sample reference only" />
+              <Field label="Quality review" value={r.quality === 'Released' ? 'All units released' : r.quality === 'On hold' ? 'Batch on hold' : 'Some units on hold'} />
+            </div>
+            <p className="mt-5 rounded-xl border border-green/30 bg-green-soft px-4 py-3 text-[0.88rem] text-[#166534] dark:text-green">The live certificate must come from the approved quality system. No actual certificate is supplied in this demo.</p>
             {d.coa ? (
               <>
-                <div className="mb-4 flex flex-wrap items-center gap-3">
+                <div className="mt-6 mb-4 flex flex-wrap items-center gap-3">
                   <div className="flex-1">
                     <h3 className="text-[1.15rem] font-semibold">{d.coa.certificate}</h3>
                     <p className="text-[0.86rem] text-ink-2">
@@ -236,34 +247,14 @@ export default function BatchDetailsPage() {
         ) : null}
 
         {tab === 'moves' ? (
-          <div className="p-6">
-            <h3 className="mb-4 text-[1.15rem] font-semibold">Movement history</h3>
-            {d.movements.length ? (
-              <ol className="relative space-y-4 border-l-2 border-line pl-5">
-                {d.movements.map(m => (
-                  <li key={m.id} className="relative">
-                    <span className={cn('absolute top-1.5 -left-[27px] size-3 rounded-full ring-4 ring-surface', m.qty < 0 ? 'bg-red' : 'bg-green')} />
-                    <p className="flex flex-wrap items-center gap-2">
-                      <b>{m.type}</b>
-                      <span className={cn('font-mono text-[0.86rem] font-semibold', m.qty < 0 ? 'text-red' : 'text-green')}>
-                        {m.qty > 0 ? '+' : ''}
-                        {fmt(m.qty)}
-                      </span>
-                      <span className="text-[0.84rem] text-ink-3">{m.at}</span>
-                    </p>
-                    <p className="text-[0.86rem] text-ink-2">
-                      {m.ref} · by {m.by}
-                    </p>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <EmptyState title="No movements yet" />
-            )}
+          <div className="pt-6">
+            <h3 className="mb-4 px-6 text-[1.15rem] font-semibold">Batch movement history</h3>
+            <MovementTable rows={d.movements.slice().sort((a, b) => b.at.localeCompare(a.at))} onDetails={setMove} />
           </div>
         ) : null}
       </Panel>
 
+      <MovementDetails m={move} onClose={() => setMove(null)} />
       <Modal open={!!qr} onClose={() => setQr(null)} label="QR unit" className="max-w-xs p-5 text-center">
         {qr ? (
           <>

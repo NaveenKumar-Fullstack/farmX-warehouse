@@ -8,6 +8,7 @@ import * as M from '@/constants/mockData';
 import {clone, get, mock, mockDb, pick, post, wait} from './http';
 import {inventory} from './inventory.repository';
 import {ledger} from './ledger.repository';
+import {orders} from './orders.repository';
 import {receiving} from './receiving.repository';
 import type {GateDraft, GateShipment, GateStatus, GateVehicle, WeighPhase, Weighment} from '@/types';
 
@@ -135,7 +136,7 @@ export const warehouseRepository = {
       ENDPOINTS.OVERVIEW,
     ),
   stock: () => pick({kpis: M.MOCK_STOCK_KPIS, nodes: M.MOCK_WAREHOUSES.slice(0, 5), category: M.MOCK_STOCK_CATEGORY, trend: M.MOCK_STOCK_TREND}, ENDPOINTS.STOCK),
-  fulfilment: () => pick({stages: M.MOCK_FULFIL_STAGES, trend: M.MOCK_FULFIL_TREND, rate: M.MOCK_FULFIL_RATE, orders: M.MOCK_ORDERS.slice(0, 3), note: M.MOCK_DOCK_NOTE}, ENDPOINTS.FULFILMENT),
+  fulfilment: () => pick({stages: M.MOCK_FULFIL_STAGES, kpis: M.MOCK_FULFIL_KPIS, trend: M.MOCK_FULFIL_TREND, rate: M.MOCK_FULFIL_RATE, statusMix: M.MOCK_ORDER_STATUS_MIX, performance: M.MOCK_WAREHOUSE_PERFORMANCE, orders: M.MOCK_ORDERS.slice(0, 3), note: M.MOCK_DOCK_NOTE}, ENDPOINTS.FULFILMENT),
   roleHome: (role: string) => pick({profile: {...M.MOCK_ROLE_PROFILE, role}, tasks: M.MOCK_ROLE_TASKS, ownership: M.MOCK_OWNERSHIP_CARDS, pickList: M.MOCK_PICK_LIST, scanner: M.MOCK_SCANNER}, ENDPOINTS.ROLE_HOME, {role}),
   ownership: () => pick({cards: M.MOCK_OWNERSHIP_CARDS, mix: M.MOCK_OWNERSHIP_MIX, ageing: M.MOCK_AGEING, vendors: M.MOCK_VENDORS, liability: M.MOCK_SOR_LIABILITY, vendorTotal: M.MOCK_VENDOR_TOTAL}, ENDPOINTS.OWNERSHIP),
   sla: () => pick({kpis: M.MOCK_SLA_KPIS, trend: M.MOCK_SLA_TREND, breaches: M.MOCK_SLA_BREACHES, table: M.MOCK_KPI_TABLE, hubs: M.MOCK_HUBS}, ENDPOINTS.SLA),
@@ -152,6 +153,7 @@ export const warehouseRepository = {
   receiving,
   inventory,
   ledger,
+  sales: orders,
   module: (slug: string) => {
     const m = M.MOCK_MODULES.find(x => x.slug === slug);
     if (isMockMode()) return m ? mock(m) : Promise.reject(new Error('Module not found'));

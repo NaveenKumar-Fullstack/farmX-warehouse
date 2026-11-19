@@ -7,7 +7,7 @@
  * `src/repositories/warehouse.repository.ts`, which returns this data in mock
  * mode and calls the API (`src/constants/api.ts`) once NEXT_PUBLIC_API_BASE_URL is set.
  */
-import type {AlertRow, Batch, CoaParam, OrderReservation, StockException, StockMovement, StockRecord, GateActivity, GateDoc, GateDraft, GateItem, GateKpi, GateShipment, GateTrackStep, GateVehicle, Kpi, QrLabelItem, Receipt, RecvItem, Reservation, Sku, Variance, ModulePage, Notification, OpsTile, Order, PickTask, SeriesPoint, Slice, User, Vendor, Warehouse} from '@/types';
+import type {StatusTransition, AlertRow, AllocationCandidate, OrderRegion, OrderStage, PickLine, SalesOrder, SalesOrderItem, Batch, CoaParam, OrderReservation, StockException, StockMovement, StockRecord, GateActivity, GateDoc, GateDraft, GateItem, GateKpi, GateShipment, GateTrackStep, GateVehicle, Kpi, QrLabelItem, Receipt, RecvItem, Reservation, Sku, Variance, ModulePage, Notification, OpsTile, Order, PickTask, SeriesPoint, Slice, User, Vendor, Warehouse} from '@/types';
 
 export const MOCK_USER: User = {id: 'u1', name: 'Aisha', role: 'Warehouse Manager', email: 'aisha@farmx.in', initials: 'A'};
 
@@ -647,10 +647,10 @@ export const MOCK_ALLOCATION_POLICY = 'Reserved stock is held for its sales orde
 export const MOCK_STOCK_RECORDS: StockRecord[] = [
   {id: 'rec-1', product: 'Layer Feed 50 kg', sku: 'LF-050', brand: 'NutriFarm', vendor: 'ABC Feeds', category: 'Feed', warehouse: 'Mother Warehouse – Eluru', batch: 'LF-2608', bin: 'A-01-01', cn: 'CN-260801', mfg: '2026-08-12', expiry: '2027-01-15', receiptDate: '2026-08-20', onHand: 215, available: 160, reserved: 40, qcHold: 10, damaged: 0, quarantined: 5, minimum: 50, ownership: 'Vendor-owned (SOR)', quality: 'Partially held', uom: 'Packs', monthlyUse: 180},
   {id: 'rec-2', product: 'Layer Feed 50 kg', sku: 'LF-050', brand: 'NutriFarm', vendor: 'ABC Feeds', category: 'Feed', warehouse: 'Tanuku C&F', batch: 'LF-2609', bin: 'A-02-03', cn: 'CN-260914', mfg: '2026-09-05', expiry: '2027-03-20', receiptDate: '2026-09-12', onHand: 47, available: 25, reserved: 20, qcHold: 0, damaged: 2, quarantined: 0, minimum: 50, ownership: 'Vendor-owned (SOR)', quality: 'Released', uom: 'Packs', monthlyUse: 60},
-  {id: 'rec-3', product: 'Mineral Mix 25 kg', sku: 'MM-025', brand: 'AgroLife', vendor: 'AgroLife Nutrition', category: 'Supplements', warehouse: 'Mother Warehouse – Eluru', batch: 'MM-2610', bin: 'B-01-02', cn: 'CN-261003', mfg: '2026-10-01', expiry: '2027-06-30', receiptDate: '2026-10-08', onHand: 300, available: 240, reserved: 60, qcHold: 0, damaged: 0, quarantined: 0, minimum: 80, ownership: 'FarmX-owned', quality: 'Released', uom: 'Packs', monthlyUse: 140},
-  {id: 'rec-4', product: 'Mineral Mix 25 kg', sku: 'MM-025', brand: 'AgroLife', vendor: 'AgroLife Nutrition', category: 'Supplements', warehouse: 'Nuzvid C&F', batch: 'MM-2610', bin: 'B-02-01', cn: 'CN-261003', mfg: '2026-10-01', expiry: '2027-06-30', receiptDate: '2026-10-11', onHand: 90, available: 80, reserved: 10, qcHold: 0, damaged: 0, quarantined: 0, minimum: 40, ownership: 'FarmX-owned', quality: 'Released', uom: 'Packs', monthlyUse: 45},
-  {id: 'rec-5', product: 'Vitamin Premix 10 kg', sku: 'VP-010', brand: 'VetCare', vendor: 'VetCare Pharma', category: 'Supplements', warehouse: 'Anaparthy C&F', batch: 'VP-2609', bin: 'C-01-02', cn: 'CN-260922', mfg: '2026-09-02', expiry: '2027-02-28', receiptDate: '2026-09-18', onHand: 20, available: 0, reserved: 15, qcHold: 0, damaged: 0, quarantined: 5, minimum: 50, ownership: 'Vendor-owned (SOR)', quality: 'On hold', uom: 'Packs', monthlyUse: 70},
-  {id: 'rec-6', product: 'Cattle Feed 50 kg', sku: 'CF-050', brand: 'NutriFarm', vendor: 'ABC Feeds', category: 'Feed', warehouse: 'Nuzvid C&F', batch: 'CF-2610', bin: 'A-03-01', cn: 'CN-261009', mfg: '2026-10-04', expiry: '2027-04-15', receiptDate: '2026-10-15', onHand: 215, available: 180, reserved: 35, qcHold: 0, damaged: 0, quarantined: 0, minimum: 60, ownership: 'FarmX-owned', quality: 'Released', uom: 'Packs', monthlyUse: 120},
+  {id: 'rec-3', product: 'Mineral Mix 25 kg', sku: 'MM-025', brand: 'AgroLife', vendor: 'AgroLife Nutrition', category: 'Supplements', warehouse: 'Mother Warehouse – Eluru', batch: 'MM-2610', bin: 'B-01-02', cn: 'CN-261003', mfg: '2026-10-01', expiry: '2027-06-30', receiptDate: '2026-10-08', onHand: 300, available: 240, reserved: 60, qcHold: 0, damaged: 0, quarantined: 0, minimum: 50, ownership: 'FarmX-owned', quality: 'Released', uom: 'Packs', monthlyUse: 140},
+  {id: 'rec-4', product: 'Mineral Mix 25 kg', sku: 'MM-025', brand: 'AgroLife', vendor: 'AgroLife Nutrition', category: 'Supplements', warehouse: 'Nuzvid C&F', batch: 'MM-2610', bin: 'B-02-01', cn: 'CN-261003', mfg: '2026-10-01', expiry: '2027-06-30', receiptDate: '2026-10-11', onHand: 90, available: 80, reserved: 10, qcHold: 0, damaged: 0, quarantined: 0, minimum: 50, ownership: 'FarmX-owned', quality: 'Released', uom: 'Packs', monthlyUse: 45},
+  {id: 'rec-5', product: 'Vitamin Premix 10 kg', sku: 'VP-010', brand: 'VetCare', vendor: 'VetCare Pharma', category: 'Supplements', warehouse: 'Anaparthy C&F', batch: 'VP-2609', bin: 'C-01-02', cn: 'CN-260922', mfg: '2026-09-02', expiry: '2027-02-28', receiptDate: '2026-09-18', onHand: 20, available: 0, reserved: 15, qcHold: 0, damaged: 0, quarantined: 5, minimum: 50, ownership: 'Vendor-title (JIT)', quality: 'On hold', uom: 'Packs', monthlyUse: 70},
+  {id: 'rec-6', product: 'Cattle Feed 50 kg', sku: 'CF-050', brand: 'NutriFarm', vendor: 'ABC Feeds', category: 'Feed', warehouse: 'Nuzvid C&F', batch: 'CF-2610', bin: 'A-03-01', cn: 'CN-261009', mfg: '2026-10-04', expiry: '2027-04-15', receiptDate: '2026-10-15', onHand: 215, available: 180, reserved: 35, qcHold: 0, damaged: 0, quarantined: 0, minimum: 50, ownership: 'Vendor-owned (SOR)', quality: 'Released', uom: 'Packs', monthlyUse: 120},
 ];
 
 export const MOCK_ORDER_RESERVATIONS: OrderReservation[] = [
@@ -660,25 +660,15 @@ export const MOCK_ORDER_RESERVATIONS: OrderReservation[] = [
   {id: 'res-27', orderId: 'FX-10027', recordId: 'rec-4', product: 'Mineral Mix 25 kg', warehouse: 'Nuzvid C&F', batch: 'MM-2610', bin: 'B-02-01', qty: 10, customer: 'Nuzvid Agro Stores', state: 'Reserved', reservedOn: '2026-11-25'},
   {id: 'res-28', orderId: 'FX-10028', recordId: 'rec-5', product: 'Vitamin Premix 10 kg', warehouse: 'Anaparthy C&F', batch: 'VP-2609', bin: 'C-01-02', qty: 15, customer: 'Coastal Aqua Feeds', state: 'Reserved', reservedOn: '2026-11-26'},
   {id: 'res-29', orderId: 'FX-10029', recordId: 'rec-6', product: 'Cattle Feed 50 kg', warehouse: 'Nuzvid C&F', batch: 'CF-2610', bin: 'A-03-01', qty: 35, customer: 'Lakshmi Dairy Farm', state: 'Reserved', reservedOn: '2026-11-26'},
-  {id: 'res-18', orderId: 'FX-10018', recordId: 'rec-1', product: 'Layer Feed 50 kg', warehouse: 'Mother Warehouse – Eluru', batch: 'LF-2608', bin: 'A-01-01', qty: 30, customer: 'Sai Ram Poultry, Eluru', state: 'Picked', reservedOn: '2026-11-20', closedOn: '2026-11-22'},
-  {id: 'res-19', orderId: 'FX-10019', recordId: 'rec-6', product: 'Cattle Feed 50 kg', warehouse: 'Nuzvid C&F', batch: 'CF-2610', bin: 'A-03-01', qty: 25, customer: 'Lakshmi Dairy Farm', state: 'Picked', reservedOn: '2026-11-21', closedOn: '2026-11-23'},
-  {id: 'res-12', orderId: 'FX-10012', recordId: 'rec-3', product: 'Mineral Mix 25 kg', warehouse: 'Mother Warehouse – Eluru', batch: 'MM-2610', bin: 'B-01-02', qty: 20, customer: 'Krishna Dairy Coop', state: 'Released', reservedOn: '2026-11-15', closedOn: '2026-11-18'},
 ];
 
 export const MOCK_STOCK_MOVEMENTS: StockMovement[] = [
-  {id: 'mv-1', at: '2026-08-20 09:40', type: 'Received', recordId: 'rec-1', batch: 'LF-2608', product: 'Layer Feed 50 kg', warehouse: 'Mother Warehouse – Eluru', qty: 260, ref: 'CN-260801', by: 'Suresh B.'},
-  {id: 'mv-2', at: '2026-08-20 11:05', type: 'Put-away', recordId: 'rec-1', batch: 'LF-2608', product: 'Layer Feed 50 kg', warehouse: 'Mother Warehouse – Eluru', qty: 260, ref: 'Bin A-01-01', by: 'Ravi K.'},
-  {id: 'mv-3', at: '2026-11-22 16:20', type: 'Picked', recordId: 'rec-1', batch: 'LF-2608', product: 'Layer Feed 50 kg', warehouse: 'Mother Warehouse – Eluru', qty: -30, ref: 'FX-10018', by: 'Picker 04'},
-  {id: 'mv-4', at: '2026-11-23 10:10', type: 'QC hold', recordId: 'rec-1', batch: 'LF-2608', product: 'Layer Feed 50 kg', warehouse: 'Mother Warehouse – Eluru', qty: 10, ref: 'QC-1182 moisture re-test', by: 'QA Lab'},
-  {id: 'mv-5', at: '2026-11-23 10:12', type: 'Quarantined', recordId: 'rec-1', batch: 'LF-2608', product: 'Layer Feed 50 kg', warehouse: 'Mother Warehouse – Eluru', qty: 5, ref: 'Torn bags', by: 'Aisha'},
-  {id: 'mv-6', at: '2026-11-24 09:00', type: 'Reserved', recordId: 'rec-1', batch: 'LF-2608', product: 'Layer Feed 50 kg', warehouse: 'Mother Warehouse – Eluru', qty: 40, ref: 'FX-10024', by: 'OMS'},
-  {id: 'mv-7', at: '2026-09-12 12:30', type: 'Received', recordId: 'rec-2', batch: 'LF-2609', product: 'Layer Feed 50 kg', warehouse: 'Tanuku C&F', qty: 120, ref: 'CN-260914', by: 'Tanuku desk'},
-  {id: 'mv-8', at: '2026-10-08 14:00', type: 'Received', recordId: 'rec-3', batch: 'MM-2610', product: 'Mineral Mix 25 kg', warehouse: 'Mother Warehouse – Eluru', qty: 400, ref: 'CN-261003', by: 'Suresh B.'},
-  {id: 'mv-9', at: '2026-10-10 08:45', type: 'Transfer', recordId: 'rec-4', batch: 'MM-2610', product: 'Mineral Mix 25 kg', warehouse: 'Nuzvid C&F', qty: 100, ref: 'TR-0921 from Mother WH', by: 'Transfer desk'},
-  {id: 'mv-10', at: '2026-11-18 15:30', type: 'Released', recordId: 'rec-3', batch: 'MM-2610', product: 'Mineral Mix 25 kg', warehouse: 'Mother Warehouse – Eluru', qty: -20, ref: 'FX-10012 cancelled', by: 'OMS'},
-  {id: 'mv-11', at: '2026-11-21 13:15', type: 'Quarantined', recordId: 'rec-5', batch: 'VP-2609', product: 'Vitamin Premix 10 kg', warehouse: 'Anaparthy C&F', qty: 5, ref: 'Seal broken', by: 'Anaparthy desk'},
-  {id: 'mv-12', at: '2026-11-23 17:40', type: 'Picked', recordId: 'rec-6', batch: 'CF-2610', product: 'Cattle Feed 50 kg', warehouse: 'Nuzvid C&F', qty: -25, ref: 'FX-10019', by: 'Picker 02'},
-  {id: 'mv-13', at: '2026-11-25 11:00', type: 'Adjustment', recordId: 'rec-2', batch: 'LF-2609', product: 'Layer Feed 50 kg', warehouse: 'Tanuku C&F', qty: -2, ref: 'Damaged in handling', by: 'Tanuku desk'},
+  {id: 'mv-1', at: '2026-11-17 09:20', type: 'Receipt', recordId: 'rec-1', sku: 'LF-050', batch: 'LF-2608', product: 'Layer Feed 50 kg', warehouse: 'Mother Warehouse – Eluru', qty: 40, ref: 'CN-260801', by: 'Suresh B.'},
+  {id: 'mv-2', at: '2026-11-17 10:15', type: 'Issue', recordId: 'rec-3', sku: 'MM-025', batch: 'MM-2610', product: 'Mineral Mix 25 kg', warehouse: 'Mother Warehouse – Eluru', qty: -20, ref: 'FX-10025', by: 'Picker 04'},
+  {id: 'mv-3', at: '2026-11-16 15:10', type: 'Transfer out', recordId: 'rec-1', sku: 'LF-050', batch: 'LF-2609', product: 'Layer Feed 50 kg', warehouse: 'Mother Warehouse – Eluru', qty: -25, ref: 'TR-0041', by: 'Transfer desk'},
+  {id: 'mv-4', at: '2026-11-16 17:45', type: 'Transfer in', recordId: 'rec-2', sku: 'LF-050', batch: 'LF-2609', product: 'Layer Feed 50 kg', warehouse: 'Tanuku C&F', qty: 25, ref: 'TR-0041', by: 'Tanuku desk'},
+  {id: 'mv-5', at: '2026-11-15 11:05', type: 'Return', recordId: 'rec-5', sku: 'VP-010', batch: 'VP-2609', product: 'Vitamin Premix 10 kg', warehouse: 'Anaparthy C&F', qty: 5, ref: 'RT-0012', by: 'Anaparthy desk'},
+  {id: 'mv-6', at: '2026-11-14 14:20', type: 'Adjustment', recordId: 'rec-2', sku: 'LF-050', batch: 'LF-2609', product: 'Layer Feed 50 kg', warehouse: 'Tanuku C&F', qty: -2, ref: 'ADJ-0019', by: 'Tanuku desk'},
 ];
 
 /** COA test results per product (certificate of analysis). */
@@ -727,3 +717,152 @@ export const MOCK_EXCEPTION_INSIGHTS = [
   {id: 'coa', title: 'Auto COA Verification', body: '3 inbound items cleared with minor variance reports.', icon: 'clipboard', tone: 'blue' as const},
 ];
 export const MOCK_EXCEPTION_RESOLUTIONS = ['Adjust stock to physical count', 'Write off (damaged / expired)', 'Return to vendor', 'Accept variance (vendor credit note)', 'Move to quarantine'];
+
+/** Restock planning: demo target stock per warehouse × batch (packs). */
+export const MOCK_RESTOCK_TARGET = 150;
+export const MOCK_RESTOCK_NOTE = 'Suggested quantities are illustrative: target stock minus available stock. Review confirmed inbound and demand before approval.';
+export const MOCK_OWNERSHIP_NOTE = 'Legal title and settlement triggers require client confirmation. Ownership is recorded per stock record.';
+export const MOCK_MOVEMENT_NOTE = 'Historical sample transactions · not an opening-to-closing reconciliation';
+
+// ── Order Fulfilment dashboard (KPI + status + warehouse performance view) ──
+export const MOCK_FULFIL_KPIS = [
+  {id: 'new', label: 'New Orders', value: '436', delta: '+12%', hint: 'vs yesterday', icon: 'receipt', tone: 'green' as const, href: '/orders?tab=New'},
+  {id: 'pending', label: 'Pending Fulfilment', value: '212', delta: '+8%', hint: 'vs yesterday', icon: 'box', tone: 'amber' as const, href: '/orders?tab=Pending'},
+  {id: 'ready', label: 'Ready to Dispatch', value: '168', delta: '+15%', hint: 'vs yesterday', icon: 'truck', tone: 'orange' as const, href: '/dispatch'},
+  {id: 'delivered', label: 'Delivered Today', value: '1,024', delta: '+10%', hint: 'vs yesterday', icon: 'check', tone: 'green' as const, href: '/alerts/orders'},
+  {id: 'rate', label: 'Fulfilment Rate', value: '96.8%', delta: '+2.1%', hint: 'vs last 7 days', icon: 'chart', tone: 'green' as const, href: '/dashboard/sla'},
+];
+/** Order status mix; slices add up to the total in the centre. */
+export const MOCK_ORDER_STATUS_MIX = [
+  {label: 'New Orders', value: 286, color: '#16a34a'},
+  {label: 'Picking', value: 312, color: '#ea580c'},
+  {label: 'Packing', value: 265, color: '#2563eb'},
+  {label: 'Allocated / In Process', value: 200, color: '#f59e0b'},
+  {label: 'Delivered', value: 777, color: '#0f8a5f'},
+];
+export const MOCK_WAREHOUSE_PERFORMANCE = [
+  {name: 'Central Warehouse – Nagpur', type: 'Central', total: 820, fulfilled: 792, pending: 28, avgHrs: 6.2},
+  {name: 'C&F – Indore', type: 'C&F', total: 320, fulfilled: 310, pending: 10, avgHrs: 6.8},
+  {name: 'C&F – Bhopal', type: 'C&F', total: 274, fulfilled: 262, pending: 12, avgHrs: 7.1},
+  {name: 'C&F – Jabalpur', type: 'C&F', total: 226, fulfilled: 214, pending: 12, avgHrs: 7.5},
+];
+
+// ── Sales orders (New Order list) ───────────────────────────────────────────
+const ORDER_CUSTOMERS = [
+  {customer: 'Shivam Dairy Farm', place: 'Meerut', state: 'Uttar Pradesh', pin: '250001'},
+  {customer: 'Gokul Cattle Farm', place: 'Hapur', state: 'Uttar Pradesh', pin: '245101'},
+  {customer: 'Shree Ram Dairy', place: 'Bulandshahr', state: 'Uttar Pradesh', pin: '203001'},
+  {customer: 'Kisan Dairy Farm', place: 'Aligarh', state: 'Uttar Pradesh', pin: '202001'},
+  {customer: 'Nandini Gaushala', place: 'Mathura', state: 'Uttar Pradesh', pin: '281001'},
+  {customer: 'Anand Dairy Farm', place: 'Vrindavan', state: 'Uttar Pradesh', pin: '281121'},
+];
+const ORDER_PRODUCTS = [
+  {product: 'Cattle Feed (Nutri Plus)', pack: '50 kg Bag', tone: '#16a34a', sku: 'CF-050'},
+  {product: 'Cattle Feed (Milk Rich)', pack: '50 kg Bag', tone: '#0ea5e9', sku: 'CF-051'},
+  {product: 'Calf Starter Feed', pack: '25 kg Bag', tone: '#a855f7', sku: 'CS-025'},
+  {product: 'Cattle Feed (Growth Mix)', pack: '50 kg Bag', tone: '#65a30d', sku: 'CF-052'},
+  {product: 'Mineral Mix (Cattle)', pack: '25 kg Bag', tone: '#ca8a04', sku: 'MM-025'},
+];
+const ORDER_WAREHOUSES = ['Central Warehouse (CW01)', 'C&F – Delhi NCR (DF01)', 'C&F – Aligarh (AL01)', 'C&F – Mathura (MT01)'];
+const ORDER_QTY = [100, 60, 40, 75, 20, 50];
+const EXTRA_ITEMS: SalesOrderItem[] = [
+  {sku: 'MM-005', name: 'Mineral Mix – 5 kg', qty: 30, unit: 'Bag', icon: 'flask'},
+  {sku: 'CP-001', name: 'Calcium Powder – 1 kg', qty: 20, unit: 'Pack', icon: 'vitamin'},
+];
+
+/** 135 orders: 64 New, 52 Paid, 11 Pending payment, 8 Unassigned (exclusive queues). */
+const buildOrders = (): SalesOrder[] => {
+  const plan: [OrderStage, number][] = [
+    ['New', 64],
+    ['Paid', 52],
+    ['Pending', 11],
+    ['Unassigned', 8],
+  ];
+  const out: SalesOrder[] = [];
+  let n = 0;
+  for (const [stage, count] of plan)
+    for (let i = 0; i < count; i++, n++) {
+      const c = ORDER_CUSTOMERS[n % 6]!;
+      const p = ORDER_PRODUCTS[[0, 1, 2, 3, 4, 0][n % 6]!]!;
+      const qty = ORDER_QTY[n % 6]!;
+      const payment: SalesOrder['payment'] = stage === 'Pending' || (stage === 'New' && (n % 6 === 2 || n % 6 === 4)) ? 'Pending' : 'Paid';
+      const assigned = stage === 'Paid' || (stage === 'New' && payment === 'Paid') || (stage === 'Pending' && i % 2 === 0);
+      const day = 27 - Math.floor(n / 9);
+      out.push({
+        id: `FX-ORD-${10248 - n}`, ...c, region: 'UP', product: p.product, pack: p.pack, productTone: p.tone, qty, unit: 'Bags', payment,
+        warehouse: assigned ? ORDER_WAREHOUSES[n % 4] : undefined, stage, date: `2026-11-${String(Math.max(day, 1)).padStart(2, '0')}T${String(9 + (n % 8)).padStart(2, '0')}:${String((n * 7) % 60).padStart(2, '0')}`,
+        items: [{sku: p.sku, name: `${p.product} – ${p.pack.replace(' Bag', '')}`, qty, unit: 'Bag', icon: 'sack'}, ...EXTRA_ITEMS], deliveryType: n % 5 === 0 ? 'Express Delivery' : 'Normal Delivery',
+      });
+    }
+  return out;
+};
+/** The Figma allocation example (Indore, MP). */
+export const MOCK_FEATURED_ORDER: SalesOrder = {
+  id: 'FX-ORD-48291', customer: 'Rajesh Dairy Farm', place: 'Indore', state: 'Madhya Pradesh', region: 'MP', pin: '450001', product: 'Cattle Feed', pack: '50 kg Bag', productTone: '#16a34a',
+  qty: 100, unit: 'Bags', payment: 'Paid', stage: 'New', date: '2026-11-24T10:24', deliveryType: 'Normal Delivery',
+  items: [{sku: 'CF-050', name: 'Cattle Feed – 50 kg', qty: 100, unit: 'Bag', icon: 'sack'}, ...EXTRA_ITEMS],
+};
+export const MOCK_SALES_ORDERS: SalesOrder[] = [MOCK_FEATURED_ORDER, ...buildOrders().slice(1)];
+
+// ── Warehouse allocation ────────────────────────────────────────────────────
+export const MOCK_ALLOC_CANDIDATES: Record<OrderRegion, AllocationCandidate[]> = {
+  MP: [
+    {code: 'IDR01', name: 'Indore C&F', type: 'C&F Warehouse', stock: 'All items available', distanceKm: 18, eta: 'Same day', etaHint: '(4–6 hrs)', sameDay: true, area: 'Indore, Dewas, Ujjain', cold: true, x: 32, y: 62},
+    {code: 'BPL01', name: 'Bhopal C&F', type: 'C&F Warehouse', stock: 'All items available', distanceKm: 195, eta: 'Next day', etaHint: '(12–18 hrs)', sameDay: false, area: 'Bhopal, Sehore, Raisen', cold: true, x: 70, y: 38},
+    {code: 'CW01', name: 'Central WH', type: 'C&F Warehouse', stock: 'All items available', distanceKm: 245, eta: 'Next day', etaHint: '(18–24 hrs)', sameDay: false, area: 'MP (All Districts)', cold: true, x: 84, y: 60},
+  ],
+  UP: [
+    {code: 'MT01', name: 'C&F – Mathura', type: 'C&F Warehouse', stock: 'All items available', distanceKm: 22, eta: 'Same day', etaHint: '(4–6 hrs)', sameDay: true, area: 'Mathura, Vrindavan, Agra', cold: true, x: 38, y: 64},
+    {code: 'AL01', name: 'C&F – Aligarh', type: 'C&F Warehouse', stock: 'All items available', distanceKm: 64, eta: 'Same day', etaHint: '(6–8 hrs)', sameDay: true, area: 'Aligarh, Hathras, Bulandshahr', cold: false, x: 58, y: 46},
+    {code: 'DF01', name: 'C&F – Delhi NCR', type: 'C&F Warehouse', stock: 'Partial stock', distanceKm: 118, eta: 'Next day', etaHint: '(12–18 hrs)', sameDay: false, area: 'Meerut, Hapur, Ghaziabad', cold: true, x: 50, y: 18},
+    {code: 'CW01', name: 'Central Warehouse', type: 'Central Warehouse', stock: 'All items available', distanceKm: 210, eta: 'Next day', etaHint: '(18–24 hrs)', sameDay: false, area: 'UP (All Districts)', cold: true, x: 82, y: 70},
+  ],
+};
+export const MOCK_FALLBACK_POLICY = [
+  'Auto-check next nearest warehouse with active stock.',
+  'Allow partial allocation across multiple regional nodes.',
+  'Create instant backorder if inventory is unavailable globally.',
+];
+export const MOCK_ALLOCATION_RULES = [
+  {title: 'Match PIN', body: 'Find warehouses serving the delivery PIN', icon: 'target'},
+  {title: 'Check Stock', body: 'Ensure full or partial availability', icon: 'clipboard'},
+  {title: 'Distance & Time', body: 'Pick nearest with fastest dispatch', icon: 'truck'},
+  {title: 'Cold Storage', body: 'Match product ambient & chill rules', icon: 'snow'},
+  {title: 'Recommend', body: 'Prompt best option & one-click assign', icon: 'badge'},
+];
+
+// ── Fulfilment task (FEFO pick list) ────────────────────────────────────────
+export const MOCK_OPERATORS = ['Rahul Kumar (Picker)', 'Sunita Devi (Picker)', 'Imran Khan (Packer)', 'Vikas Yadav (Supervisor)'];
+export const MOCK_TASK_CHECKLIST = ['Pick items from assigned bins (as per list)', 'Check batch & expiry (FEFO)', 'Pack items with proper label', 'Mark as Packed in the system', 'Move to Dispatch Area'];
+export const MOCK_PICK_BATCHES: Record<string, Omit<PickLine, 'pickQty' | 'name' | 'sku' | 'unit'>> = {
+  'CF-050': {batch: 'BCH-7821', expiry: '2026-12-15', bin: 'A-01-03', available: 120, tone: '#16a34a'},
+  'CF-051': {batch: 'BCH-7840', expiry: '2027-01-20', bin: 'A-01-05', available: 140, tone: '#0ea5e9'},
+  'CF-052': {batch: 'BCH-7852', expiry: '2027-02-02', bin: 'A-02-01', available: 160, tone: '#65a30d'},
+  'CS-025': {batch: 'BCH-7861', expiry: '2027-01-08', bin: 'A-03-02', available: 90, tone: '#a855f7'},
+  'MM-025': {batch: 'BCH-8860', expiry: '2027-03-12', bin: 'B-01-02', available: 110, tone: '#ca8a04'},
+  'MM-005': {batch: 'BCH-8875', expiry: '2027-01-20', bin: 'B-02-01', available: 200, tone: '#2563eb'},
+  'CP-001': {batch: 'BCH-9093', expiry: '2027-02-10', bin: 'B-02-04', available: 90, tone: '#64748b'},
+};
+export const MOCK_ORDER_SLA_HOURS = 6;
+
+// ── Stock Status Lifecycle (W4.11) ──────────────────────────────────────────
+export const MOCK_STOCK_JOURNEY = ['Received', 'QC hold', 'Available', 'Reserved', 'Picked', 'Packed', 'Dispatched', 'Delivered'];
+export const MOCK_SIDE_STATES = ['Quarantine', 'Damaged', 'Expired', 'In-transit', 'Returned'];
+export const MOCK_LIFECYCLE_NOTE = 'All modules use one shared stock status. Changes require the correct event and authorized role.';
+export const MOCK_PROPOSAL_NOTE = 'A proposed change requires approval in Admin & Governance.';
+export const MOCK_STATUS_TRANSITIONS: StatusTransition[] = [
+  {from: 'Received', to: 'QC hold', event: 'Receipt confirmed', role: 'System'},
+  {from: 'QC hold', to: 'Available', event: 'Quality released', role: 'Authorized quality approver'},
+  {from: 'Available', to: 'Reserved', event: 'Eligible order allocation', role: 'OMS / WMS'},
+  {from: 'Reserved', to: 'Picked', event: 'Scan allocated stock', role: 'Picker'},
+  {from: 'Picked', to: 'Packed', event: 'Packing verified', role: 'Packing operator'},
+  {from: 'Packed', to: 'Dispatched', event: 'Dispatch checks passed', role: 'Supervisor'},
+  {from: 'Dispatched', to: 'Delivered', event: 'Proof of delivery recorded', role: 'Delivery team'},
+  {from: 'Available', to: 'Quarantine', event: 'Quality issue', role: 'Quality team'},
+  {from: 'Available', to: 'Damaged', event: 'Damage recorded', role: 'Authorized role'},
+  {from: 'Available', to: 'Expired', event: 'Expiry reached', role: 'System'},
+  {from: 'Available', to: 'In-transit', event: 'Approved transfer scan-out', role: 'Supervisor'},
+  {from: 'In-transit', to: 'QC hold', event: 'Destination receipt', role: 'Receiving operator'},
+  {from: 'Delivered', to: 'Returned', event: 'Approved return received', role: 'Returns team'},
+  {from: 'Returned', to: 'Quarantine', event: 'Return inspection hold', role: 'Quality team'},
+];

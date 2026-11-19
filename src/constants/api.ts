@@ -35,5 +35,7 @@ export const ENDPOINTS = {
   LEDGER_RESERVATIONS: '/wms/inventory/ledger/reservations',
   LEDGER_MOVEMENTS: '/wms/inventory/ledger/movements',
   EXCEPTIONS: '/wms/inventory/exceptions',
+  SALES_ORDERS: '/wms/sales-orders',
+  SALES_ORDER: (id: string) => `/wms/sales-orders/${encodeURIComponent(id)}`,
   MODULE: (slug: string) => `/wms/modules/${encodeURIComponent(slug)}`,
 } as const;

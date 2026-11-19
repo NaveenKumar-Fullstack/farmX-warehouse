@@ -1,6 +1,6 @@
 /** Sidebar (Figma order) and dashboard tabs. `icon` names map to components/ui/Icon. */
 export const SIDEBAR = [
-  {label: 'Dashboard', href: '/dashboard', icon: 'dashboard', match: ['/dashboard', '/alerts', '/search']},
+  {label: 'Dashboard', href: '/dashboard', icon: 'dashboard', match: ['/dashboard', '/alerts', '/search', '/orders']},
   {
     label: 'Gate & Weighbridge',
     href: '/gate',
@@ -18,7 +18,7 @@ export const SIDEBAR = [
     icon: 'boxes',
     children: [
       {label: 'Overview', href: '/in-stock'},
-      {label: 'Stock ledger', href: '/in-stock/overview', match: ['/in-stock/all', '/in-stock/reservations', '/in-stock/low-stock', '/in-stock/restock', '/in-stock/movements', '/in-stock/ownership', '/in-stock/stock-status', '/in-stock/batch']},
+      {label: 'Stock ledger', href: '/in-stock/overview', match: ['/in-stock/all', '/in-stock/reservations', '/in-stock/low-stock', '/in-stock/restock', '/in-stock/movements', '/in-stock/ownership', '/in-stock/stock-status', '/in-stock/batch', '/in-stock/product']},
       {label: 'Product list', href: '/in-stock/products', match: ['/in-stock/reserved']},
       {label: 'Exceptions', href: '/in-stock/exceptions'},
     ],
@@ -49,10 +49,10 @@ export const DASH_TABS = [
 /** In-stock Management tab bar (W4.0x screens). */
 export const STOCK_TABS = [
   {label: 'Overview', href: '/in-stock/overview'},
-  {label: 'All Stock', href: '/in-stock/all', match: ['/in-stock/batch']},
+  {label: 'All Stock', href: '/in-stock/all', match: ['/in-stock/batch', '/in-stock/product/']},
   {label: 'Reserved', href: '/in-stock/reservations'},
   {label: 'Low Stock', href: '/in-stock/low-stock'},
-  {label: 'Monthly Restock', href: '/in-stock/restock'},
+  {label: 'Monthly Restock', href: '/in-stock/restock', match: ['/in-stock/restock/']},
   {label: 'Movements', href: '/in-stock/movements'},
   {label: 'Ownership', href: '/in-stock/ownership'},
   {label: 'Stock Status', href: '/in-stock/stock-status'},

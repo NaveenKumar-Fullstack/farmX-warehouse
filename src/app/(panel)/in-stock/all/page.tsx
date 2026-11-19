@@ -3,7 +3,7 @@ import Link from 'next/link';
 import {useSearchParams} from 'next/navigation';
 import {Suspense, useMemo, useState} from 'react';
 import {ArrowRight, ChevronDown} from 'lucide-react';
-import {OutlineBtn, Panel, StockHeader, StockTabs, recordHref} from '@/components/stock/StockShell';
+import {OutlineBtn, Panel, StockHeader, StockTabs} from '@/components/stock/StockShell';
 import {EmptyState, ErrorState, PageSkeleton} from '@/components/ui/primitives';
 import {fmt, useResource} from '@/lib/hooks';
 import {warehouseRepository} from '@/repositories/warehouse.repository';
@@ -190,7 +190,7 @@ function AllStockView() {
                     <td className="px-3 py-4">{fmt(r.reserved)}</td>
                     <td className={`px-3 py-4 ${daysTo(r.expiry) < 90 ? 'font-semibold text-amber' : ''}`}>{r.expiry}</td>
                     <td className="px-3 py-4">
-                      <Link href={recordHref(r.id)} className="inline-flex items-center gap-2 font-semibold text-[#0f8a5f] hover:underline dark:text-green">
+                      <Link href={`/in-stock/product/${encodeURIComponent(r.sku)}`} className="inline-flex items-center gap-2 font-semibold text-[#0f8a5f] hover:underline dark:text-green">
                         View product <ArrowRight size={14} />
                       </Link>
                     </td>
