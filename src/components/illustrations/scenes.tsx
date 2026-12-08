@@ -216,10 +216,10 @@ export function DamagePhotoArt({kind, className}: {kind: 'carton' | 'blister'; c
 }
 
 /** Street map with the live route (truck → warehouse). */
-export function RouteMapArt({className}: {className?: string}) {
+export function RouteMapArt({className, cover}: {className?: string; cover?: boolean}) {
   const streets = Array.from({length: 9}, (_, i) => i);
   return (
-    <svg viewBox="0 0 560 330" className={className} role="img" aria-label="Live route map">
+    <svg viewBox="0 0 560 330" className={className} role="img" aria-label="Live route map" preserveAspectRatio={cover ? "xMidYMid slice" : undefined}>
       <rect width="560" height="330" fill="#eef0f2" />
       <g transform="rotate(-28 280 165)" stroke="#fff" strokeWidth="9">
         {streets.map(i => (
@@ -271,6 +271,74 @@ export function ProductArt({className, tone = '#16a34a'}: {className?: string; t
         <circle key={i} cx={x} cy={y} r="1.8" fill="#d9a441" />
       ))}
       <path d="M6 40 q6 -8 10 2" stroke="#4d7c0f" strokeWidth="2" fill="#65a30d" />
+    </svg>
+  );
+}
+
+/** Wide light map with an orange route between a warehouse pin and a truck pin (shipment dashboard). */
+export function RouteWideArt({className}: {className?: string}) {
+  return (
+    <svg viewBox="0 0 700 130" preserveAspectRatio="xMidYMid slice" className={className} role="img" aria-label="Optimized route map">
+      <rect width="700" height="130" fill="#e9edf1" />
+      <path d="M0 0h700v130H0z" fill="url(#rw-land)" opacity=".6" />
+      <defs>
+        <linearGradient id="rw-land" x1="0" x2="1">
+          <stop offset="0" stopColor="#dfe6ec" />
+          <stop offset="1" stopColor="#f1f3f5" />
+        </linearGradient>
+      </defs>
+      <path d="M-10 92 C80 70 120 118 210 104 S330 60 420 86 S560 128 710 96 V130 H-10z" fill="#d5dee6" />
+      <path d="M260 0 C250 40 300 70 280 130" stroke="#fff" strokeWidth="5" fill="none" />
+      <path d="M470 0 C480 50 440 80 470 130" stroke="#fff" strokeWidth="4" fill="none" />
+      <path d="M0 40 C150 30 300 50 700 28" stroke="#fff" strokeWidth="4" fill="none" />
+      <path d="M552 64 l40 -8 l8 30 l-36 8z" fill="#cfe5c9" />
+      <path d="M150 92 l34 -6 l6 22 l-32 6z" fill="#cfe5c9" />
+      <path d="M330 44 C380 40 420 104 480 98 S560 64 640 46" stroke="#fb6a1d" strokeWidth="5" fill="none" strokeLinecap="round" />
+      <g transform="translate(330 44)">
+        <path d="M0 0 C-14 -12 -14 -30 0 -32 C14 -30 14 -12 0 0z" fill="#fb6a1d" />
+        <circle cy="-20" r="9" fill="#fff" />
+        <path d="M-5 -18 v-4 l5 -3 l5 3 v4z" fill="#fb6a1d" />
+      </g>
+      <g transform="translate(640 46)">
+        <path d="M0 0 C-14 -12 -14 -30 0 -32 C14 -30 14 -12 0 0z" fill="#fb6a1d" />
+        <circle cy="-20" r="9" fill="#fff" />
+        <rect x="-6" y="-24" width="8" height="6" rx="1" fill="#fb6a1d" />
+        <rect x="2" y="-22" width="4" height="4" rx="1" fill="#fb6a1d" />
+      </g>
+    </svg>
+  );
+}
+
+/** Orange carton with a QR label and a green check (QR queue: everything labelled). */
+export function QrDoneArt({className}: {className?: string}) {
+  return (
+    <svg viewBox="0 0 240 170" className={className} role="img" aria-label="Labelled carton">
+      <defs>
+        <radialGradient id="qrDoneGlow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#fde7c8" stopOpacity="0.9" />
+          <stop offset="100%" stopColor="#fde7c8" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      <circle cx="120" cy="82" r="80" fill="url(#qrDoneGlow)" />
+      <circle cx="44" cy="40" r="5" fill="#fbbf24" />
+      <circle cx="170" cy="136" r="3.5" fill="#34d399" />
+      <ellipse cx="120" cy="140" rx="50" ry="11" fill="#e5e7eb" />
+      <path d="M120 54 L164 72 L164 118 L120 136 L76 118 L76 72 Z" fill="#f59e0b" />
+      <path d="M120 54 L164 72 L120 90 L76 72 Z" fill="#fbbf24" />
+      <path d="M120 90 L164 72 L164 118 L120 136 Z" fill="#d97706" />
+      <path d="M98 63 L142 81 L142 87 L98 69 Z" fill="#f59e0b" opacity="0.7" />
+      <g transform="translate(86 92) skewY(22)">
+        <rect width="24" height="22" rx="2" fill="#fff" />
+        <g fill="#1f2937">
+          <rect x="3" y="3" width="6" height="6" />
+          <rect x="15" y="3" width="6" height="6" />
+          <rect x="3" y="13" width="6" height="6" />
+          <rect x="12" y="12" width="3" height="3" />
+          <rect x="16" y="15" width="4" height="4" />
+        </g>
+      </g>
+      <circle cx="162" cy="40" r="17" fill="#10b981" stroke="#fff" strokeWidth="4" />
+      <path d="M154 40 l6 6 l10 -11" fill="none" stroke="#fff" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

@@ -24,7 +24,7 @@ export default function StockPage() {
         <div className="rise space-y-5">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             {d.kpis.map(k => (
-              <KpiCard key={k.id} k={k} upper />
+              <KpiCard key={k.id} k={k} inline />
             ))}
           </div>
 
@@ -38,11 +38,11 @@ export default function StockPage() {
                 <tr>
                   <Th>Warehouse / Facility node</Th>
                   <Th className="text-right">Total stock</Th>
-                  <Th className="text-right">Available</Th>
-                  <Th className="text-right">Reserved</Th>
+                  <Th className="text-right">Physical stock</Th>
+                  <Th className="text-right">Accounting stock</Th>
                   <Th className="text-right text-green">In (Today)</Th>
                   <Th className="text-right text-blue">Out (Today)</Th>
-                  <Th className="w-56">Status / Bay utilization</Th>
+                  <Th className="w-56">Storage utilization</Th>
                 </tr>
               }>
               {d.nodes.map(n => (

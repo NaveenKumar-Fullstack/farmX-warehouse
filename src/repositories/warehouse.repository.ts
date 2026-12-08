@@ -5,6 +5,7 @@
  */
 import {ENDPOINTS, isMockMode} from '@/constants/api';
 import * as M from '@/constants/mockData';
+import {ALL_MODULES} from '@/mocks/modules.mock';
 import {clone, get, mock, mockDb, pick, post, wait} from './http';
 import {inventory} from './inventory.repository';
 import {ledger} from './ledger.repository';
@@ -155,7 +156,7 @@ export const warehouseRepository = {
   ledger,
   sales: orders,
   module: (slug: string) => {
-    const m = M.MOCK_MODULES.find(x => x.slug === slug);
+    const m = ALL_MODULES.find(x => x.slug === slug);
     if (isMockMode()) return m ? mock(m) : Promise.reject(new Error('Module not found'));
     return get<typeof m>(ENDPOINTS.MODULE(slug));
   },

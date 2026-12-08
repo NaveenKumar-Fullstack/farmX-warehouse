@@ -1,10 +1,9 @@
 'use client';
 import Link from 'next/link';
 import {useState} from 'react';
-import {ArrowRight, BarChart3, ChevronDown, ClipboardList, Layers, LayoutList, Navigation, Play, RefreshCw, ScanBarcode, ScanLine, Snowflake, UserSquare2, BadgeCheck, MapPin, Warehouse} from 'lucide-react';
+import {ArrowRight, BarChart3, ChevronDown, ClipboardList, Layers, LayoutList, Navigation, Play, RefreshCw, ScanBarcode, ScanLine, Snowflake, UserSquare2, BadgeCheck, MapPin, Warehouse, Zap} from 'lucide-react';
 import {Ring} from '@/components/charts';
 import {DashHero, DashTabs} from '@/components/dashboard/Hero';
-import {OwnershipCards} from '@/components/dashboard/OwnershipCards';
 import {WorkerAvatar} from '@/components/illustrations';
 import {Button, Card, ErrorState, LinkAction, PageSkeleton, Table, Td, Th, TONE_SOFT} from '@/components/ui/primitives';
 import {MOCK_ROLES} from '@/constants/mockData';
@@ -102,7 +101,6 @@ export default function RoleHomePage() {
             })}
           </div>
 
-          <OwnershipCards cards={d.ownership} />
 
           <div className="grid gap-5 xl:grid-cols-[2fr_1fr]">
             <Card pad={false} className="overflow-hidden">
@@ -233,7 +231,7 @@ export default function RoleHomePage() {
             </div>
           </div>
 
-          <h3 className="flex items-center gap-2 text-[1.2rem] font-semibold">⚡ Quick Links</h3>
+          <h3 className="flex items-center gap-2 text-[1.2rem] font-semibold"><Zap size={18} className="text-brand" /> Quick Links</h3>
           <div className="grid gap-4 md:grid-cols-3">
             {[
               {t: 'Scan Bin', s: 'Verify aisle shelf barcode', href: '/qr-label', icon: ScanLine, tone: 'red' as const},

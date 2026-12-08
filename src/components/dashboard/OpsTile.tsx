@@ -4,16 +4,14 @@ import {ArrowRight} from 'lucide-react';
 import {cn} from '@/lib/hooks';
 import type {OpsTile as Tile} from '@/types';
 import {Ring} from '../charts';
-import {BoxArt, DockArt, ForkliftArt, RackArt, TruckArt} from '../illustrations';
+import {AssetImage} from '../ui/AssetImage';
 import {Progress, TONE_TEXT} from '../ui/primitives';
 import {Icon} from '../ui/Icon';
 
-const ART = {truck: TruckArt, forklift: ForkliftArt, rack: RackArt, dock: DockArt, box: BoxArt};
 const ICON = {truck: 'truck', forklift: 'forklift', rack: 'cart', dock: 'grid', box: 'calendar'} as const;
 
 /** Operations tile with a pictorial illustration (Inbound & Gate, Put-away, …). */
 export function OpsTile({t}: {t: Tile}) {
-  const Art = ART[t.art];
   return (
     <Link href={t.href} className="group relative flex min-h-[150px] overflow-hidden rounded-2xl border border-line bg-surface card-pad shadow-card transition hover:-translate-y-0.5 hover:shadow-pop">
       <div className="relative z-10 flex min-w-0 flex-1 flex-col">
@@ -37,7 +35,7 @@ export function OpsTile({t}: {t: Tile}) {
         </div>
         {t.progress !== undefined ? <Progress value={t.progress} color="var(--brand)" className="mt-3 h-1.5 max-w-[55%]" /> : null}
       </div>
-      <Art className="pointer-events-none absolute bottom-2 right-2 h-[62%] max-w-[46%] transition-transform duration-500 group-hover:scale-105" />
+      <AssetImage name={t.art} sizes="140px" className="pointer-events-none absolute right-3 bottom-3 h-auto max-h-[62%] w-auto max-w-[44%] object-contain transition-transform duration-500 group-hover:scale-105" />
       {t.live ? <span className="absolute right-4 top-4 z-10 rounded-md bg-amber-soft px-2 py-0.5 text-[0.72rem] font-semibold text-amber">Live</span> : <ArrowRight size={16} className="absolute right-4 top-4 z-10 text-ink-3 transition group-hover:translate-x-0.5 group-hover:text-brand" />}
     </Link>
   );

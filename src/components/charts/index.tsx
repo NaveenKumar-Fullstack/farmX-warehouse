@@ -139,6 +139,8 @@ export function LineArea({
   height = 220,
   area = true,
   highlightLast,
+  peak,
+  width = 720,
 }: {
   data: SeriesPoint[];
   yTicks: number[];
@@ -148,10 +150,14 @@ export function LineArea({
   height?: number;
   area?: boolean;
   highlightLast?: boolean;
+  /** Pill label over the highest point (e.g. "1,286 Orders"). */
+  peak?: (v: number) => string;
+  /** Drawing width; lower it for narrow cards so labels stay readable. */
+  width?: number;
 }) {
   const gid = useId().replace(/:/g, '');
   // Wide drawing area so labels stay ~11px at typical card widths.
-  const W = 720;
+  const W = width;
   const H = height;
   const left = 46;
   const top = 24;
@@ -206,6 +212,23 @@ export function LineArea({
           {format(data[data.length - 1]!.a)}
         </text>
       ) : null}
+      {peak
+        ? (() => {
+            const i = data.reduce((m, d, j) => (d.a > data[m]!.a ? j : m), 0);
+            const [px, py] = pts[i]!;
+            const label = peak(data[i]!.a);
+            const w = label.length * 7.4 + 22;
+            return (
+              <g>
+                <line x1={px} x2={px} y1={py} y2={y(min)} stroke={color} strokeDasharray="3 4" opacity="0.5" />
+                <rect x={px - w / 2} y={py - 40} width={w} height={26} rx={13} fill={color} />
+                <text x={px} y={py - 23} textAnchor="middle" fontSize="12.5" fontWeight="600" fill="#fff">
+                  {label}
+                </text>
+              </g>
+            );
+          })()
+        : null}
       {data.map((d, i) => (
         <text key={d.label} x={x(i)} y={H - 6} fontSize="11" textAnchor="middle" fill={i === data.length - 1 ? 'var(--ink)' : 'var(--ink-3)'} fontWeight={i === data.length - 1 ? 700 : 400}>
           {d.label}
@@ -216,20 +239,29 @@ export function LineArea({
 }
 
 // ── Ring (percentage) ───────────────────────────────────────────────────────
-export function Ring({pct, size = 64, stroke = 7, tone = 'green', label, sub, children}: {pct: number; size?: number; stroke?: number; tone?: StatusTone; label?: string; sub?: string; children?: React.ReactNode}) {
+export function Ring({pct, size = 64, stroke = 7, tone = 'green', label, sub, children, gradient}: {pct: number; size?: number; stroke?: number; tone?: StatusTone; label?: string; sub?: string; children?: React.ReactNode; gradient?: [string, string]}) {
   const r = (size - stroke) / 2;
   const c = 2 * Math.PI * r;
+  const gid = `ring-${size}-${stroke}`;
   return (
     <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="shrink-0" role="img" aria-label={`${pct}%`}>
+      {gradient ? (
+        <defs>
+          <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor={gradient[0]} />
+            <stop offset="1" stopColor={gradient[1]} />
+          </linearGradient>
+        </defs>
+      ) : null}
       <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--track)" strokeWidth={stroke} />
       <circle
         cx={size / 2}
         cy={size / 2}
         r={r}
         fill="none"
-        stroke={TONE_HEX[tone]}
+        stroke={gradient ? `url(#${gid})` : TONE_HEX[tone]}
         strokeWidth={stroke}
-        strokeLinecap="round"
+        strokeLinecap={gradient ? 'butt' : 'round'}
         strokeDasharray={`${(pct / 100) * c} ${c}`}
         transform={`rotate(-90 ${size / 2} ${size / 2})`}
         style={{transition: 'stroke-dasharray .8s cubic-bezier(.22,1,.36,1)'}}

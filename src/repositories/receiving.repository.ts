@@ -16,6 +16,8 @@ export type ConfirmBody = {items: RecvItem[]; damaged: number; remarks: string; 
 export type ConfirmResult = {receipt: Receipt; accepted: number; shortage: number; excess: number; damaged: number};
 
 export const receiving = {
+  /** Bay that damaged units are routed to. API: part of the confirm response. */
+  quarantineBay: () => M.MOCK_QUARANTINE_BAY,
   queue: () =>
     isMockMode()
       ? mock({pending: db.receipts.filter(r => r.status === 'Approved'), received: db.receipts.filter(r => r.status === 'Received'), variances: db.variances, steps: M.MOCK_RECEIVING_STEPS})

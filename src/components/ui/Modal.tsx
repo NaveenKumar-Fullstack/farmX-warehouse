@@ -7,18 +7,24 @@ import {cn} from '@/lib/hooks';
 /** Centered dialog with backdrop, Esc to close, scroll lock and focus on open. */
 export function Modal({open, onClose, children, className, label, dismissable = true}: {open: boolean; onClose: () => void; children: ReactNode; className?: string; label: string; dismissable?: boolean}) {
   const ref = useRef<HTMLDivElement>(null);
+  // Latest close handler / dismissable flag, read by the key listener, so a parent that
+  // passes a new onClose every render does not re-run the effect (which used to steal
+  // focus from inputs inside the dialog on each keystroke).
+  const latest = useRef({onClose, dismissable});
+  latest.current = {onClose, dismissable};
   useEffect(() => {
     if (!open) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && dismissable && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && latest.current.dismissable && latest.current.onClose();
     window.addEventListener('keydown', onKey);
-    ref.current?.focus();
+    // focus the panel once on open, unless something inside (an autoFocus input) already has it
+    if (!ref.current?.contains(document.activeElement)) ref.current?.focus();
     return () => {
       document.body.style.overflow = prev;
       window.removeEventListener('keydown', onKey);
     };
-  }, [open, onClose, dismissable]);
+  }, [open]);
   if (!open || typeof document === 'undefined') return null;
   // Portal to <body> so animated (transformed) page sections cannot trap the fixed overlay.
   return createPortal(

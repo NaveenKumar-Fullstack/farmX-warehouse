@@ -7,8 +7,22 @@ import {Delta, TONE_SOFT, TONE_TEXT} from '../ui/primitives';
 import {Icon} from '../ui/Icon';
 
 /** KPI tile (icon, label, big value, unit, delta). Tinted border like the Figma. */
-export function KpiCard({k, upper, className}: {k: Kpi; upper?: boolean; className?: string}) {
-  const inner = (
+export function KpiCard({k, upper, inline, className}: {k: Kpi; upper?: boolean; inline?: boolean; className?: string}) {
+  const inner = inline ? (
+    // Real-time Stock (Figma): raised icon tile, label over value, delta beside the value.
+    <div className="flex items-center gap-4">
+      <span className="grid size-[52px] shrink-0 place-items-center rounded-xl bg-surface text-ink shadow-[0_4px_14px_-6px_rgba(16,24,40,.35)]">
+        <Icon name={k.icon} size={22} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[0.88rem] font-medium text-ink">{k.label}</p>
+        <p className="mt-1 flex flex-wrap items-baseline justify-between gap-x-2">
+          <span className="text-[1.7rem] leading-none font-semibold tracking-tight text-ink">{k.value}</span>
+          {k.delta ? <span className={cn('text-[0.8rem] font-semibold', k.delta.startsWith('-') ? 'text-red' : 'text-green')}>{k.delta.startsWith('-') ? '↓' : '↑'} {k.delta}</span> : null}
+        </p>
+      </div>
+    </div>
+  ) : (
     <>
       <div className="flex items-start gap-2.5">
         <span className={cn('grid size-9 shrink-0 place-items-center rounded-xl', TONE_SOFT[k.tone])}>

@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import {ArrowLeftRight, Boxes, ChevronDown, PieChart, ShoppingBag, Snowflake, Thermometer} from 'lucide-react';
+import {ArrowLeftRight, Bell, Boxes, PieChart, ShoppingBag, Snowflake, Thermometer} from 'lucide-react';
 import {GroupedBars, Donut} from '@/components/charts';
 import {DashHero, DashTabs, HeroBadge} from '@/components/dashboard/Hero';
 import {KpiCard} from '@/components/dashboard/KpiCard';
@@ -8,7 +8,12 @@ import {OpsTile} from '@/components/dashboard/OpsTile';
 import {Badge, Card, CardHeader, ErrorState, LinkAction, PageSkeleton, Progress, TONE_BG, TONE_HEX} from '@/components/ui/primitives';
 import {cn, fmt, useResource} from '@/lib/hooks';
 import {warehouseRepository} from '@/repositories/warehouse.repository';
-import {toast, useAuth} from '@/store';
+import {useAuth, useScope} from '@/store';
+import {NoActivity} from '@/components/dashboard/NoActivity';
+import {Dropdown} from '@/components/ui/Dropdown';
+import {MOCK_WAREHOUSES} from '@/constants/mockData';
+import {dashboardRepository} from '@/repositories/dashboard.repository';
+import {useState} from 'react';
 
 const greeting = () => {
   const h = new Date().getHours();
@@ -17,17 +22,22 @@ const greeting = () => {
 
 export default function OverviewPage() {
   const res = useResource(warehouseRepository.overview);
+  const {warehouse, range} = useScope();
+  const active = useResource(() => dashboardRepository.hasActivity(warehouse, range), [warehouse, range]);
+  const [flowRange, setFlowRange] = useState<'7d' | '14d' | '30d'>('7d');
   const user = useAuth(s => s.user);
   const d = res.data;
   const total = d?.orderStatus.reduce((s, x) => s + x.value, 0) ?? 0;
 
+  if (active.data === false) return <NoActivity warehouseName={MOCK_WAREHOUSES.find(w => w.id === warehouse)?.short ?? 'this warehouse'} />;
+
   return (
     <>
-      <DashHero badge={<HeroBadge greeting>{`${greeting()}, ${user?.name ?? 'Aisha'} 👋`}</HeroBadge>} title="Warehouse Command Center" onRefresh={res.retry} />
+      <DashHero badge={<HeroBadge greeting>{`${greeting()}, ${user?.name ?? 'Aisha'}`}</HeroBadge>} title="Warehouse Command Center" onRefresh={res.retry} />
       <DashTabs />
       {res.status === 'error' ? <ErrorState error={res.error} onRetry={res.retry} /> : !d ? <PageSkeleton /> : (
         <div className="rise space-y-5">
-          <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 xl:grid-cols-5">
             {d.kpis.map(k => (
               <KpiCard key={k.id} k={k} />
             ))}
@@ -60,9 +70,7 @@ export default function OverviewPage() {
                 }
                 icon={<ArrowLeftRight size={18} />}
                 action={
-                  <button onClick={() => toast.info('Range', 'Connect the reporting API for custom ranges.')} className="inline-flex h-8 items-center gap-1 rounded-lg border border-line px-2.5 text-[0.78rem] text-ink-2">
-                    Last 7 Days <ChevronDown size={14} />
-                  </button>
+                  <Dropdown value={flowRange} onChange={setFlowRange} align="right" ariaLabel="Inbound vs outbound range" className="h-8 rounded-lg px-2.5 text-[0.78rem] text-ink-2 shadow-none" options={[{id: '7d', label: 'Last 7 Days'}, {id: '14d', label: 'Last 14 Days'}, {id: '30d', label: 'Last 30 Days'}]} />
                 }
               />
               <div className="mb-2 flex flex-wrap gap-4 text-[0.76rem] text-ink-2">
@@ -73,7 +81,7 @@ export default function OverviewPage() {
                   <span className="size-2.5 rounded-sm bg-orange" /> Outbound (Dispatch / Transfers Out)
                 </span>
               </div>
-              <GroupedBars data={d.flow} yTicks={[0, 0.5, 1, 1.5, 2, 2.5]} format={v => (v === 0 ? '0' : v < 1 ? `${v * 100}K` : `${v}L`)} labelLast />
+              <GroupedBars data={flowRange === '7d' ? d.flow : d.flow.map(p => ({...p, a: +(p.a * (flowRange === '14d' ? 0.96 : 0.92)).toFixed(2), b: +((p.b ?? 0) * (flowRange === '14d' ? 0.97 : 0.9)).toFixed(2)}))} yTicks={[0, 0.5, 1, 1.5, 2, 2.5]} format={v => (v === 0 ? '0' : v < 1 ? `${v * 100}K` : `${v}L`)} labelLast />
             </Card>
 
             <Card>
@@ -99,7 +107,7 @@ export default function OverviewPage() {
               <OpsTile key={t.id} t={t} />
             ))}
             <Card>
-              <CardHeader title="Live Alerts" icon={<span className="grid size-8 place-items-center rounded-lg bg-orange-soft text-orange">🔔</span>} action={<LinkAction href="/alerts">View All</LinkAction>} className="mb-3" />
+              <CardHeader title="Live Alerts" icon={<span className="grid size-8 place-items-center rounded-lg bg-orange-soft text-orange"><Bell size={16} /></span>} action={<LinkAction href="/alerts">View All</LinkAction>} className="mb-3" />
               <ul className="space-y-3">
                 {d.liveAlerts.map(a => (
                   <li key={a.text} className="flex items-center gap-2.5 text-[0.86rem]">

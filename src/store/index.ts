@@ -2,6 +2,7 @@
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
 import {SETTINGS_KEY, type AccentId, type DensityId, type FontId, type FontSizeId} from '@/constants/theme';
+import type {RangeId} from '@/mocks/dashboards.mock';
 import type {User} from '@/types';
 
 /** Appearance preferences (Settings → Appearance). Applied by <SettingsApplier/>. */
@@ -30,12 +31,16 @@ export const useAuth = create<AuthState>()(
   persist(set => ({user: null, login: user => set({user}), logout: () => set({user: null})}), {name: 'farmx.wms.auth', version: 1}),
 );
 
-/** Warehouse filter in the top bar ('all' or a warehouse id). */
+/** Warehouse filter in the top bar ('all' or a warehouse id) and the dashboard date range. */
 interface ScopeState {
   warehouse: string;
+  range: RangeId;
   setWarehouse: (id: string) => void;
+  setRange: (range: RangeId) => void;
 }
-export const useScope = create<ScopeState>()(persist(set => ({warehouse: 'all', setWarehouse: warehouse => set({warehouse})}), {name: 'farmx.wms.scope', version: 1}));
+export const useScope = create<ScopeState>()(
+  persist(set => ({warehouse: 'all', range: 'month', setWarehouse: warehouse => set({warehouse}), setRange: range => set({range})}), {name: 'farmx.wms.scope', version: 1}),
+);
 
 /** Read-state of notifications (ids marked read). */
 interface InboxState {
@@ -70,3 +75,6 @@ export const toast = {
   error: (title: string, message?: string) => useToasts.getState().push({kind: 'error', title, message}),
   info: (title: string, message?: string) => useToasts.getState().push({kind: 'info', title, message}),
 };
+
+/** Mobile sidebar drawer (opened from the top bar or a page's own top nav). */
+export const useShell = create<{menu: boolean; setMenu: (menu: boolean) => void}>(set => ({menu: false, setMenu: menu => set({menu})}));

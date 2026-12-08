@@ -1,7 +1,7 @@
 'use client';
 import {useCallback, useMemo, useRef, useState} from 'react';
 import {
-  ArrowLeft, ArrowRight, CalendarClock, CalendarDays, Camera, CheckCircle2, CircleAlert, CircleCheck, Clock3, CloudUpload, Download, FileCheck2, Info, Loader2, Minus, Paperclip, Plus, QrCode, TriangleAlert, Truck, X,
+  ArrowLeft, ArrowRight, Check, CalendarClock, CalendarDays, Camera, CheckCircle2, CircleAlert, CircleCheck, ClipboardList, Clock3, CloudUpload, Download, FileCheck2, Info, Loader2, MapPin, Minus, Paperclip, Plus, QrCode, TriangleAlert, Truck, X,
 } from 'lucide-react';
 import {Modal} from '@/components/ui/Modal';
 import {Stepper} from '@/components/ui/Stepper';
@@ -19,7 +19,6 @@ const STEPS = ['Scan /Upload', 'Verify Item', 'Review'] as const;
 const MAX_PHOTOS = 5;
 const MAX_REMARKS = 250;
 const today = new Date().toISOString().slice(0, 10);
-const dmy = (iso: string) => (iso ? new Date(iso).toLocaleDateString('en-GB', {day: '2-digit', month: 'short', year: 'numeric'}).replace(/ /g, '-') : '—');
 
 type ItemErr = {batch?: string; mfg?: string; exp?: string};
 
@@ -42,6 +41,16 @@ export function ReceivingWizard({receipt, onClose, onDone}: {receipt: Receipt; o
   const v = useMemo(() => varianceOf(items, damaged), [items, damaged]);
   const totals = useMemo(() => ({expected: items.reduce((t, i) => t + i.expected, 0), received: items.reduce((t, i) => t + i.received, 0)}), [items]);
   const hasVariance = v.shortage + v.excess + v.damaged > 0;
+  // Damaged units come off the first lines that hold them; the rest is accepted into stock.
+  const accepted = useMemo(() => {
+    let left = damaged;
+    return items.map(i => {
+      const off = Math.min(left, i.received);
+      left -= off;
+      return {...i, accepted: i.received - off};
+    });
+  }, [items, damaged]);
+  const quarantineBay = warehouseRepository.receiving.quarantineBay();
 
   const match = useCallback(
     async (source: 'scan' | 'upload', ref: string) => {
@@ -317,7 +326,7 @@ export function ReceivingWizard({receipt, onClose, onDone}: {receipt: Receipt; o
             <div className="flex flex-wrap items-center gap-3 rounded-xl bg-blue-soft/70 px-4 py-3 text-[0.86rem]">
               <Info size={18} className="text-blue" />
               <p className="flex-1 text-ink-2">
-                Modifying <b className="text-ink">Received Qty</b> lower than <b className="text-ink">Expected Qty</b> records a shortage on review.
+                Modifying <b className="text-ink">Received Qty</b> lower than <b className="text-ink">Expected Qty</b> will automatically open Step 3
               </p>
               <p>
                 Total Expected: <b>{fmt(totals.expected)} units</b> <span className="mx-1" /> Received: <b className={cn(totals.received !== totals.expected && 'text-amber')}>{fmt(totals.received)} units</b>
@@ -430,75 +439,110 @@ export function ReceivingWizard({receipt, onClose, onDone}: {receipt: Receipt; o
 
         {step === 2 ? (
           <div key="s2" className="rise space-y-5">
-            <h2 className="text-[1.35rem] font-semibold tracking-tight">Review &amp; Confirm Receipt</h2>
-            <div className="grid gap-3 rounded-xl bg-surface-2 p-4 text-[0.88rem] sm:grid-cols-4">
-              {(
-                [
-                  ['Shipment', receipt.id],
-                  ['PO', receipt.po],
-                  ['Vendor', receipt.vendor],
-                  ['Challan', challan?.ref ?? '—'],
-                ] as const
-              ).map(([k, val]) => (
-                <span key={k}>
-                  <span className="block text-[0.7rem] font-semibold tracking-wider text-ink-3 uppercase">{k}</span>
-                  <b>{val}</b>
-                </span>
-              ))}
-            </div>
-            <div className="thin-scroll overflow-x-auto rounded-xl border border-line">
-              <table className="w-full min-w-[640px] text-left text-[0.88rem]">
-                <thead className="bg-table-head text-[0.72rem] font-semibold tracking-wider text-ink-2 uppercase">
-                  <tr>
-                    <th className="px-4 py-3">SKU / Product</th>
-                    <th className="px-4 py-3">Batch</th>
-                    <th className="px-4 py-3">MFG → EXP</th>
-                    <th className="px-4 py-3 text-right">Expected</th>
-                    <th className="px-4 py-3 text-right">Received</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {items.map(i => (
-                    <tr key={i.sku}>
-                      <td className="px-4 py-3">
-                        <b>{i.sku}</b> <span className="text-ink-2">{i.name}</span>
-                      </td>
-                      <td className="px-4 py-3 font-mono">{i.batch}</td>
-                      <td className="px-4 py-3 text-ink-2">
-                        {dmy(i.mfg)} → {dmy(i.exp)}
-                      </td>
-                      <td className="px-4 py-3 text-right">{fmt(i.expected)}</td>
-                      <td className={cn('px-4 py-3 text-right font-semibold', i.received !== i.expected && 'text-amber')}>{fmt(i.received)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-4">
-              {(
-                [
-                  ['Accepted into stock', totals.received - damaged, 'text-green'],
-                  ['Shortage', v.shortage, 'text-red'],
-                  ['Excess', v.excess, 'text-blue'],
-                  ['Damaged → Quarantine', v.damaged, 'text-[#c2410c]'],
-                ] as const
-              ).map(([k, n, c]) => (
-                <div key={k} className="rounded-xl border border-line p-3">
-                  <p className="text-[0.76rem] text-ink-2">{k}</p>
-                  <p className={cn('text-[1.5rem] font-bold', c)}>{fmt(n)}</p>
-                </div>
-              ))}
-            </div>
-            {photos.length || remarks ? (
-              <div className="grid gap-4 sm:grid-cols-[auto_1fr]">
-                <div className="flex gap-2">
-                  {photos.map(p => (
-                    <PhotoThumb key={p.id} p={p} className="size-20 rounded-lg" />
-                  ))}
-                </div>
-                {remarks ? <p className="rounded-xl bg-surface-2 p-3 text-[0.9rem]">{remarks}</p> : null}
+            <div className="flex flex-wrap items-start gap-3">
+              <div className="min-w-0 flex-1">
+                <h2 className="text-[1.35rem] font-semibold tracking-tight">Receipt Summary</h2>
+                <p className="text-[0.86rem] text-ink-2">Review verified consignment metrics before confirming batch release.</p>
               </div>
-            ) : null}
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-blue-soft/70 px-4 py-2.5 text-[0.84rem]">
+                <span className="font-semibold text-ink-2 uppercase">Shipment:</span> <b>{receipt.id}</b>
+                <span className="size-1.5 rounded-full bg-red/40" />
+                <span className="font-semibold text-ink-2 uppercase">PO:</span> <b>{receipt.po}</b>
+                <span className="size-1.5 rounded-full bg-red/40" />
+                <span className="font-semibold text-ink-2 uppercase">Vendor:</span> <b>{receipt.vendor}</b>
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.45fr_1fr] lg:items-start [&>*]:min-w-0">
+              <section className="rounded-2xl border border-line p-3 shadow-card sm:p-4">
+                <div className="mb-3 flex items-center gap-2">
+                  <ClipboardList size={17} className="text-brand" />
+                  <h3 className="flex-1 font-semibold">Consignment Products</h3>
+                  <span className="rounded-md bg-blue-soft px-2 py-0.5 text-[0.74rem] font-semibold text-ink-2">{items.length} SKUs Listed</span>
+                </div>
+                <div className="thin-scroll overflow-x-auto">
+                  <table className="w-full min-w-[420px] text-[0.88rem]">
+                    <thead className="bg-table-head text-[0.72rem] font-semibold tracking-wider text-ink-2 uppercase">
+                      <tr>
+                        <th className="px-3 py-3 text-left">SKU / Product</th>
+                        <th className="px-3 py-3 text-right">Expected Qty</th>
+                        <th className="px-3 py-3 text-right">Received Qty</th>
+                        <th className="px-3 py-3 text-right">Accepted Qty</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {accepted.map(i => (
+                        <tr key={i.sku}>
+                          <td className="px-3 py-3.5">
+                            <b className="block">{i.sku}</b>
+                            <span className="text-[0.8rem] text-ink-2">{i.name}</span>
+                          </td>
+                          <td className="px-3 py-3.5 text-right">{fmt(i.expected)}</td>
+                          <td className={cn('px-3 py-3.5 text-right font-semibold', i.received !== i.expected && 'text-red')}>{fmt(i.received)}</td>
+                          <td className="px-3 py-3.5 text-right font-semibold">{fmt(i.accepted)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot className="bg-blue-soft/60 font-semibold">
+                      <tr>
+                        <td className="px-3 py-3">Consignment Totals</td>
+                        <td className="px-3 py-3 text-right">{fmt(totals.expected)}</td>
+                        <td className="px-3 py-3 text-right">{fmt(totals.received)}</td>
+                        <td className="px-3 py-3 text-right text-[#c2410c] dark:text-orange">{fmt(totals.received - damaged)}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+                <p className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-blue-soft/50 px-3 py-2 text-[0.8rem] text-ink-2">
+                  <QrCode size={15} className="text-blue" />
+                  <span className="flex-1">{challan?.source === 'upload' ? 'Challan OCR' : 'Challan QR'} &amp; Physical Tally Reconciled</span>
+                  <b className="text-ink">
+                    Batch {items[0]?.batch || '—'} · Exp {items[0]?.exp ? new Date(items[0].exp).toLocaleDateString('en-GB', {month: 'short', year: '2-digit'}).replace(' ', '-') : '—'}
+                  </b>
+                </p>
+              </section>
+
+              <section className="rounded-2xl border border-line p-3 shadow-card sm:p-4">
+                <div className="mb-3 flex items-center gap-2">
+                  <FileCheck2 size={17} className="text-brand" />
+                  <h3 className="flex-1 font-semibold">Variance Summary</h3>
+                  <span className={cn('rounded-md px-2 py-0.5 text-[0.76rem] font-semibold', hasVariance ? 'bg-red-soft text-red' : 'bg-green-soft text-green')}>{hasVariance ? 'Variance Detected' : 'No Variance'}</span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ['Shortage', v.shortage, 'bg-red-soft text-red'],
+                      ['Excess', v.excess, 'bg-blue-soft text-blue'],
+                      ['Damaged', v.damaged, 'bg-orange-soft text-[#c2410c] dark:text-orange'],
+                    ] as const
+                  ).map(([k, n, c]) => (
+                    <div key={k} className={cn('rounded-xl p-3 text-center', c)}>
+                      <p className="text-[0.72rem] font-bold tracking-wider uppercase">{k}</p>
+                      <p className="text-[1.9rem] leading-tight font-bold">{fmt(n)}</p>
+                      <p className="text-[0.78rem]">units</p>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-3 flex items-start gap-3 rounded-xl bg-blue-soft/70 px-3 py-3">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-full bg-blue text-white">
+                    <Info size={16} />
+                  </span>
+                  <span>
+                    <span className="block text-[0.9rem] font-semibold">System Stock Update Action</span>
+                    <span className="text-[0.82rem] text-ink-2">Accepted quantities will be added to stock immediately upon confirmation.</span>
+                  </span>
+                </div>
+                {damaged > 0 ? (
+                  <p className="mt-3 flex items-center gap-2 rounded-lg bg-blue-soft/50 px-3 py-2 text-[0.84rem]">
+                    <MapPin size={15} className="text-red" />
+                    <span className="flex-1">Quarantine auto-routed:</span>
+                    <b className="rounded-md bg-blue-soft px-2 py-0.5 text-[0.8rem]">
+                      {quarantineBay} ({fmt(damaged)} units)
+                    </b>
+                  </p>
+                ) : null}
+              </section>
+            </div>
           </div>
         ) : null}
       </div>
@@ -528,7 +572,7 @@ export function ReceivingWizard({receipt, onClose, onDone}: {receipt: Receipt; o
           </Button>
         ) : (
           <Button size="lg" onClick={confirm} loading={saving}>
-            Confirm Receipt <CheckCircle2 size={17} />
+            <Check size={18} strokeWidth={2.6} /> Confirm Receipt
           </Button>
         )}
       </div>

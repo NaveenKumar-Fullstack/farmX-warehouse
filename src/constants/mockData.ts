@@ -38,9 +38,8 @@ export const MOCK_OVERVIEW_KPIS: Kpi[] = [
   {id: 'new', label: 'New Order', value: '1,276', unit: 'Units', delta: '+6.2%', deltaTone: 'green', hint: 'vs yesterday', icon: 'truck', tone: 'red', href: '/dashboard/orders'},
   {id: 'available', label: 'Available Stock', value: '11,02,340', delta: '+3.1%', deltaTone: 'green', hint: 'vs last 7 days', icon: 'check', tone: 'green', href: '/dashboard/stock'},
   {id: 'onhand', label: 'Stock on Hand', value: '12,84,560', unit: 'Units', delta: '+2.8%', deltaTone: 'green', hint: 'vs last 7 days', icon: 'cube', tone: 'green', href: '/dashboard/stock'},
-  {id: 'reserved', label: 'Reserved Stock', value: '1,82,220', unit: 'Units', delta: '+1.4%', deltaTone: 'green', hint: 'vs last 7 days', icon: 'reserve', tone: 'purple', href: '/dashboard/stock'},
+  {id: 'account', label: 'Account Stock', value: '1,82,220', unit: 'Units', delta: '+1.4%', deltaTone: 'green', hint: 'vs last 7 days', icon: 'reserve', tone: 'purple', href: '/dashboard/reconciliation'},
   {id: 'pending', label: 'Pending Tasks', value: '348', extra: 'Pick: 162 | Pack: 98', delta: '+1.4%', deltaTone: 'green', hint: 'vs last 7 days', icon: 'warning', tone: 'amber', href: '/dashboard/role'},
-  {id: 'alerts', label: 'Alerts', value: '46', extra: 'Low: 12 | Exp: 18', delta: '+1.4%', deltaTone: 'green', hint: 'vs last 7 days', icon: 'alert', tone: 'blue', href: '/alerts'},
 ];
 
 export const MOCK_INBOUND_OUTBOUND: SeriesPoint[] = [
@@ -85,10 +84,10 @@ export const MOCK_COLD_ITEMS = {count: 4, range: '2°C – 8°C', note: 'All wit
 
 // ── Real-time stock ─────────────────────────────────────────────────────────
 export const MOCK_STOCK_KPIS: Kpi[] = [
-  {id: 'in', label: 'Inbound Gross (Stock In)', value: '12,850', unit: 'Units', delta: '18', deltaTone: 'green', hint: 'Truck Docked', icon: 'truck', tone: 'red'},
-  {id: 'res', label: 'Reserved Allocations', value: '12,340', delta: '90%', deltaTone: 'green', hint: 'Commitment', icon: 'check', tone: 'green'},
-  {id: 'total', label: 'Total Inventory Units', value: '1,24,560', unit: 'Units', delta: '+3.8%', deltaTone: 'green', hint: 'vs last week', icon: 'reserve', tone: 'purple'},
-  {id: 'out', label: 'Dispatched (Stock Out)', value: '9,460', extra: 'Low: 12 | Exp: 18', delta: '96%', deltaTone: 'green', hint: 'FEFO compliant', icon: 'alert', tone: 'blue', href: '/alerts'},
+  {id: 'total', label: 'Total Stock', value: '248,320', delta: '+4.2%', deltaTone: 'green', icon: 'cube', tone: 'grey', href: '/in-stock/all'},
+  {id: 'physical', label: 'Physical Stock', value: '248,320', delta: '-12.4%', deltaTone: 'red', icon: 'download', tone: 'grey', href: '/dashboard/reconciliation'},
+  {id: 'process', label: 'Orders in Process', value: '1,286', delta: '+8.6%', deltaTone: 'green', icon: 'cart', tone: 'grey', href: '/orders/processing'},
+  {id: 'dispatch', label: 'Dispatch Ready', value: '842', delta: '+6.9%', deltaTone: 'green', icon: 'truck', tone: 'grey', href: '/dispatch'},
 ];
 
 export const MOCK_STOCK_CATEGORY: Slice[] = [
@@ -572,6 +571,8 @@ export const MOCK_VARIANCES: Variance[] = [
   {id: 'VAR-205', shipmentId: 'SHP-2026-205', vendor: 'Green Feed', product: 'Silage Bales Grade A', po: 'PO-4582', sku: 'SIL-A', skuName: 'Silage Bales Grade A', expected: 1500, received: 1500, shortage: 0, excess: 0, damaged: 0, kind: 'matched', remarks: 'Recount matched the challan after re-weighing.', photos: []},
 ];
 
+/** Quarantine bay that damaged units are auto-routed to on receipt (Figma Receipt Summary). */
+export const MOCK_QUARANTINE_BAY = 'Bay Q-04';
 export const MOCK_RECEIVING_STEPS = ['Step 1: Queue', 'Step 2: Scan / Upload', 'Step 3: Verification'];
 
 /** Last confirmed receipt waiting for labels (QR Label queue). */

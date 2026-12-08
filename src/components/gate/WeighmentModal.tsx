@@ -1,7 +1,7 @@
 'use client';
 import {useEffect, useState, type ReactNode} from 'react';
 import {Activity, BadgeCheck, Camera, Check, CheckCircle2, Download, Printer} from 'lucide-react';
-import {TruckSceneArt} from '@/components/illustrations';
+import {AssetImage} from '@/components/ui/AssetImage';
 import {WeighbridgeCctvArt} from '@/components/illustrations/scenes';
 import {Button} from '@/components/ui/primitives';
 import {Modal} from '@/components/ui/Modal';
@@ -74,7 +74,7 @@ export function WeightCard({phase, kg, vehicle, driver, licence, stamp, live, fo
           ) : null}
         </div>
         <div className="relative overflow-hidden rounded-xl">
-          <TruckSceneArt className="block aspect-[16/10.5] w-full" />
+          <AssetImage name="truckPhoto" sizes="(min-width: 768px) 240px, 60vw" className="block aspect-[16/10.5] w-full -scale-x-100 object-cover" />
           {live && !live.stable ? <span className="scan-sweep absolute inset-0 bg-gradient-to-r from-transparent via-white/25 to-transparent" /> : null}
         </div>
       </div>

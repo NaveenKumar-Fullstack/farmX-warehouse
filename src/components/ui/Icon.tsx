@@ -46,6 +46,14 @@ import {
   Wheat,
   SprayCan,
   LibraryBig,
+  House,
+  Sprout,
+  ShoppingBasket,
+  Users,
+  TrendingUp,
+  Upload,
+  Warehouse,
+  Barcode,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -102,6 +110,16 @@ export const ICONS: Record<string, LucideIcon> = {
   vitamin: Tablets,
   sack: Wheat,
   spray: SprayCan,
+  home: House,
+  truckFill: Truck,
+  plant: Sprout,
+  boxesFill: Boxes,
+  cartFill: ShoppingBasket,
+  team: Users,
+  gridFill: Warehouse,
+  trend: TrendingUp,
+  upload: Upload,
+  barcode: Barcode,
 };
 
 export function Icon({name, size = 18, className, strokeWidth}: {name: string; size?: number; className?: string; strokeWidth?: number}) {

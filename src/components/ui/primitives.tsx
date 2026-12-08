@@ -26,6 +26,7 @@ export const STATUS_TONE: Record<string, StatusTone> = {
   'Verified QC': 'green', Unloading: 'blue', 'In QC': 'amber', Expected: 'grey', Printed: 'green', Queued: 'amber', Reprint: 'red',
   'Low Stock': 'red', Healthy: 'green', 'Near Expiry': 'amber', 'Near Full': 'orange', Restricted: 'purple', Due: 'amber', Completed: 'green',
   Quarantine: 'red', Open: 'amber', 'In Progress': 'blue', Resolved: 'green', Low: 'grey', Medium: 'orange', High: 'red', Critical: 'red',
+  Pending: 'amber', Scheduled: 'blue', Settled: 'green', Active: 'green', 'Off Shift': 'grey', Loaded: 'green', Inbound: 'purple',
 };
 
 // ── Card ────────────────────────────────────────────────────────────────────
@@ -207,7 +208,7 @@ export function Delta({value, hint, tone = 'green'}: {value?: string; hint?: str
   if (!value && !hint) return null;
   return (
     <p className="mt-1 truncate text-[0.78rem] text-ink-3">
-      {value ? <span className={cn('font-semibold', TONE_TEXT[tone])}>▲ {value}</span> : null} {hint}
+      {value ? <span className={cn('font-semibold', TONE_TEXT[tone])}>{value.startsWith('-') ? '▼' : '▲'} {value}</span> : null} {hint}
     </p>
   );
 }

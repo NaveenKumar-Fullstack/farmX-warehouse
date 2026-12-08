@@ -25,10 +25,16 @@
   --ink-2: #4b5260;
   --ink-3: #8a909c;
 
-  --side: #121418;
-  --side-2: #1b1e24;
-  --side-ink: #d6d9df;
-  --side-ink-2: #8b919c;
+  /* Sidebar (Figma: light rail, orange active pill, lavender user card) */
+  --side: #f8f8fa;
+  --side-2: #ffffff;
+  --side-ink: #1f2430;
+  --side-ink-2: #6b7280;
+  --side-hover: #eef0f4;
+  --side-line: #e7e9ee;
+  --side-user: linear-gradient(100deg, #efeaff 0%, #c9b9ff 100%);
+  --side-user-ink: #1f2430;
+  --side-blob: #f7b4a6;
 
   --hero-from: #fff9f3;
   --hero-to: #fff4ec;
@@ -74,8 +80,15 @@
   --ink-2: #b4bac5;
   --ink-3: #7c8492;
 
-  --side: #090b0e;
+  --side: #0f1115;
   --side-2: #14171d;
+  --side-ink: #d6d9df;
+  --side-ink-2: #8b919c;
+  --side-hover: rgba(255, 255, 255, 0.06);
+  --side-line: rgba(255, 255, 255, 0.08);
+  --side-user: linear-gradient(100deg, #262036 0%, #3b2f66 100%);
+  --side-user-ink: #f2f4f7;
+  --side-blob: #7a2e1c;
 
   --hero-from: #1a1510;
   --hero-to: #15120f;
@@ -118,6 +131,9 @@
   --color-side-2: var(--side-2);
   --color-side-ink: var(--side-ink);
   --color-side-ink-2: var(--side-ink-2);
+  --color-side-hover: var(--side-hover);
+  --color-side-line: var(--side-line);
+  --color-side-user-ink: var(--side-user-ink);
   --color-table-head: var(--table-head);
   --color-green: var(--green);
   --color-green-soft: var(--green-soft);

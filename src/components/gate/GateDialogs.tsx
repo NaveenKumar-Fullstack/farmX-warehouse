@@ -1,5 +1,5 @@
 'use client';
-import {ArrowRight, Check, FileText, MapPin, Package, Pencil, ShieldAlert, Trash2, Truck, User, X} from 'lucide-react';
+import {ArrowRight, Check, Eye, FileCheck2, FileText, MapPin, Package, Pencil, ShieldAlert, Trash2, Truck, User, X} from 'lucide-react';
 import {Button} from '@/components/ui/primitives';
 import {Modal, Portal} from '@/components/ui/Modal';
 import {cn, fmt} from '@/lib/hooks';
@@ -69,9 +69,10 @@ export function GateInModal({shipment, onClose, onToScale, busy}: {shipment: Gat
 }
 
 /** Read-only shipment detail with the next workflow action. */
-export function ShipmentDrawer({s, onClose, onEdit, onGateIn, onWeigh, busy}: {s: GateShipment | null; onClose: () => void; onEdit: () => void; onGateIn: () => void; onWeigh: () => void; busy?: boolean}) {
+export function ShipmentDrawer({s, onClose, onEdit, onGateIn, onWeigh, onPreview, onVerify, onBlock, busy}: {s: GateShipment | null; onClose: () => void; onEdit: () => void; onGateIn: () => void; onWeigh: () => void; onPreview?: (doc: GateShipment['docs'][number]) => void; onVerify?: () => void; onBlock?: () => void; busy?: boolean}) {
   if (!s) return null;
   const t = shortTime(s);
+  const flowActions = !!onVerify && !!onBlock && (s.status === 'Arrived' || s.status === 'In Progress');
   const kg = s.items.reduce((a, i) => a + i.qty * i.unitKg, 0);
   const rows: [React.ReactNode, string, string][] = [
     [<User key="u" size={16} />, 'Driver', `${s.driver} · +91 ${s.phone}`],
@@ -143,13 +144,28 @@ export function ShipmentDrawer({s, onClose, onEdit, onGateIn, onWeigh, busy}: {s
               {s.docs.map(d => (
                 <li key={d.id} className="flex items-center gap-2 text-[0.86rem]">
                   <FileText size={15} className="text-brand" /> <span className="truncate font-mono text-[0.8rem]">{d.name}</span>
-                  <Check size={15} className="ml-auto text-green" />
+                  <Check size={15} className="ml-auto shrink-0 text-green" />
+                  {onPreview ? (
+                    <button onClick={() => onPreview(d)} aria-label={`Preview ${d.name}`} className="grid size-8 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-muted hover:text-ink">
+                      <Eye size={15} />
+                    </button>
+                  ) : null}
                 </li>
               ))}
             </ul>
           </div>
         </div>
-        <div className="flex gap-3 border-t border-line p-5">
+        {flowActions ? (
+          <div className="flex gap-3 border-t border-line px-5 pt-4">
+            <Button variant="outline" className="flex-1 text-red" onClick={onBlock}>
+              <ShieldAlert size={15} /> Block entry
+            </Button>
+            <Button variant="outline" className="flex-1" onClick={onVerify}>
+              <FileCheck2 size={15} /> Approve documents
+            </Button>
+          </div>
+        ) : null}
+        <div className={cn('flex gap-3 p-5', flowActions ? 'pt-3' : 'border-t border-line')}>
           <Button variant="outline" className="flex-1" onClick={onEdit}>
             <Pencil size={15} /> Edit
           </Button>

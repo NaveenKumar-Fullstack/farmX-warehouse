@@ -78,7 +78,7 @@ export function ThemeSwitch({compact}: {compact?: boolean}) {
   );
 }
 
-function Notifications() {
+export function Notifications() {
   const [open, setOpen] = useState(false);
   const {read, markRead} = useInbox();
   const hydrated = useHydrated();
@@ -119,7 +119,7 @@ function Notifications() {
   );
 }
 
-function UserMenu() {
+export function UserMenu() {
   const {user} = useAuth();
   const hydrated = useHydrated();
   const [open, setOpen] = useState(false);

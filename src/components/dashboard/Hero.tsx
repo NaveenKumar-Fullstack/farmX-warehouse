@@ -2,13 +2,15 @@
 import Link from 'next/link';
 import {usePathname} from 'next/navigation';
 import {useState, type ReactNode} from 'react';
-import {CalendarDays, ChevronDown, RefreshCw, Sun} from 'lucide-react';
-import {MOCK_DATE_RANGE, MOCK_LAST_UPDATED} from '@/constants/mockData';
+import {CalendarDays, RefreshCw, Sun} from 'lucide-react';
+import {MOCK_LAST_UPDATED} from '@/constants/mockData';
+import {MOCK_DATE_PRESETS} from '@/mocks/dashboards.mock';
 import {DASH_TABS} from '@/constants/nav';
-import {cn} from '@/lib/hooks';
-import {toast} from '@/store';
+import {cn, useHydrated} from '@/lib/hooks';
+import {toast, useScope} from '@/store';
+import {Dropdown} from '../ui/Dropdown';
 import {Icon} from '../ui/Icon';
-import {WarehouseArt} from '../illustrations';
+import {AssetImage} from '../ui/AssetImage';
 
 /** Dashboard hero card (badge, live status, title, date range, warehouse illustration). */
 export function DashHero({badge, title, subtitle = 'Everything moving through the node — in real time.', children, live = true, onRefresh}: {badge: ReactNode; title: string; subtitle?: string; children?: ReactNode; live?: boolean; onRefresh?: () => void}) {
@@ -41,7 +43,7 @@ export function DashHero({badge, title, subtitle = 'Everything moving through th
           <p className="mt-2 text-[0.98rem] text-ink-2">{subtitle}</p>
           <div className="mt-5">{children ?? <DateRange />}</div>
         </div>
-        <WarehouseArt className="hidden w-full md:block" />
+        <AssetImage name="warehouse" priority sizes="380px" className="hidden h-auto w-full md:block" />
       </div>
     </section>
   );
@@ -54,12 +56,12 @@ export const HeroBadge = ({children, greeting}: {children: ReactNode; greeting?:
   </span>
 );
 
+/** Dashboard date range (shared through the scope store, so every tab uses the same range). */
 export function DateRange() {
-  return (
-    <button onClick={() => toast.info('Date range', 'Custom ranges connect to the reporting API.')} className="inline-flex h-10 items-center gap-2.5 rounded-xl border border-line bg-surface px-3.5 text-[0.88rem] font-medium shadow-card">
-      <CalendarDays size={16} className="text-ink-3" /> {MOCK_DATE_RANGE} <ChevronDown size={15} className="text-ink-3" />
-    </button>
-  );
+  const range = useScope(s => s.range);
+  const setRange = useScope(s => s.setRange);
+  const hydrated = useHydrated();
+  return <Dropdown value={hydrated ? range : 'month'} options={MOCK_DATE_PRESETS} onChange={setRange} icon={<CalendarDays size={16} className="text-ink-3" />} ariaLabel="Date range" />;
 }
 
 /** Dashboard tab row (Overview · Real-time Stock · …). */

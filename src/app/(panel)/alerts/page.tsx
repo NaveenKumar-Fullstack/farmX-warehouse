@@ -1,14 +1,15 @@
 'use client';
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import {AlertTriangle, ArrowRight, CalendarX2, Download, Filter, MapPin, PackageX, Thermometer, Truck} from 'lucide-react';
-import {AlertsSwitch} from '@/components/dashboard/AlertsSwitch';
+import Link from 'next/link';
 import {SubPageHeader} from '@/components/dashboard/Hero';
-import {TruckArt} from '@/components/illustrations';
+import {AssetImage} from '@/components/ui/AssetImage';
 import {Badge, Card, EmptyState, ErrorState, PageSkeleton, PillTabs, Table, Td, Th} from '@/components/ui/primitives';
 import {cn, useResource} from '@/lib/hooks';
 import {warehouseRepository} from '@/repositories/warehouse.repository';
 import {toast} from '@/store';
 import type {AlertRow, Severity} from '@/types';
+import {MOCK_ALERT_TABS} from '@/constants/mockData';
 
 const TYPE_ICON = {'Low Stock': PackageX, Expiry: CalendarX2, Temperature: Thermometer, Delayed: Truck, Exception: AlertTriangle} as const;
 const TYPE_COLOR = {'Low Stock': 'text-brand-deep', Expiry: 'text-brand-deep', Temperature: 'text-red', Delayed: 'text-brand-deep', Exception: 'text-red'} as const;
@@ -20,6 +21,12 @@ export default function AlertsPage() {
   const [sevFilter, setSevFilter] = useState(false);
   const [done, setDone] = useState<string[]>([]);
   const d = res.data;
+  // Deep link: /alerts?tab=expiry (from reconciliation and other screens).
+  useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get('tab')?.toLowerCase();
+    const hit = t ? MOCK_ALERT_TABS.find(x => x.id.toLowerCase() === t || x.label.toLowerCase() === t) : undefined;
+    if (hit) setTab(hit.id);
+  }, []);
   const rows = useMemo(() => (d?.alerts ?? []).filter(a => (tab === 'all' || a.type === tab) && (!sevFilter || a.severity === 'Critical' || a.severity === 'High')), [d, tab, sevFilter]);
 
   const act = (a: AlertRow) => {
@@ -37,7 +44,6 @@ export default function AlertsPage() {
   return (
     <>
       <SubPageHeader title="Alerts" count="46 Active" subtitle="Operational alerts, assignments and completed handoffs." />
-      <AlertsSwitch />
       {res.status === 'error' ? <ErrorState error={res.error} onRetry={res.retry} /> : !d ? <PageSkeleton /> : (
         <div className="rise space-y-5">
           <Card pad={false} className="overflow-hidden">
@@ -116,9 +122,9 @@ export default function AlertsPage() {
                 <p className="text-[1.5rem] font-bold text-red">{d.gate.title}</p>
                 <p className="text-[0.98rem]">{d.gate.subtitle}</p>
               </div>
-              <button onClick={() => toast.info('Documents', 'E-way bill, invoice and LR for AP 37 BC 2210.')} className="inline-flex h-11 items-center gap-2 rounded-full bg-surface px-5 font-semibold shadow-card hover:shadow-pop">
+              <Link href="/gate/shipments/SHP-2026-001" className="inline-flex h-11 items-center gap-2 rounded-full bg-surface px-5 font-semibold shadow-card hover:shadow-pop">
                 View Documents <ArrowRight size={16} />
-              </button>
+              </Link>
             </div>
             <div className="mt-5 grid gap-5 lg:grid-cols-[1fr_minmax(0,380px)]">
               <div className="rounded-2xl border border-line p-5">
@@ -132,8 +138,8 @@ export default function AlertsPage() {
                   ))}
                 </dl>
               </div>
-              <div className="grid place-items-center overflow-hidden rounded-2xl bg-[linear-gradient(180deg,#a9cff2_0%,#e7f0f7_60%,#9bbf7a_60%,#7ea85d_100%)] p-6">
-                <TruckArt className="w-full max-w-sm" />
+              <div className="overflow-hidden rounded-2xl">
+                <AssetImage name="truckPhoto" sizes="(max-width: 1024px) 100vw, 480px" className="h-full min-h-[220px] w-full object-cover" />
               </div>
             </div>
           </Card>

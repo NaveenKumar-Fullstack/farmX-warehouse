@@ -4,6 +4,9 @@ import {useRouter} from 'next/navigation';
 import {useEffect, useMemo, useState} from 'react';
 import {AlertTriangle, ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Eye, Pencil, Plus, RefreshCcw, Search, SlidersHorizontal, SquareKanban, Trash2} from 'lucide-react';
 import {ConfirmDialog, GateInModal, ShipmentDrawer, shortTime} from '@/components/gate/GateDialogs';
+import {FieldModal, FlowField, fieldCls} from '@/components/gate/FieldModal';
+import {GateFlow, type FlowDoc, type FlowStep} from '@/components/gate/GateFlow';
+import {MOCK_WAREHOUSES} from '@/constants/mockData';
 import {EntryStatusCard, GateEmpty, GateKpiCard, GateStatusChip, IconBtn, RecentActivityCard} from '@/components/gate/GateParts';
 import {ShipmentWizard} from '@/components/gate/ShipmentWizard';
 import {EmptyState, ErrorState, PageSkeleton} from '@/components/ui/primitives';
@@ -29,7 +32,8 @@ export default function GatePage() {
   const [tab, setTab] = useState<'all' | GateStatus>('all');
   const [q, setQ] = useState('');
   const [bay, setBay] = useState('all');
-  const [transport, setTransport] = useState<string[]>([]);
+  const [dateF, setDateF] = useState('all');
+  const [draft, setDraft] = useState({wh: '', status: 'all' as 'all' | GateStatus, date: 'all', bay: 'all'});
   const [filters, setFilters] = useState(false);
   const [page, setPage] = useState(1);
   const [auto, setAuto] = useState(true);
@@ -38,14 +42,25 @@ export default function GatePage() {
   const [gateIn, setGateIn] = useState<GateShipment | null>(null);
   const [del, setDel] = useState<GateShipment | null>(null);
   const [busy, setBusy] = useState(false);
+  const [flow, setFlow] = useState<{step: FlowStep | null; s: GateShipment | null; doc: FlowDoc | null}>({step: null, s: null, doc: null});
   const d = res.data;
+  const startFlow = (step: FlowStep, s: GateShipment, doc: FlowDoc | null = null) => (setView(null), setFlow({step, s, doc}));
 
   useEffect(() => {
     if (!auto) return;
     const id = setInterval(res.retry, 30_000);
     return () => clearInterval(id);
   }, [auto, res.retry]);
-  useEffect(() => setPage(1), [tab, q, bay, transport]);
+  useEffect(() => setPage(1), [tab, q, bay, dateF]);
+  useEffect(() => {
+    if (filters) setDraft({wh: scope, status: tab, date: dateF, bay});
+  }, [filters, scope, tab, dateF, bay]);
+  // /gate?create=1 (Create Shipment from the dashboard) opens the wizard straight away.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('create') !== '1') return;
+    setWizard(w => ({open: true, key: w.key + 1}));
+    window.history.replaceState(null, '', '/gate');
+  }, []);
 
   const all = useMemo(() => d?.shipments ?? [], [d]);
   const counts = useMemo(() => Object.fromEntries(TABS.map(t => [t.id, t.id === 'all' ? all.length : all.filter(s => s.status === t.id).length])), [all]);
@@ -55,10 +70,11 @@ export default function GatePage() {
       s =>
         (tab === 'all' || s.status === tab) &&
         (bay === 'all' || s.bay === bay) &&
-        (!transport.length || transport.includes(s.transport)) &&
+        (dateF === 'all' || s.date === dateF) &&
         (!needle || `${s.id} ${s.ref} ${s.vehicle} ${s.vehicle.replace(/\s/g, '')} ${s.recipient} ${s.farmId} ${s.driver}`.toLowerCase().includes(needle)),
     );
-  }, [all, tab, bay, transport, q]);
+  }, [all, tab, bay, dateF, q]);
+  const dates = useMemo(() => [...new Set(all.map(s => s.date))].sort(), [all]);
   const pages = Math.max(1, Math.ceil(rows.length / PAGE));
   const shown = rows.slice((page - 1) * PAGE, page * PAGE);
 
@@ -168,30 +184,9 @@ export default function GatePage() {
                 </select>
                 <ChevronDown size={16} className="pointer-events-none absolute right-3 text-ink-2" />
               </label>
-              <div className="relative">
-                <button onClick={() => setFilters(f => !f)} aria-expanded={filters} className={cn('inline-flex h-11 items-center gap-2 rounded-xl bg-surface px-4 text-[0.88rem] font-medium shadow-card', transport.length > 0 && 'text-brand')}>
-                  <SlidersHorizontal size={16} /> Filters {transport.length ? `(${transport.length})` : ''}
-                </button>
-                {filters && opts.data ? (
-                  <div className="pop-in absolute right-0 z-20 mt-2 w-72 rounded-2xl border border-line bg-surface p-3 shadow-pop">
-                    <p className="px-1 pb-2 text-[0.74rem] font-semibold tracking-wider text-ink-3 uppercase">Transport type</p>
-                    {opts.data.transport.map(o => (
-                      <label key={o} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-2 text-[0.86rem] hover:bg-muted">
-                        <input type="checkbox" checked={transport.includes(o)} onChange={e => setTransport(t => (e.target.checked ? [...t, o] : t.filter(x => x !== o)))} className="size-4 accent-[var(--brand)]" />
-                        {o}
-                      </label>
-                    ))}
-                    <div className="mt-2 flex justify-between border-t border-line px-1 pt-2">
-                      <button onClick={() => setTransport([])} className="text-[0.84rem] text-ink-2 hover:text-ink">
-                        Clear
-                      </button>
-                      <button onClick={() => setFilters(false)} className="text-[0.84rem] font-semibold text-brand">
-                        Done
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
+              <button onClick={() => setFilters(true)} aria-haspopup="dialog" className={cn('inline-flex h-11 items-center gap-2 rounded-xl bg-surface px-4 text-[0.88rem] font-medium shadow-card', (dateF !== 'all' || tab !== 'all' || bay !== 'all') && 'text-brand')}>
+                <SlidersHorizontal size={16} /> Filters
+              </button>
             </div>
 
             {shown.length ? (
@@ -327,7 +322,63 @@ export default function GatePage() {
           }
         }}
         onWeigh={() => view && toScale(view)}
+        onPreview={doc => view && setFlow({step: 'preview', s: view, doc: {name: doc.name, size: doc.sizeKb >= 1024 ? `${(doc.sizeKb / 1024).toFixed(1)} MB` : `${doc.sizeKb} KB`}})}
+        onVerify={() => view && startFlow('approve', view)}
+        onBlock={() => view && startFlow('block', view)}
       />
+      <FieldModal
+        open={filters && !!d}
+        title="Gate filters"
+        sub="Filter arrivals, weighments and blocked vehicles."
+        primary="Apply filters"
+        onClose={() => setFilters(false)}
+        onPrimary={() => {
+          if (draft.wh !== scope) setWarehouse(draft.wh);
+          setTab(draft.status);
+          setDateF(draft.date);
+          setBay(draft.bay);
+          setFilters(false);
+        }}>
+        <FlowField label="Warehouse">
+          <select value={draft.wh} onChange={e => setDraft(x => ({...x, wh: e.target.value}))} aria-label="Warehouse" className={fieldCls}>
+            <option value="all">All warehouses</option>
+            {MOCK_WAREHOUSES.map(w => (
+              <option key={w.id} value={w.id}>
+                {w.short}
+              </option>
+            ))}
+          </select>
+        </FlowField>
+        <FlowField label="Status">
+          <select value={draft.status} onChange={e => setDraft(x => ({...x, status: e.target.value as 'all' | GateStatus}))} aria-label="Status" className={fieldCls}>
+            <option value="all">Expected / Arrived / In progress / Blocked</option>
+            {TABS.slice(1).map(t => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </FlowField>
+        <FlowField label="Date range">
+          <select value={draft.date} onChange={e => setDraft(x => ({...x, date: e.target.value}))} aria-label="Date range" className={fieldCls}>
+            <option value="all">All scheduled dates</option>
+            {dates.map(x => (
+              <option key={x} value={x}>
+                {new Date(`${x}T00:00`).toLocaleDateString('en-IN', {day: '2-digit', month: 'short', year: 'numeric'})}
+              </option>
+            ))}
+          </select>
+        </FlowField>
+        <FlowField label="Bay">
+          <select value={draft.bay} onChange={e => setDraft(x => ({...x, bay: e.target.value}))} aria-label="Bay" className={fieldCls}>
+            <option value="all">All inbound bays</option>
+            {(d?.bays ?? []).map(b => (
+              <option key={b}>{b}</option>
+            ))}
+          </select>
+        </FlowField>
+      </FieldModal>
+      <GateFlow step={flow.step} onStep={step => setFlow(f => ({...f, step}))} shipment={flow.s} doc={flow.doc} onChanged={res.retry} />
       <GateInModal shipment={gateIn} busy={busy} onClose={() => setGateIn(null)} onToScale={() => gateIn && doGateIn(gateIn, true)} />
       <ConfirmDialog
         open={!!del}

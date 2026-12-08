@@ -6,7 +6,7 @@ import {KpiCard} from '@/components/dashboard/KpiCard';
 import {Button, Card, EmptyState, ErrorState, PageSkeleton, StatusBadge, Table, Td, Th, TONE_SOFT} from '@/components/ui/primitives';
 import {Icon} from '@/components/ui/Icon';
 import {Portal} from '@/components/ui/Modal';
-import {MOCK_MODULES} from '@/constants/mockData';
+import {ALL_MODULES} from '@/mocks/modules.mock';
 import {cn, useResource} from '@/lib/hooks';
 import {warehouseRepository} from '@/repositories/warehouse.repository';
 import {toast, useScope} from '@/store';
@@ -14,7 +14,7 @@ import type {ModuleRow} from '@/types';
 
 export default function ModulePage() {
   const {module: slug} = useParams<{module: string}>();
-  if (!MOCK_MODULES.some(m => m.slug === slug)) notFound();
+  if (!ALL_MODULES.some(m => m.slug === slug)) notFound();
   return <ModuleView slug={slug} />;
 }
 
