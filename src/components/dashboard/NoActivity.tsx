@@ -10,7 +10,7 @@ import {useClickAway} from '../ui/Dropdown';
 import {Icon} from '../ui/Icon';
 
 const CREATE = [
-  {label: 'Inbound shipment', hint: 'Gate entry with vehicle and documents', href: '/gate?create=1', icon: 'download'},
+  {label: 'Inbound shipment', hint: 'Gate entry with vehicle and documents', href: '/gate/entry', icon: 'download'},
   {label: 'Outbound dispatch', hint: 'Plan a vehicle for staged orders', href: '/dispatch', icon: 'upload'},
   {label: 'Warehouse transfer', hint: 'Move stock to another node', href: '/transfer', icon: 'swap'},
 ];

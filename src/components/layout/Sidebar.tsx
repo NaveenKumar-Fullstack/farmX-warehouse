@@ -16,41 +16,40 @@ const childOn = (pathname: string, c: {href: string; match?: readonly string[]})
 function ModuleRow({item, active, collapsed, onNavigate}: {item: NavItem; active: boolean; collapsed: boolean; onNavigate?: () => void}) {
   const pathname = usePathname();
   const [open, setOpen] = useState<boolean | null>(null);
-  // Collapsed by default like the Figma; the caret opens the module's pages.
-  const expanded = open ?? false;
+  // Figma: the module you are in is open; the caret toggles any module's pages.
+  const expanded = open ?? active;
   const rowCls = cn(
-    'group relative flex h-[38px] items-center rounded-[10px] text-[0.93rem] font-medium transition',
-    active ? 'brand-gradient text-white shadow-[0_8px_18px_-10px_var(--brand)]' : 'text-side-ink hover:bg-side-hover',
+    'group relative flex min-h-[48px] items-center rounded-xl text-[1.07rem] leading-[1.35] text-side-ink transition',
+    active ? 'font-semibold' : 'font-medium hover:bg-side-hover',
   );
-  const icon = <Icon name={item.icon} size={16} strokeWidth={2.2} className={cn('shrink-0', active ? 'text-white' : 'text-side-ink')} />;
+  const icon = <Icon name={item.icon} size={20} strokeWidth={active ? 2.4 : 1.9} className="shrink-0 text-side-ink" />;
 
   if (collapsed || !item.children) {
     return (
-      <Link href={item.href} onClick={onNavigate} title={collapsed ? item.label : undefined} aria-current={active ? 'page' : undefined} className={cn(rowCls, 'gap-2.5 px-2.5', collapsed && 'justify-center px-0')}>
+      <Link href={item.href} onClick={onNavigate} title={collapsed ? item.label : undefined} aria-current={active ? 'page' : undefined} className={cn(rowCls, 'gap-3 py-3 pl-[22px] pr-3', collapsed && 'justify-center px-0')}>
         {icon}
-        {!collapsed ? <span className="truncate">{item.label}</span> : null}
+        {!collapsed ? <span className="max-w-[9.6rem]">{item.label}</span> : null}
       </Link>
     );
   }
   return (
     <div>
       <div className={rowCls}>
-        <Link href={item.href} onClick={onNavigate} aria-current={active ? 'page' : undefined} className="flex h-full min-w-0 flex-1 items-center gap-2.5 pl-2.5">
+        <Link href={item.href} onClick={onNavigate} aria-current={active ? 'page' : undefined} className="flex min-w-0 flex-1 items-center gap-3 py-3 pl-[22px]">
           {icon}
-          <span className="truncate">{item.label}</span>
+          <span className="max-w-[9.6rem]">{item.label}</span>
         </Link>
-        <button onClick={() => setOpen(!expanded)} aria-expanded={expanded} aria-label={`${expanded ? 'Hide' : 'Show'} ${item.label} pages`} className="grid h-full w-9 place-items-center">
-          <ChevronDown size={14} strokeWidth={2.6} className={cn('transition', expanded && 'rotate-180', active ? 'text-white' : 'text-side-ink-2')} />
+        <button onClick={() => setOpen(!expanded)} aria-expanded={expanded} aria-label={`${expanded ? 'Hide' : 'Show'} ${item.label} pages`} className="grid size-12 shrink-0 place-items-center">
+          <ChevronDown size={18} strokeWidth={2} className={cn('text-side-ink transition', expanded && 'rotate-180')} />
         </button>
       </div>
       {expanded ? (
-        <div className="mt-1 mb-1 ml-[18px] space-y-0.5 border-l border-side-line pl-2.5">
+        <div className="mb-3 ml-[32px] space-y-0.5 border-l border-side-line pl-[6px]">
           {item.children.map(c => {
             const on = childOn(pathname, c);
             return (
-              <Link key={c.href + c.label} href={c.href} onClick={onNavigate} aria-current={on ? 'page' : undefined} className={cn('flex h-8 items-center gap-2 rounded-lg px-2.5 text-[0.84rem] transition', on ? 'bg-brand-soft font-semibold text-brand' : 'text-side-ink-2 hover:bg-side-hover hover:text-side-ink')}>
-                <span className={cn('size-1.5 shrink-0 rounded-full', on ? 'bg-brand' : 'bg-side-ink-2/40')} />
-                <span className="truncate">{c.label}</span>
+              <Link key={c.href + c.label} href={c.href} onClick={onNavigate} aria-current={on ? 'page' : undefined} className={cn('flex min-h-9 items-center rounded-[10px] px-3 py-1.5 text-[1.07rem] leading-snug text-side-ink transition', on ? 'bg-chip font-medium' : 'hover:bg-side-hover')}>
+                <span className="max-w-[11.5rem]">{c.label}</span>
               </Link>
             );
           })}
@@ -83,11 +82,11 @@ export function Sidebar({mobileOpen, onClose, desktopHidden}: {mobileOpen: boole
     const close = isMobile ? onClose : undefined;
     return (
       <div className="relative flex h-full flex-col overflow-hidden border-r border-side-line bg-side text-side-ink">
-        <div className={cn('flex h-[86px] shrink-0 items-center gap-3 px-5', c && 'justify-center px-0')}>
+        <div className={cn('flex h-[78px] shrink-0 items-center gap-3 px-3.5', c && 'justify-center px-0')}>
           <LogoMark size={38} />
           {!c ? (
             <div className="min-w-0 flex-1">
-              <p className="text-[1.15rem] leading-tight font-bold text-side-ink">FarmX</p>
+              <p className="text-[1.3rem] leading-tight font-bold tracking-tight text-side-ink">FarmX</p>
               <p className="text-[0.6rem] font-semibold tracking-[0.18em] text-side-ink">WAREHOUSE</p>
             </div>
           ) : null}
@@ -97,11 +96,10 @@ export function Sidebar({mobileOpen, onClose, desktopHidden}: {mobileOpen: boole
             </button>
           ) : null}
         </div>
-        <nav aria-label="Main" className="thin-scroll relative z-10 flex-1 space-y-[2px] overflow-y-auto px-2.5 pb-3">
+        <nav aria-label="Main" className="thin-scroll relative z-10 flex-1 space-y-2 overflow-y-auto px-2.5 pb-3">
           {SIDEBAR.map(it => (
             <ModuleRow key={it.label} item={it} active={best === it.label} collapsed={c} onNavigate={close} />
           ))}
-          <div className="!my-2 border-t border-side-line" />
           {SIDEBAR_SECONDARY.map(it => (
             <ModuleRow key={it.label} item={it} active={best === it.label} collapsed={c} onNavigate={close} />
           ))}
@@ -145,7 +143,7 @@ export function Sidebar({mobileOpen, onClose, desktopHidden}: {mobileOpen: boole
 
   return (
     <>
-      <div className={cn('hidden shrink-0 transition-[width] duration-300', !desktopHidden && 'lg:block', collapsed ? 'w-[84px]' : 'w-[236px]')}>
+      <div className={cn('hidden shrink-0 transition-[width] duration-300', !desktopHidden && 'lg:block', collapsed ? 'w-[84px]' : 'w-[245px]')}>
         <aside className="sticky top-0 h-screen">{body(false)}</aside>
       </div>
       {mobileOpen ? (

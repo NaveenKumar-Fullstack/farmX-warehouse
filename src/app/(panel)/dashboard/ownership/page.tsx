@@ -2,7 +2,7 @@
 import {useMemo, useState} from 'react';
 import {AlarmClockOff, ArrowRight, Filter, ListFilter, RotateCcw, SlidersHorizontal} from 'lucide-react';
 import {Donut} from '@/components/charts';
-import {DashHero, DashTabs, HeroBadge} from '@/components/dashboard/Hero';
+import {DashHero, DashTabs} from '@/components/dashboard/Hero';
 import {OwnershipCards} from '@/components/dashboard/OwnershipCards';
 import {Badge, Button, Card, CardHeader, ErrorState, PageSkeleton, Progress, Table, Td, Th, TONE_BG, TONE_HEX} from '@/components/ui/primitives';
 import {cn, fmt, inr, useResource} from '@/lib/hooks';
@@ -30,7 +30,7 @@ export default function OwnershipPage() {
 
   return (
     <>
-      <DashHero badge={<HeroBadge>Inventory intelligence</HeroBadge>} title="Stock Ownership Dashboard" onRefresh={res.retry} />
+      <DashHero title="Ownership (SOR / Purchase)" subtitle="Sale-or-return and purchased stock, consignment ageing and vendor settlement." onRefresh={res.retry} />
       <DashTabs />
       {res.status === 'error' ? <ErrorState error={res.error} onRetry={res.retry} /> : !d ? <PageSkeleton /> : (
         <div className="rise space-y-5">

@@ -36,6 +36,10 @@
   --side-user-ink: #1f2430;
   --side-blob: #f7b4a6;
 
+  --maroon: #5e1906;
+  --maroon-ink: #8a2c0c;
+  --dash-hero: linear-gradient(180deg, #f3f4f7 0%, #f7f8fa 100%);
+  --chip: #eef0fb;
   --hero-from: #fff9f3;
   --hero-to: #fff4ec;
   --table-head: #f2f5fb;
@@ -90,6 +94,10 @@
   --side-user-ink: #f2f4f7;
   --side-blob: #7a2e1c;
 
+  --maroon: #7a2a10;
+  --maroon-ink: #ff9a6b;
+  --dash-hero: linear-gradient(180deg, #171a20 0%, #14171d 100%);
+  --chip: #222736;
   --hero-from: #1a1510;
   --hero-to: #15120f;
   --table-head: #1a1f27;
@@ -135,6 +143,9 @@
   --color-side-line: var(--side-line);
   --color-side-user-ink: var(--side-user-ink);
   --color-table-head: var(--table-head);
+  --color-maroon: var(--maroon);
+  --color-maroon-ink: var(--maroon-ink);
+  --color-chip: var(--chip);
   --color-green: var(--green);
   --color-green-soft: var(--green-soft);
   --color-orange: var(--orange);
@@ -357,4 +368,18 @@ body {
 }
 .scan-line {
   animation: scan-line 2.2s ease-in-out infinite;
+}
+
+@keyframes slide-in {
+  from {
+    transform: translateX(28px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+.slide-in {
+  animation: slide-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
 }

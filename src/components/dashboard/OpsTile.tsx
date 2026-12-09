@@ -13,10 +13,10 @@ const ICON = {truck: 'truck', forklift: 'forklift', rack: 'cart', dock: 'grid', 
 /** Operations tile with a pictorial illustration (Inbound & Gate, Put-away, …). */
 export function OpsTile({t}: {t: Tile}) {
   return (
-    <Link href={t.href} className="group relative flex min-h-[150px] overflow-hidden rounded-2xl border border-line bg-surface card-pad shadow-card transition hover:-translate-y-0.5 hover:shadow-pop">
+    <Link href={t.href} className="group relative flex min-h-[156px] overflow-hidden rounded-[20px] border border-line bg-surface p-4 shadow-card transition hover:-translate-y-0.5 hover:shadow-pop">
       <div className="relative z-10 flex min-w-0 flex-1 flex-col">
         <div className="flex items-start gap-2.5">
-          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-orange-soft text-orange">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-line bg-surface text-ink shadow-[0_4px_12px_-6px_rgba(16,24,40,.35)]">
             <Icon name={ICON[t.art]} size={17} />
           </span>
           <div className="min-w-0">

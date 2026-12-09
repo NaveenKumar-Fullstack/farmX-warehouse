@@ -1,263 +1,228 @@
 'use client';
-import Link from 'next/link';
 import {useRouter} from 'next/navigation';
-import {useEffect, useState} from 'react';
-import {Banner, Field, GateHeader, GateSteps, GateTabs, Panel, SampleFooter, StatTile, inputCls} from '@/components/inbound/InboundParts';
+import {useRef, useState, type ReactNode} from 'react';
+import {Archive, CircleCheck, CloudUpload, FileText, Truck, X} from 'lucide-react';
+import {BackLink, FlowHead, gateCrumbs} from '@/components/inbound/GateKit';
 import {AssetImage} from '@/components/ui/AssetImage';
-import {Button, ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, fmt, useResource} from '@/lib/hooks';
-import type {GateEntryForm} from '@/mocks/inbound.mock';
-import {inboundRepository} from '@/repositories/inbound.repository';
+import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
+import {cn, useResource} from '@/lib/hooks';
+import {gateflowRepository} from '@/repositories/gateflow.repository';
 import {toast} from '@/store';
 
-const MOBILE = /^\+91\s?\d{5}\s?\d{5}$/;
-const PLATE = /^[A-Z]{2}-?\d{2}-?[A-Z]{1,3}-?\d{3,4}$/;
-const norm = (s: string) => s.replace(/[\s-]/g, '').toUpperCase();
-const when = (v: string) => {
-  const d = new Date(v);
-  if (Number.isNaN(d.getTime())) return '—';
-  return `${d.toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit'})}, ${d.getDate()} ${d.toLocaleString('en-US', {month: 'short'})} ${d.getFullYear()}`;
-};
+const ASNS = {'ASN-03872': 'PO-10421', 'ASN-03871': 'PO-10418', 'ASN-03870': 'PO-10415'} as const;
+type AsnId = keyof typeof ASNS;
+const VENDORS = ['FreshFields Foods', 'GreenHarvest Co.', 'NatureFresh Ltd.', 'ABC Pharma'];
+const TRANSPORTERS = ['Sri Venkateswara Logistics', 'Blue Dart', 'VRL Logistics', 'Vendor own vehicle'];
+const PLATE = /^[A-Z]{2}\s?\d{1,2}\s?[A-Z]{1,3}\s?\d{3,4}$/i;
+const MAX_MB = 10;
 
-function validate(f: GateEntryForm) {
-  const e: Partial<Record<keyof GateEntryForm, string>> = {};
-  if (!PLATE.test(f.vehicle.trim().toUpperCase())) e.vehicle = 'Use the format MH-12-AB-1234.';
-  if (f.driver.trim().length < 3) e.driver = 'Enter the driver’s full name.';
-  if (!MOBILE.test(f.mobile.trim())) e.mobile = 'Use +91 followed by 10 digits.';
-  if (!f.arrival) e.arrival = 'Pick the arrival time.';
-  if (!f.po.trim()) e.po = 'Purchase order is required.';
-  return e;
-}
+const inp = 'h-12 w-full rounded-md border border-line bg-surface px-4 text-[1rem] outline-none focus:border-brand focus:ring-2 focus:ring-brand/15';
 
-/** Figma W5.05 "Gate Entry" (step 03 · Gross weight). */
-export default function GateEntryPage() {
+/** Figma "Vehicle Arrival & Check-in". */
+export default function VehicleArrivalPage() {
   const router = useRouter();
-  const res = useResource(inboundRepository.gateEntry);
-  const [f, setF] = useState<GateEntryForm | null>(null);
-  const [touched, setTouched] = useState(false);
-  const [net, setNet] = useState<{netKg: number; tareKg: number} | null>(null);
-  const [busy, setBusy] = useState<'net' | 'save' | null>(null);
-  const d = res.data;
-  useEffect(() => {
-    if (d && !f) {
-      setF(d.entry.form);
-      if (d.entry.netKg !== null) setNet({netKg: d.entry.netKg, tareKg: d.scale.grossKg - d.entry.netKg});
-    }
-  }, [d, f]);
+  const res = useResource(gateflowRepository.vehicle);
+  const v = res.data?.vehicle;
+  const [form, setForm] = useState<Record<string, string> | null>(null);
+  const [files, setFiles] = useState<{name: string; size: string}[] | null>(null);
+  const [tried, setTried] = useState(false);
+  const [drag, setDrag] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
 
+  const head = (
+    <>
+      <BackLink />
+      <FlowHead crumbs={gateCrumbs('Vehicle Arrival & Check-in', 'Gate Entry & Dock')} icon={<Archive size={24} />} title="Vehicle Arrival & Check-in" subtitle="Register vehicle arrival, capture details and verify documents for gate entry." />
+    </>
+  );
   if (res.status === 'error') return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d || !f) {
-    return (
-      <div className="space-y-5">
-        <GateHeader code="W5.05" title="Gate Entry" subtitle="Identify the arriving vehicle, driver and loaded weight before document verification." />
-        <PageSkeleton />
-      </div>
-    );
-  }
+  if (!v || !res.data) return <div className="space-y-5">{head}<PageSkeleton /></div>;
 
-  const errors = touched ? validate(f) : {};
-  const set = <K extends keyof GateEntryForm>(k: K, v: GateEntryForm[K]) => setF(x => (x ? {...x, [k]: v} : x));
-  const shipment = d.shipments.find(s => s.id === f.shipment);
-  const plateOk = !!shipment && norm(shipment.vehicle) === norm(f.vehicle);
-  const docsOk = d.docs.filter(x => x.required && x.status === 'Verified').length;
-  const docsReq = d.docs.filter(x => x.required).length;
+  const f = form ?? {asn: v.asn, vehicle: v.vehicle, driver: v.driver, vendor: v.vendor, appointment: v.appointment, actual: v.actual, transporter: v.transporter, seal: v.seal};
+  const docs = files ?? res.data.files;
+  const set = (k: string, val: string) => setForm({...f, [k]: val});
+  const po = ASNS[f.asn as AsnId];
+  const plateOk = PLATE.test(f.vehicle.trim());
+  const errors = {
+    vehicle: !f.vehicle.trim() ? 'Vehicle number is required' : !plateOk ? 'Enter a valid number, e.g. AP 39 VT 8821' : '',
+    driver: f.driver.trim() ? '' : 'Driver name is required',
+    appointment: f.appointment.trim() ? '' : 'Appointment time is required',
+    actual: f.actual.trim() ? '' : 'Actual arrival time is required',
+  };
+  const invalid = Object.values(errors).some(Boolean) || docs.length === 0;
 
-  const save = async () => {
-    setTouched(true);
-    const e = validate(f);
-    if (Object.keys(e).length) return toast.error('Check the highlighted fields', Object.values(e)[0]);
-    if (!plateOk) return toast.error('Plate does not match', `Expected ${shipment?.vehicle ?? 'a registered vehicle'} for ${f.shipment}.`);
-    setBusy('save');
-    try {
-      await inboundRepository.saveEntry(f);
-      toast.success('Gate entry saved', `${d.scale.entryId} · ${f.vehicle}`);
-      router.push('/gate/documents');
-    } catch (err) {
-      toast.error('Could not save entry', (err as Error).message);
-    } finally {
-      setBusy(null);
-    }
+  const addFiles = (list: FileList | null) => {
+    if (!list?.length) return;
+    const ok = [...list].filter(x => /\.(pdf|jpe?g|png)$/i.test(x.name) && x.size <= MAX_MB * 1024 * 1024);
+    if (ok.length < list.length) toast.error('Some files were skipped', `Only PDF, JPG or PNG up to ${MAX_MB} MB.`);
+    if (ok.length) setFiles([...docs, ...ok.map(x => ({name: x.name, size: `${(x.size / 1024 / 1024).toFixed(1)} MB`}))]);
   };
-  const calc = async () => {
-    setBusy('net');
-    try {
-      setNet(await inboundRepository.calculateNet(f.vehicleType));
-    } catch (err) {
-      toast.error('Could not calculate net', (err as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-  const err = (k: keyof GateEntryForm) => (errors[k] ? <p className="mt-1 text-[0.78rem] text-red">{errors[k]}</p> : null);
-  const ic = (k: keyof GateEntryForm) => cn(inputCls, errors[k] && '!border-red');
+
+  const err = (k: keyof typeof errors) => (tried && errors[k] ? <p className="mt-1.5 text-[0.82rem] font-semibold text-red">{errors[k]}</p> : null);
 
   return (
     <div className="space-y-5">
-      <GateHeader code="W5.05" title="Gate Entry" subtitle="Identify the arriving vehicle, driver and loaded weight before document verification." />
-      <GateTabs />
-      <GateSteps current={2} />
-
-      <div className="rise grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-        <StatTile label="Arrival queue" value={d.arrivalQueue} hint="Vehicles waiting" />
-        <StatTile label="Active bay" value={f.bay.replace(/\D/g, '').padStart(2, '0')} hint="Inbound weighbridge" />
-        <StatTile label="Gross weight" value={`${fmt(d.scale.grossKg)} kg`} hint="Stable reading" tone="green" />
-        <StatTile label="Documents" value={`${docsOk} / ${docsReq}`} hint="Awaiting verification" tone="amber" />
-      </div>
-
-      <Panel className="rise">
-        <h2 className="text-[1.25rem] font-semibold">Vehicle and driver details</h2>
-        <p className="mt-0.5 text-[0.9rem] text-ink-2">Match the physical vehicle to the expected inbound shipment.</p>
-        <div className="mt-4 grid gap-x-4 gap-y-4 md:grid-cols-2">
-          <Field label="Shipment ID" required htmlFor="ge-shp">
-            <select
-              id="ge-shp"
-              className={inputCls}
-              value={f.shipment}
-              onChange={e => {
-                const s = d.shipments.find(x => x.id === e.target.value);
-                setF(x => (x && s ? {...x, shipment: s.id, po: s.po} : x));
-              }}>
-              {d.shipments.map(s => (
-                <option key={s.id}>{s.id}</option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Purchase order" required htmlFor="ge-po">
-            <input id="ge-po" className={ic('po')} value={f.po} onChange={e => set('po', e.target.value)} />
-            {err('po')}
-          </Field>
-          <Field label="Vehicle registration" required htmlFor="ge-veh">
-            <input id="ge-veh" className={ic('vehicle')} value={f.vehicle} onChange={e => set('vehicle', e.target.value.toUpperCase())} />
-            {err('vehicle')}
-          </Field>
-          <Field label="Vehicle type" required htmlFor="ge-type">
-            <select id="ge-type" className={inputCls} value={f.vehicleType} onChange={e => (set('vehicleType', e.target.value), setNet(null))}>
-              {d.vehicleTypes.map(v => (
-                <option key={v.id}>{v.id}</option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Driver name" required htmlFor="ge-drv">
-            <input id="ge-drv" className={ic('driver')} value={f.driver} onChange={e => set('driver', e.target.value)} />
-            {err('driver')}
-          </Field>
-          <Field label="Driver mobile" required htmlFor="ge-mob">
-            <input id="ge-mob" inputMode="tel" className={ic('mobile')} value={f.mobile} onChange={e => set('mobile', e.target.value)} />
-            {err('mobile')}
-          </Field>
-          <Field label="Arrival date & time" required htmlFor="ge-arr">
-            <input id="ge-arr" type="datetime-local" className={ic('arrival')} value={f.arrival} onChange={e => set('arrival', e.target.value)} />
-            {err('arrival')}
-          </Field>
-          <Field label="Assigned bay" required htmlFor="ge-bay">
-            <select id="ge-bay" className={inputCls} value={f.bay} onChange={e => set('bay', e.target.value)}>
-              {d.bays.map(b => (
-                <option key={b}>{b}</option>
-              ))}
-            </select>
-          </Field>
-        </div>
-        <div className="mt-4">
-          {plateOk ? (
-            <Banner tone="green" title="Plate match confirmed">
-              Driver identity recorded. Capture gross weight before clearance.
-            </Banner>
-          ) : (
-            <Banner tone="amber" title="Plate does not match the shipment">
-              {f.shipment} expects {shipment?.vehicle}. Check the vehicle or pick the right shipment.
-            </Banner>
-          )}
-        </div>
-      </Panel>
-
-      <div className="rise grid gap-5 lg:grid-cols-[1fr_0.97fr] lg:items-start">
-        <Panel>
-          <div className="flex items-center gap-3">
-            <span className="grid size-6 place-items-center rounded-full bg-brand text-[0.74rem] font-bold text-white">2</span>
-            <h2 className="flex-1 text-[1.2rem] font-semibold">Second Weight (Gross)</h2>
-            <span className="rounded-md bg-orange-soft px-2 py-0.5 text-[0.7rem] font-bold tracking-wide text-[#c2410c] uppercase">Loaded</span>
+      {head}
+      <div className="grid items-start gap-5 xl:grid-cols-[1fr_400px]">
+        <section className="rise rounded-[22px] border border-line bg-surface p-5 shadow-card sm:p-6">
+          <div className="flex flex-wrap items-center gap-3">
+            <Truck size={22} className="text-brand" />
+            <h2 className="flex-1 text-[1.4rem] font-semibold tracking-tight">Arrival Check-in Details</h2>
+            <span className="rounded-full bg-green-soft px-3 py-1.5 text-[0.86rem] font-semibold tracking-wide text-[#0f6b4f] dark:text-green">ASN Verified ✓</span>
+            <span className="rounded-full border border-line px-3 py-1.5 text-[0.86rem] font-semibold tracking-wide">PO: {po}</span>
           </div>
-          <div className="mt-6 grid items-center gap-3 rounded-2xl bg-surface-2 p-3 sm:grid-cols-[1fr_1.05fr]">
-            <div className="py-3 text-center">
-              <p className="text-[0.72rem] leading-relaxed font-semibold tracking-wider text-ink-2 uppercase">
-                Live scale beam
-                <br />
-                readout
+          <div className="mt-5 grid gap-x-6 gap-y-5 md:grid-cols-2">
+            <Fld label="ASN Reference" req>
+              <select value={f.asn} onChange={e => set('asn', e.target.value)} className={inp} aria-label="ASN Reference">
+                {Object.keys(ASNS).map(a => (
+                  <option key={a}>{a}</option>
+                ))}
+              </select>
+              <p className="mt-1.5 text-[0.82rem] font-semibold tracking-wide text-[#0f6b4f] dark:text-green">Valid ASN. Linked to {po}</p>
+            </Fld>
+            <Fld label="Vehicle Number" req>
+              <input value={f.vehicle} onChange={e => set('vehicle', e.target.value.toUpperCase())} className={cn(inp, tried && errors.vehicle && 'border-red')} aria-label="Vehicle Number" aria-invalid={!!errors.vehicle} />
+              {plateOk ? <p className="mt-1.5 text-[0.82rem] font-semibold tracking-wide text-[#0f6b4f] dark:text-green">Vehicle number is valid</p> : err('vehicle')}
+            </Fld>
+            <Fld label="Driver Name" req>
+              <input value={f.driver} onChange={e => set('driver', e.target.value)} className={inp} aria-label="Driver Name" />
+              {err('driver')}
+            </Fld>
+            <Fld label="Vendor" req>
+              <select value={f.vendor} onChange={e => set('vendor', e.target.value)} className={inp} aria-label="Vendor">
+                {VENDORS.map(x => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+            </Fld>
+            <Fld label="Appointment Time" req>
+              <input value={f.appointment} onChange={e => set('appointment', e.target.value)} className={inp} aria-label="Appointment Time" />
+              {err('appointment')}
+            </Fld>
+            <Fld label="Actual Arrival Time" req>
+              <input value={f.actual} onChange={e => set('actual', e.target.value)} className={inp} aria-label="Actual Arrival Time" />
+              {err('actual')}
+            </Fld>
+            <Fld label="Transporter" req>
+              <select value={f.transporter} onChange={e => set('transporter', e.target.value)} className={inp} aria-label="Transporter">
+                {TRANSPORTERS.map(x => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+            </Fld>
+            <Fld label="Seal Number">
+              <input value={f.seal} onChange={e => set('seal', e.target.value)} className={inp} aria-label="Seal Number" />
+            </Fld>
+          </div>
+
+          <div className="mt-6 border-t border-line pt-5">
+            <h3 className="flex items-center gap-2 text-[1.15rem] font-semibold">
+              <FileText size={18} className="text-brand" /> Documents <span className="text-[#c2410c] dark:text-orange">(Required)</span>
+            </h3>
+            <div className="mt-4 grid gap-4 md:grid-cols-[0.9fr_1.1fr]">
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                onDragOver={e => (e.preventDefault(), setDrag(true))}
+                onDragLeave={() => setDrag(false)}
+                onDrop={e => (e.preventDefault(), setDrag(false), addFiles(e.dataTransfer.files))}
+                className={cn('flex min-h-[170px] flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 text-center transition', drag ? 'border-brand bg-orange-soft/40' : 'border-line hover:border-brand')}>
+                <CloudUpload size={28} className="text-brand" />
+                <span className="text-[0.98rem]">
+                  Drag &amp; drop files here, or <b className="text-[#c2410c] dark:text-orange">Browse Files</b>
+                </span>
+                <span className="text-[0.8rem] font-semibold tracking-wide text-ink-2">Supported: PDF, JPG, PNG | Max {MAX_MB} MB per file</span>
+              </button>
+              <input ref={fileRef} type="file" multiple accept=".pdf,.jpg,.jpeg,.png" className="hidden" onChange={e => (addFiles(e.target.files), (e.target.value = ''))} />
+              <ul className="space-y-2.5">
+                {docs.map((x, i) => (
+                  <li key={x.name + i} className="flex items-center gap-3 rounded-md border border-line px-3 py-3">
+                    <FileText size={18} className="shrink-0 text-red" />
+                    <span className="min-w-0 flex-1 truncate text-[0.9rem]" title={x.name}>
+                      {x.name} ({x.size})
+                    </span>
+                    <CircleCheck size={18} className="shrink-0 text-green" />
+                    <button aria-label={`Remove ${x.name}`} onClick={() => setFiles(docs.filter((_, j) => j !== i))} className="text-ink-3 hover:text-red">
+                      <X size={15} />
+                    </button>
+                  </li>
+                ))}
+                {docs.length === 0 ? <li className="rounded-md bg-red-soft px-3 py-3 text-[0.88rem] font-semibold text-red">Attach at least one document.</li> : null}
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <aside className="rise rounded-[22px] border border-line bg-surface p-5 shadow-card">
+          <div className="flex items-center gap-2">
+            <Archive size={18} className="text-brand" />
+            <h2 className="flex-1 text-[1.3rem] font-semibold">Shipment Summary</h2>
+            <span className="rounded-md bg-orange-soft px-2.5 py-1 text-[0.84rem] font-semibold text-[#a24a12] dark:text-orange">At Gate</span>
+          </div>
+          <div className="mt-4 flex gap-4">
+            <AssetImage name="truckPhoto" sizes="180px" className="-scale-x-100 h-[110px] w-[175px] shrink-0 rounded-xl object-cover" />
+            <div className="min-w-0 text-[0.84rem] font-medium tracking-wide text-ink-2">
+              <p className="text-[1.3rem] font-semibold tracking-normal text-ink">{f.asn}</p>
+              <p>PO No.: {po}</p>
+              <p>Vendor: {f.vendor}</p>
+              <p>
+                Items: 12 | Qty: {v.qty}
               </p>
-              <p className="mt-2 text-[2.6rem] leading-none font-semibold tracking-tight text-[#b42318] dark:text-red">
-                {fmt(d.scale.grossKg)} <span className="text-[1.1rem] font-normal text-ink-2">kg</span>
-              </p>
             </div>
-            <AssetImage name="truckPhoto" sizes="(max-width: 640px) 90vw, 240px" className="h-auto w-full rounded-lg object-cover" />
           </div>
-          <dl className="mt-6 text-[0.9rem]">
-            <div className="flex justify-between gap-3 border-b border-line py-2.5">
-              <dt className="text-ink-2">Vehicle No.</dt>
-              <dd className="font-semibold">{f.vehicle}</dd>
-            </div>
-            <div className="flex justify-between gap-3 py-2.5">
-              <dt className="text-ink-2">Timestamp</dt>
-              <dd>{when(f.arrival)}</dd>
-            </div>
-            <div className="flex justify-between gap-3 py-2.5">
-              <dt className="text-ink-2">Driver Verified</dt>
-              <dd className={plateOk ? 'text-green' : 'text-amber'}>
-                {f.driver} ({plateOk ? 'DL Valid' : 'Check plate'})
-              </dd>
-            </div>
-            {net ? (
-              <div className="mt-1 flex justify-between gap-3 rounded-lg bg-green-soft/60 px-3 py-2.5">
-                <dt className="text-ink-2">Provisional net (gross − {fmt(net.tareKg)} kg typical tare)</dt>
-                <dd className="font-bold text-green">{fmt(net.netKg)} kg</dd>
-              </div>
-            ) : null}
-          </dl>
-          <div className="mt-6 grid grid-cols-2 gap-3">
-            <Button className="!rounded-full" loading={busy === 'net'} onClick={calc}>
-              Calculate Net
-            </Button>
-            <Button variant="soft" className="!rounded-full !bg-blue-soft !text-ink-2" onClick={() => router.push('/gate')}>
-              Cancel
-            </Button>
-          </div>
-        </Panel>
-
-        <Panel>
-          <h2 className="text-[1.3rem] font-semibold">Scale {d.scale.id}</h2>
-          <span className={cn('mt-3 inline-flex rounded-md px-4 py-1 text-[0.8rem] font-semibold', d.scale.online ? 'bg-green-soft text-green' : 'bg-red-soft text-red')}>{d.scale.online ? 'Online' : 'Offline'}</span>
-          <dl className="mt-3 space-y-2.5 text-[0.9rem]">
+          <div className="mt-4 grid grid-cols-4 gap-2">
             {[
-              ['Calibration', d.scale.calibration],
-              ['Capture method', d.scale.method],
-              ['Entry ID', d.scale.entryId],
-              ['Gate status', d.entry.saved ? 'Verification in progress' : 'Awaiting verification'],
-            ].map(([k, v]) => (
-              <div key={k} className="flex justify-between gap-3">
-                <dt className="text-ink-2">{k}</dt>
-                <dd className="font-semibold">{v}</dd>
+              ['1,200', 'Cases'],
+              ['12', 'SKUs'],
+              ['2–8°C', 'Cold Chain'],
+              ['Eluru', 'Mother WH'],
+            ].map(([a, b]) => (
+              <div key={b} className="rounded-xl border border-line px-1 py-3 text-center">
+                <p className="text-[1.05rem] font-semibold">{a}</p>
+                <p className="text-[0.78rem] font-semibold tracking-wide text-ink-2">{b}</p>
               </div>
             ))}
-          </dl>
-          <div className="mt-5 flex flex-col items-start gap-3">
-            <Link href="/gate/weighment" className="inline-flex h-10 items-center rounded-lg bg-surface-2 px-8 text-[0.9rem] font-semibold transition hover:bg-muted">
-              View weighbridge
-            </Link>
-            <Button className="!rounded-md px-10" loading={busy === 'save'} onClick={save}>
-              Save entry &amp; verify
-            </Button>
           </div>
-        </Panel>
+          <h3 className="mt-5 text-[1.1rem] font-semibold">Activity Timeline</h3>
+          <ol className="mt-2 space-y-3">
+            {res.data.timeline.map(t => (
+              <li key={t.title} className="flex gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className={cn('text-[0.86rem] font-semibold tracking-wide', 'current' in t && t.current ? 'text-[#e2451a]' : '')}>{t.title}</p>
+                  <p className="text-[0.82rem] tracking-wide text-ink-2">{t.sub}</p>
+                </div>
+                {'at' in t ? <span className="shrink-0 text-[0.82rem] font-medium tracking-wide text-ink-2">{t.at}</span> : null}
+              </li>
+            ))}
+          </ol>
+          <button
+            onClick={() => {
+              setTried(true);
+              if (invalid) return toast.error('Check the highlighted fields', 'Fill every required field and attach the documents.');
+              toast.success('Arrival saved', `${f.vehicle} · ${f.asn}`);
+              router.push('/gate/documents');
+            }}
+            className="mt-5 h-12 w-full rounded-lg bg-[linear-gradient(180deg,#ff5a14,#f04b0a)] text-[1.05rem] font-semibold text-white hover:brightness-105">
+            Save Entry &amp; Verify →
+          </button>
+          <div className="mt-4 rounded-xl border border-[#f6dccb] bg-orange-soft/40 px-4 py-3">
+            <p className="font-semibold">Next: Gate Document Verification</p>
+            <p className="text-[0.86rem] tracking-wide text-ink-2">Verify shipment documents and approve gate entry.</p>
+          </div>
+        </aside>
       </div>
+    </div>
+  );
+}
 
-      <div className="flex flex-wrap items-center justify-end gap-3">
-        <Button variant="ghost" className="!text-ink" onClick={() => router.push('/gate')}>
-          Cancel
-        </Button>
-        <Button className="!rounded-lg" loading={busy === 'save'} onClick={save}>
-          Save entry &amp; verify
-        </Button>
-      </div>
-      <SampleFooter />
+function Fld({label, req, children}: {label: string; req?: boolean; children: ReactNode}) {
+  return (
+    <div>
+      <p className="mb-1.5 text-[0.95rem] font-semibold">
+        {label}
+        {req ? ' *' : ''}
+      </p>
+      {children}
     </div>
   );
 }

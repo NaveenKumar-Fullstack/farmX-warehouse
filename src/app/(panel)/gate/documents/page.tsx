@@ -1,246 +1,177 @@
 'use client';
-import Link from 'next/link';
 import {useRouter} from 'next/navigation';
-import {useEffect, useState} from 'react';
-import {Banner, CellPill, GateHeader, GateSteps, GateTabs, MiniPager, Panel, SampleFooter, StatTile, inputCls} from '@/components/inbound/InboundParts';
-import {ConfirmDialog} from '@/components/gate/GateDialogs';
-import {Modal, ModalClose} from '@/components/ui/Modal';
-import {Badge, Button, ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, fmt, useResource} from '@/lib/hooks';
-import type {GateDoc} from '@/mocks/inbound.mock';
-import {inboundRepository} from '@/repositories/inbound.repository';
+import {useRef, useState} from 'react';
+import {CheckCheck, ClipboardCheck, FileText, ShieldCheck, Truck} from 'lucide-react';
+import {FlowHead, FormModal, gateCrumbs, KV} from '@/components/inbound/GateKit';
+import {AssetImage} from '@/components/ui/AssetImage';
+import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
+import {cn, useResource} from '@/lib/hooks';
+import type {GateDocRow} from '@/mocks/gateflow.mock';
+import {gateflowRepository} from '@/repositories/gateflow.repository';
 import {toast} from '@/store';
 
-const PAGE = 4;
-const TONE = {Verified: 'green', Pending: 'amber', Blocked: 'red'} as const;
-const SHORT: Record<string, string> = {po: 'PO', challan: 'challan', ewb: 'e-way bill', invoice: 'invoice', lr: 'LR', coa: 'COA'};
-const names = (l: GateDoc[], sep = ', ') => l.map(x => SHORT[x.id] ?? x.name).join(sep);
-
-/** Figma W5.06 "Document Verification". */
-export default function DocumentVerificationPage() {
+/** Figma "Gate Document Verification". */
+export default function GateDocumentsPage() {
   const router = useRouter();
-  const res = useResource(inboundRepository.documents);
-  const [docs, setDocs] = useState<GateDoc[]>([]);
-  const [page, setPage] = useState(1);
-  const [remarks, setRemarks] = useState('');
-  const [preview, setPreview] = useState<GateDoc | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [block, setBlock] = useState(false);
-  const d = res.data;
-  useEffect(() => {
-    if (!d) return;
-    setDocs(d.docs);
-    setRemarks(d.remarks);
-  }, [d]);
+  const res = useResource(gateflowRepository.vehicle);
+  const [docs, setDocs] = useState<GateDocRow[] | null>(null);
+  const [dialog, setDialog] = useState<'request' | 'hold' | null>(null);
+  const [held, setHeld] = useState(false);
+  const upRef = useRef<HTMLInputElement>(null);
+  const [upFor, setUpFor] = useState<string | null>(null);
 
+  const head = <FlowHead crumbs={gateCrumbs('Gate Document Verification')} icon={<ClipboardCheck size={24} />} title="Gate Document Verification" subtitle="Verify and validate vehicle and shipment documents before weighment." />;
   if (res.status === 'error') return <ErrorState error={res.error} onRetry={res.retry} />;
-  const head = <GateHeader code="W5.06" title="Document Verification" subtitle="Review statutory and transport documents before allowing warehouse entry." />;
+  const d = res.data;
   if (!d) return <div className="space-y-5">{head}<PageSkeleton /></div>;
 
-  const required = docs.filter(x => x.required);
-  const verified = required.filter(x => x.status === 'Verified');
-  const pending = required.filter(x => x.status === 'Pending');
-  const blocked = docs.filter(x => x.status === 'Blocked').length + (d.blocked ? 1 : 0);
-  const pages = Math.max(1, Math.ceil(docs.length / PAGE));
-  const shown = docs.slice((page - 1) * PAGE, page * PAGE);
-  const e = d.entry.form;
-
-  const verify = async (doc: GateDoc) => {
-    setBusy(doc.id);
-    try {
-      const u = await inboundRepository.verifyDocument(doc.id);
-      setDocs(list => list.map(x => (x.id === u.id ? u : x)));
-      toast.success(`${u.name} verified`, u.ref);
-      setPreview(null);
-    } catch (err) {
-      toast.error('Could not verify', (err as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-  const decide = async (decision: 'approve' | 'block') => {
-    setBusy(decision);
-    try {
-      await inboundRepository.decide(decision, remarks);
-      if (decision === 'approve') {
-        toast.success('Gate entry approved', 'Inward gate pass is ready to issue.');
-        router.push('/gate/pass');
-      } else {
-        toast.info('Entry blocked', `${e.vehicle} is held at the gate.`);
-        setBlock(false);
-        res.retry();
-      }
-    } catch (err) {
-      toast.error(decision === 'approve' ? 'Cannot approve yet' : 'Could not block', (err as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
+  const v = d.vehicle;
+  const list = docs ?? d.docs;
+  const ok = list.filter(x => x.ok).length;
+  const missing = list.filter(x => !x.ok);
 
   return (
     <div className="space-y-5">
       {head}
-      <GateTabs />
-      <GateSteps current={3} />
-
-      <div className="rise grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-        <StatTile label="Required files" value={required.length} hint={names(required)} />
-        <StatTile label="Verified" value={verified.length} hint={names(verified, ' and ') || 'None yet'} tone="green" />
-        <StatTile label="Pending" value={pending.length} hint={pending.map(x => x.name).join(', ') || 'Nothing pending'} tone="amber" />
-        <StatTile label="Blocked" value={blocked} hint={blocked ? 'Entry on hold' : 'No entry blocks'} tone={blocked ? 'red' : 'ink'} />
-      </div>
-
-      <Panel className="rise flex flex-wrap items-start gap-4">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-[1.4rem] font-semibold">{e.shipment}</h2>
-          <p className="text-[0.95rem]">
-            {e.vehicle} • {e.driver}
-          </p>
-          <p className="text-[0.86rem] text-ink-2">Mother WH – Eluru · {e.bay}</p>
-        </div>
-        <dl className="grid w-full grid-cols-[1fr_auto] gap-x-10 gap-y-1 text-[0.9rem] sm:w-[48%] sm:pr-8">
-          <dt className="text-ink-2">Gross weight</dt>
-          <dd className="text-right font-semibold">{fmt(d.gross)} kg</dd>
-          <dt className="text-ink-2">PO reference</dt>
-          <dd className="text-right font-semibold">{e.po}</dd>
-          <dt className="text-ink-2">Gate entry</dt>
-          <dd className="text-right font-semibold">{d.entryId}</dd>
-        </dl>
-      </Panel>
-
-      <Panel className="rise">
-        <h2 className="mb-4 text-[1.2rem] font-semibold">Compliance document checklist</h2>
-        <div className="thin-scroll overflow-x-auto">
-          <table className="w-full min-w-[720px] border-separate border-spacing-y-2 text-left">
-            <thead>
-              <tr className="text-[0.78rem] font-semibold text-ink-2 uppercase [&>th]:bg-blue-soft/80 [&>th]:px-2 [&>th]:py-3 [&>th:first-child]:rounded-l-lg [&>th:last-child]:rounded-r-lg">
-                <th>Document</th>
-                <th>Reference</th>
-                <th>Status</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((x, i) => (
-                <tr key={x.id} className={cn('[&>td]:border-y [&>td]:border-line [&>td]:px-2 [&>td]:py-2 [&>td:first-child]:rounded-l-lg [&>td:first-child]:border-l [&>td:last-child]:rounded-r-lg [&>td:last-child]:border-r', i % 2 === 1 && '[&>td]:bg-surface-2/60')}>
-                  <td>
-                    <CellPill>
-                      {x.name}
-                      {x.required ? <span className="ml-1 text-brand">*</span> : null}
-                    </CellPill>
-                  </td>
-                  <td>
-                    <CellPill className="font-mono text-[0.84rem]">{x.ref}</CellPill>
-                  </td>
-                  <td>
-                    <Badge tone={TONE[x.status]}>{x.status}</Badge>
-                  </td>
-                  <td>
-                    {x.status === 'Pending' ? (
-                      <Button variant="soft" className="!h-10 min-w-[130px] !bg-surface-2 !text-ink" loading={busy === x.id} onClick={() => verify(x)}>
-                        Verify
-                      </Button>
-                    ) : (
-                      <button onClick={() => setPreview(x)} className="inline-flex h-10 min-w-[130px] items-center justify-center rounded-[10px] bg-surface-2 px-4 text-[0.92rem] font-semibold transition hover:bg-muted">
-                        Preview
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <div className="mt-2 flex items-center justify-between gap-3">
-          <p className="text-[0.86rem] text-ink-2">
-            Showing {shown.length} of {docs.length} records · <span className="text-brand">*</span> required
-          </p>
-          <MiniPager page={page} pages={pages} onPage={setPage} />
-        </div>
-      </Panel>
-
-      <Panel className="rise">
-        <h2 className="text-[1.25rem] font-semibold">Gate clearance decision</h2>
-        <p className="mt-0.5 text-[0.9rem] text-ink-2">Approve only after all applicable documents and security checks have passed.</p>
-        <div className="mt-4">
-          {d.blocked ? (
-            <Banner tone="red" title="Entry blocked">
-              {e.vehicle} is held at the gate. Approve again once the issue is resolved.
-            </Banner>
-          ) : pending.length ? (
-            <Banner tone="amber" title={`${pending.length === 1 ? 'One document requires' : `${pending.length} documents require`} confirmation`}>
-              Verify {pending.map(x => x.name.toLowerCase()).join(', ')} validity or record the applicable exemption.
-            </Banner>
-          ) : (
-            <Banner tone="green" title="All required documents verified">
-              Approve to issue the inward gate pass.
-            </Banner>
-          )}
-        </div>
-        <label htmlFor="remarks" className="mt-4 mb-1.5 block text-[0.88rem] font-semibold">
-          Verification remarks
-        </label>
-        <input id="remarks" value={remarks} onChange={ev => setRemarks(ev.target.value)} className={inputCls} />
-        <div className="mt-4 flex flex-wrap justify-end gap-3">
-          <Button variant="soft" className="min-w-[160px] !bg-red-soft !text-red" onClick={() => setBlock(true)}>
-            Block entry
-          </Button>
-          <Button className="min-w-[200px]" loading={busy === 'approve'} onClick={() => decide('approve')}>
-            Review &amp; approve
-          </Button>
-        </div>
-      </Panel>
-
-      <div className="flex justify-end">
-        <Link href="/gate/entry" className="px-4 py-2 text-[0.95rem] font-semibold hover:text-brand">
-          Back to gate entry
-        </Link>
-      </div>
-      <SampleFooter />
-
-      <Modal open={!!preview} onClose={() => setPreview(null)} label="Document preview" className="max-w-[520px]">
-        {preview ? (
-          <div className="p-5 sm:p-6">
-            <div className="flex items-start gap-3">
-              <div className="min-w-0 flex-1">
-                <h2 className="text-[1.2rem] font-semibold">{preview.name}</h2>
-                <p className="font-mono text-[0.86rem] text-ink-2">{preview.ref}</p>
+      <div className="grid items-start gap-5 xl:grid-cols-[1fr_340px]">
+        <div className="space-y-5">
+          <section className="rise rounded-[22px] border border-line bg-surface p-5 shadow-card">
+            <h2 className="flex items-center gap-2 text-[1.15rem] font-semibold">
+              <Truck size={18} className="text-brand" /> Vehicle &amp; ASN Summary
+            </h2>
+            <div className="mt-4 flex flex-wrap gap-5">
+              <AssetImage name="truckPhoto" sizes="240px" className="-scale-x-100 h-[136px] w-[210px] rounded-xl object-cover" />
+              <div className="grid min-w-[300px] flex-1 grid-cols-2 gap-x-5 gap-y-3 sm:grid-cols-[repeat(3,auto)] [&_p:last-child]:text-[0.88rem] [&_p:last-child]:whitespace-nowrap">
+                <KV k="Vehicle No." v={v.vehicle} />
+                <KV k="ASN No." v={v.asn} />
+                <KV k="Expected Qty" v={v.qty} />
+                <KV k="Driver Name" v={v.driver} />
+                <KV k="PO No." v={v.po} />
+                <KV k="Items" v={v.items} />
+                <KV k="Transporter" v={v.transporterShort} />
+                <KV k="Vendor" v={v.vendor} />
               </div>
-              <ModalClose onClick={() => setPreview(null)} />
             </div>
-            <div className="mt-4 rounded-2xl border border-dashed border-line-strong bg-surface-2 p-5">
-              <p className="text-[0.76rem] font-semibold tracking-wider text-ink-3 uppercase">Document summary</p>
-              <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-[0.9rem]">
-                <dt className="text-ink-2">Issued by</dt>
-                <dd className="font-semibold">{preview.issuedBy}</dd>
-                <dt className="text-ink-2">Issued on</dt>
-                <dd className="font-semibold">{preview.issuedOn}</dd>
-                <dt className="text-ink-2">Shipment</dt>
-                <dd className="font-semibold">{e.shipment}</dd>
-                <dt className="text-ink-2">Required</dt>
-                <dd className="font-semibold">{preview.required ? 'Yes' : 'Conditional'}</dd>
-                <dt className="text-ink-2">Status</dt>
-                <dd>
-                  <Badge tone={TONE[preview.status]}>{preview.status}</Badge>
-                </dd>
-              </dl>
+          </section>
+
+          <section className="rise rounded-[22px] border border-line bg-surface p-5 shadow-card">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="flex flex-1 items-center gap-2 text-[1.15rem] font-semibold">
+                <FileText size={18} className="text-brand" /> Document Verification
+              </h2>
+              <span className="rounded-full border border-line px-2.5 py-1 text-[0.78rem] font-semibold">{list.length} Documents</span>
+              <span className="rounded-full bg-green-soft px-2.5 py-1 text-[0.78rem] font-semibold text-green">{ok} Verified</span>
+              {missing.length ? <span className="rounded-full bg-red-soft px-2.5 py-1 text-[0.78rem] font-semibold text-red">{missing.length} Missing</span> : null}
             </div>
-            <div className="mt-5 flex justify-end">
-              <Button variant="outline" onClick={() => setPreview(null)}>
-                Close
-              </Button>
-            </div>
+            <ul className="mt-4 space-y-2.5">
+              {list.map(x => (
+                <li key={x.name} className={cn('flex flex-wrap items-center gap-3 rounded-xl border px-3.5 py-2.5', x.ok ? 'border-line' : 'border-[#f5a46a] bg-orange-soft/50')}>
+                  <div className="min-w-[200px] flex-1">
+                    <p className="font-semibold">{x.name}</p>
+                    <p className="text-[0.76rem] font-medium tracking-wide text-ink-2">{x.ref}</p>
+                  </div>
+                  <span className="min-w-[200px] flex-1 text-[0.84rem] text-ink-2">{x.file}</span>
+                  {x.ok ? (
+                    <span className="rounded-full bg-green-soft px-3 py-1 text-[0.78rem] font-semibold text-[#0f6b4f] dark:text-green">✓ Verified</span>
+                  ) : (
+                    <>
+                      <span className="rounded-full bg-red-soft px-3 py-1 text-[0.78rem] font-semibold text-red">Missing</span>
+                      <button onClick={() => (setUpFor(x.name), upRef.current?.click())} className="h-8 rounded-md border border-line bg-surface px-3 text-[0.84rem] font-semibold hover:border-brand hover:text-brand">
+                        Upload
+                      </button>
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+            <input
+              ref={upRef}
+              type="file"
+              accept=".pdf,.jpg,.jpeg,.png"
+              className="hidden"
+              onChange={e => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file || !upFor) return;
+                setDocs(list.map(x => (x.name === upFor ? {...x, ok: true, file: `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`} : x)));
+                toast.success('Document verified', `${upFor} · ${file.name}`);
+                setUpFor(null);
+              }}
+            />
+          </section>
+        </div>
+
+        <aside className="rise rounded-[22px] border border-line bg-surface p-5 shadow-card">
+          <h2 className="flex items-center gap-2 text-[1.15rem] font-semibold">
+            <ShieldCheck size={18} className="text-brand" /> Verification Decision
+          </h2>
+          <div className="mt-4 rounded-xl border border-green/15 bg-green-soft/70 px-4 py-3">
+            <p className="flex items-center gap-2 font-semibold text-[#0f6b4f] dark:text-green">
+              <CheckCheck size={17} /> {ok} of {list.length} Documents Verified
+            </p>
+            <p className="mt-0.5 pl-6 text-[0.8rem] font-medium text-[#0f6b4f] dark:text-green">Vehicle can proceed if all mandatory documents are available.</p>
           </div>
-        ) : null}
-      </Modal>
-      <ConfirmDialog
-        open={block}
-        busy={busy === 'block'}
-        title={`Block entry for ${e.vehicle}?`}
-        body="The vehicle stays at the gate and receiving cannot start until entry is approved."
-        confirm="Block entry"
-        onCancel={() => setBlock(false)}
-        onConfirm={() => decide('block')}
+          {missing.length ? (
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-[#f6cdb5] bg-orange-soft/60 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold text-[#d33a2c]">Missing Document</p>
+                {missing.map(m => (
+                  <p key={m.name} className="text-[0.82rem] text-[#d33a2c]">
+                    • {m.name}
+                  </p>
+                ))}
+              </div>
+              <span className="rounded-full bg-surface px-2 py-0.5 text-[0.74rem] font-semibold text-[#d33a2c]">Required</span>
+            </div>
+          ) : null}
+          {held ? <p className="mt-3 rounded-xl bg-red-soft px-4 py-2.5 text-[0.86rem] font-semibold text-red">Vehicle on hold at gate (pending documents).</p> : null}
+          <p className="mt-4 font-semibold">Choose Next Action</p>
+          <div className="mt-2 space-y-2.5">
+            <button
+              onClick={() => (missing.length ? toast.error('Mandatory document missing', `Upload ${missing[0].name} or request it from the vendor.`) : router.push('/gate/weighbridge'))}
+              className={cn('w-full rounded-xl bg-[linear-gradient(180deg,#ff5a14,#e2451a)] px-3 py-2.5 text-left text-white transition hover:brightness-105', missing.length > 0 && 'opacity-60')}>
+              <span className="block text-[0.9rem] font-semibold">Continue to Weighbridge →</span>
+              <span className="block text-[0.78rem] opacity-90">Next Step: Record Vehicle Weight (Weighbridge)</span>
+            </button>
+            <button onClick={() => setDialog('request')} className="w-full rounded-xl border border-line px-3 py-2.5 text-left hover:border-brand">
+              <span className="block text-[0.88rem] font-semibold">Request Missing Documents →</span>
+              <span className="block text-[0.76rem] text-ink-2">Next Step: Send request to transporter/vendor</span>
+            </button>
+            <button onClick={() => setDialog('hold')} className="w-full rounded-xl border border-[#f3b8ad] bg-red-soft/50 px-3 py-2.5 text-left hover:border-red">
+              <span className="block text-[0.88rem] font-semibold text-[#d33a2c]">Place Vehicle on Hold →</span>
+              <span className="block text-[0.76rem] text-ink-2">Next Step: Hold at Gate (Pending Documents)</span>
+            </button>
+          </div>
+        </aside>
+      </div>
+
+      <FormModal
+        open={dialog === 'request'}
+        onClose={() => setDialog(null)}
+        title="Request missing documents"
+        desc="Select missing mandatory documents and notify the transporter / vendor."
+        fields={[
+          {label: 'Vehicle', value: `${v.vehicle} · ${v.asn}`},
+          {label: 'Vendor', value: v.vendor},
+          {label: 'Missing document', value: missing[0]?.name ?? list[0].name, required: true, edit: list.map(x => x.name)},
+          {label: 'Message', value: `Upload the document for ${v.vehicle} before weighment.`, edit: true},
+        ]}
+        primary="Send request"
+        onPrimary={vals => (setDialog(null), toast.success('Request sent', `${vals[2]} · ${v.transporterShort} (prototype)`))}
+      />
+      <FormModal
+        open={dialog === 'hold'}
+        onClose={() => setDialog(null)}
+        title="Place vehicle on hold"
+        desc="Hold the vehicle at the gate until the pending documents are received."
+        fields={[
+          {label: 'Vehicle', value: v.vehicle},
+          {label: 'ASN', value: v.asn},
+          {label: 'Hold reason', value: missing.length ? `${missing[0].name} missing` : '', required: true, edit: true},
+          {label: 'Reviewer notes', value: 'Vehicle parked at holding bay; weighment blocked.', edit: true},
+        ]}
+        primary="Confirm hold"
+        onPrimary={vals => (setDialog(null), setHeld(true), toast.success('Vehicle on hold', `${v.vehicle}: ${vals[2]}`))}
       />
     </div>
   );

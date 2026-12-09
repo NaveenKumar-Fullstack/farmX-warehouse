@@ -1,106 +1,54 @@
 'use client';
 import Link from 'next/link';
 import {useRouter} from 'next/navigation';
-import {useEffect, useMemo, useState} from 'react';
-import {AlertTriangle, ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Eye, Pencil, Plus, RefreshCcw, Search, SlidersHorizontal, SquareKanban, Trash2} from 'lucide-react';
-import {ConfirmDialog, GateInModal, ShipmentDrawer, shortTime} from '@/components/gate/GateDialogs';
-import {FieldModal, FlowField, fieldCls} from '@/components/gate/FieldModal';
-import {GateFlow, type FlowDoc, type FlowStep} from '@/components/gate/GateFlow';
-import {MOCK_WAREHOUSES} from '@/constants/mockData';
-import {EntryStatusCard, GateEmpty, GateKpiCard, GateStatusChip, IconBtn, RecentActivityCard} from '@/components/gate/GateParts';
-import {ShipmentWizard} from '@/components/gate/ShipmentWizard';
-import {EmptyState, ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, useResource} from '@/lib/hooks';
+import {useMemo, useState, type ReactNode} from 'react';
+import {AlarmClock, ArrowLeft, ArrowRight, BadgeCheck, CircleCheck, Copy, Eye, FileText, Filter, Package, Plus, PlusCircle, Search, Truck} from 'lucide-react';
+import {Chip} from '@/components/dashboard/DashKit';
+import {EntryStatusCard, GateEmpty, GateKpiCard, RecentActivityCard} from '@/components/gate/GateParts';
+import {BoxPages, FormModal} from '@/components/inbound/GateKit';
+import {Modal} from '@/components/ui/Modal';
+import {Dropdown} from '@/components/ui/Dropdown';
+import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
+import {cn, fmt, useResource} from '@/lib/hooks';
+import type {GateVehicleRow, MOCK_GQ_MODAL, QueueTab} from '@/mocks/gateflow.mock';
+import {gateflowRepository} from '@/repositories/gateflow.repository';
 import {warehouseRepository} from '@/repositories/warehouse.repository';
 import {toast, useScope} from '@/store';
-import type {GateShipment, GateStatus} from '@/types';
 
-const PAGE = 5;
-const TABS: {id: 'all' | GateStatus; label: string}[] = [
-  {id: 'all', label: 'All'},
-  {id: 'Expected', label: 'Expected'},
-  {id: 'Arrived', label: 'Arrived'},
-  {id: 'In Progress', label: 'In Progress'},
-  {id: 'Blocked', label: 'Blocked'},
-];
+const PER_PAGE = 5;
+const BAG_KG = 50;
 
+/** Figma "Gate & weighbridge" with the Gate Queue and the document-check dialogs. */
 export default function GatePage() {
   const router = useRouter();
   const {warehouse: scope, setWarehouse} = useScope();
   const res = useResource(() => warehouseRepository.gate.dashboard(scope), [scope]);
-  const opts = useResource(warehouseRepository.gate.formOptions);
-  const [tab, setTab] = useState<'all' | GateStatus>('all');
+  const queue = useResource(gateflowRepository.queue);
+  const [tab, setTab] = useState<QueueTab>('expected');
   const [q, setQ] = useState('');
-  const [bay, setBay] = useState('all');
-  const [dateF, setDateF] = useState('all');
-  const [draft, setDraft] = useState({wh: '', status: 'all' as 'all' | GateStatus, date: 'all', bay: 'all'});
-  const [filters, setFilters] = useState(false);
+  const [status, setStatus] = useState('all');
   const [page, setPage] = useState(1);
-  const [auto, setAuto] = useState(true);
-  const [wizard, setWizard] = useState<{open: boolean; edit?: GateShipment; key: number}>({open: false, key: 0});
-  const [view, setView] = useState<GateShipment | null>(null);
-  const [gateIn, setGateIn] = useState<GateShipment | null>(null);
-  const [del, setDel] = useState<GateShipment | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [flow, setFlow] = useState<{step: FlowStep | null; s: GateShipment | null; doc: FlowDoc | null}>({step: null, s: null, doc: null});
+  const [sel, setSel] = useState<string[]>([]);
+  const [modal, setModal] = useState<{step: 'info' | 'docs'; row: GateVehicleRow} | null>(null);
+  const [ask, setAsk] = useState(false);
   const d = res.data;
-  const startFlow = (step: FlowStep, s: GateShipment, doc: FlowDoc | null = null) => (setView(null), setFlow({step, s, doc}));
+  const g = queue.data;
 
-  useEffect(() => {
-    if (!auto) return;
-    const id = setInterval(res.retry, 30_000);
-    return () => clearInterval(id);
-  }, [auto, res.retry]);
-  useEffect(() => setPage(1), [tab, q, bay, dateF]);
-  useEffect(() => {
-    if (filters) setDraft({wh: scope, status: tab, date: dateF, bay});
-  }, [filters, scope, tab, dateF, bay]);
-  // /gate?create=1 (Create Shipment from the dashboard) opens the wizard straight away.
-  useEffect(() => {
-    if (new URLSearchParams(window.location.search).get('create') !== '1') return;
-    setWizard(w => ({open: true, key: w.key + 1}));
-    window.history.replaceState(null, '', '/gate');
-  }, []);
-
-  const all = useMemo(() => d?.shipments ?? [], [d]);
-  const counts = useMemo(() => Object.fromEntries(TABS.map(t => [t.id, t.id === 'all' ? all.length : all.filter(s => s.status === t.id).length])), [all]);
   const rows = useMemo(() => {
-    const needle = q.trim().toLowerCase();
-    return all.filter(
-      s =>
-        (tab === 'all' || s.status === tab) &&
-        (bay === 'all' || s.bay === bay) &&
-        (dateF === 'all' || s.date === dateF) &&
-        (!needle || `${s.id} ${s.ref} ${s.vehicle} ${s.vehicle.replace(/\s/g, '')} ${s.recipient} ${s.farmId} ${s.driver}`.toLowerCase().includes(needle)),
-    );
-  }, [all, tab, bay, dateF, q]);
-  const dates = useMemo(() => [...new Set(all.map(s => s.date))].sort(), [all]);
-  const pages = Math.max(1, Math.ceil(rows.length / PAGE));
-  const shown = rows.slice((page - 1) * PAGE, page * PAGE);
+    const needle = q.trim().toLowerCase().replace(/\s+/g, '');
+    return (g?.rows ?? []).filter(r => r.tabs.includes(tab) && (status === 'all' || r.status === status) && (!needle || `${r.vehicle}${r.vendor}${r.asn}`.toLowerCase().replace(/\s+/g, '').includes(needle)));
+  }, [g, tab, q, status]);
+  const pages = Math.max(1, Math.ceil(rows.length / PER_PAGE));
+  const p = Math.min(page, pages);
+  const shown = rows.slice((p - 1) * PER_PAGE, p * PER_PAGE);
+  const allOn = shown.length > 0 && shown.every(r => sel.includes(r.vehicle));
 
-  const openWizard = (edit?: GateShipment) => setWizard(w => ({open: true, edit, key: w.key + 1}));
-  const toScale = (s: GateShipment) => router.push(`/gate/weighment?vehicle=${encodeURIComponent(s.vehicle.replace(/\s+/g, '-'))}`);
-
-  const doGateIn = async (s: GateShipment, thenScale: boolean) => {
-    setBusy(true);
-    try {
-      const upd = await warehouseRepository.gate.setStatus(s.id, 'In Progress');
-      res.retry();
-      setGateIn(null);
-      setView(null);
-      toast.success('Boom barrier raised', `${upd.vehicle} → ${upd.bay}`);
-      if (thenScale) toScale(upd);
-    } catch (e) {
-      toast.error('Gate-in failed', (e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const act = (r: GateVehicleRow) => (r.href ? router.push(r.href) : setModal({step: 'info', row: r}));
 
   return (
     <div className="space-y-5">
       <div>
-        <Link href="/dashboard" className="inline-flex items-center gap-1.5 text-[0.72rem] font-semibold tracking-[0.14em] text-ink-3 uppercase hover:text-brand">
+        <Link href="/inbound/dashboard" className="inline-flex items-center gap-1.5 text-[0.72rem] font-semibold tracking-[0.14em] text-ink-3 uppercase hover:text-brand">
           <ArrowLeft size={13} /> Back to dashboard
         </Link>
         <div className="mt-3 flex flex-wrap items-end gap-4">
@@ -108,13 +56,11 @@ export default function GatePage() {
             <h1 className="text-[clamp(1.6rem,2.6vw,2.05rem)] font-semibold tracking-tight">Gate &amp; weighbridge</h1>
             <p className="mt-1 text-[0.86rem] text-ink-3">Every vehicle is identified, checked and timestamped before it enters.</p>
           </div>
-          <button
-            onClick={() => (opts.data ? openWizard() : toast.info('Loading form…'))}
-            className="inline-flex h-11 items-center gap-2 rounded-full bg-surface px-5 text-[0.88rem] font-medium shadow-[0_6px_20px_-8px_rgba(16,24,40,.25)] transition hover:-translate-y-0.5">
-            <Plus size={17} /> Create Shipment
-          </button>
-          <Link href="/gate/weighment" className="brand-gradient inline-flex h-11 items-center gap-2 rounded-full px-5 text-[0.88rem] font-semibold text-white shadow-[0_10px_24px_-10px_var(--brand)] transition hover:-translate-y-0.5">
-            <Plus size={17} /> Start weighment
+          <Link href="/gate/asn" className="inline-flex h-11 items-center gap-2 rounded-full bg-surface px-5 text-[0.88rem] font-medium shadow-[0_6px_20px_-8px_rgba(16,24,40,.25)] transition hover:-translate-y-0.5">
+            <Plus size={17} /> Review ASN
+          </Link>
+          <Link href="/gate/entry" className="brand-gradient inline-flex h-11 items-center gap-2 rounded-full px-5 text-[0.88rem] font-semibold text-white shadow-[0_10px_24px_-10px_var(--brand)] transition hover:-translate-y-0.5">
+            Gate Entry
           </Link>
         </div>
       </div>
@@ -124,7 +70,7 @@ export default function GatePage() {
       ) : !d ? (
         <PageSkeleton />
       ) : !d.shipments.length ? (
-        <GateEmpty kpis={d.emptyKpis} onNew={() => (opts.data ? openWizard() : toast.info('Loading form…'))} onSchedule={() => (setWarehouse('mother'), toast.info('Showing Mother WH - Eluru', '3 vehicles are scheduled there today.'))} />
+        <GateEmpty kpis={d.emptyKpis} onNew={() => router.push('/gate/entry')} onSchedule={() => (setWarehouse('mother'), toast.info('Showing Mother WH - Eluru', '3 vehicles are scheduled there today.'))} />
       ) : (
         <div className="rise space-y-5">
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
@@ -132,270 +78,339 @@ export default function GatePage() {
               <GateKpiCard key={k.id} k={k} />
             ))}
           </div>
-
           <div className="grid gap-5 lg:grid-cols-2">
             <EntryStatusCard slices={d.entry} />
             <RecentActivityCard rows={d.activity} />
           </div>
-
-          <section className="rounded-2xl border border-line bg-surface p-3 shadow-card sm:p-5">
-            <div className="flex flex-wrap items-center gap-3">
-              <div role="tablist" className="no-scrollbar flex min-w-0 flex-1 basis-full gap-2 overflow-x-auto sm:basis-auto">
-                {TABS.map(t => {
-                  const on = tab === t.id;
-                  const red = t.id === 'Blocked';
-                  return (
-                    <button
-                      key={t.id}
-                      role="tab"
-                      aria-selected={on}
-                      onClick={() => setTab(t.id)}
-                      className={cn(
-                        'inline-flex h-9 shrink-0 items-center gap-2 rounded-lg px-3 text-[0.88rem] font-semibold transition',
-                        on ? 'brand-gradient text-white shadow-[0_8px_18px_-10px_var(--brand)]' : red ? 'bg-surface-2 text-red hover:bg-red-soft' : t.id === 'Expected' ? 'bg-surface-2 text-[#1e3a8a] hover:bg-blue-soft dark:text-[#9db8ff]' : 'bg-surface-2 text-ink-2 hover:text-ink',
-                      )}>
-                      {red ? <AlertTriangle size={15} /> : null}
-                      {t.label}
-                      <span className={cn('grid min-w-5 place-items-center rounded-full px-1 text-[0.72rem]', on ? 'bg-white/25' : red ? 'bg-red text-white' : 'text-ink-3')}>{counts[t.id]}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <button
-                onClick={() => (setAuto(a => !a), toast.info(auto ? 'Auto-refresh paused' : 'Auto-refresh on', auto ? undefined : 'Every 30 seconds'))}
-                aria-pressed={auto}
-                className={cn('inline-flex items-center gap-2 text-[0.84rem]', auto ? 'text-ink-2' : 'text-ink-3 line-through')}>
-                Auto-refresh (30s)
-                <RefreshCcw size={16} className={cn(res.status === 'loading' && 'animate-spin text-brand')} />
-              </button>
-            </div>
-
-            <div className="mt-4 flex flex-wrap gap-2 rounded-2xl bg-surface-2 p-2">
-              <label className="flex h-11 min-w-0 flex-[1_1_260px] items-center gap-3 rounded-xl bg-surface px-4 shadow-card">
-                <Search size={17} className="text-ink-2" />
-                <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search by Shipment ID, Vehicle No, or Vendor Name..." aria-label="Search shipments" className="min-w-0 flex-1 bg-transparent text-[0.9rem] outline-none placeholder:text-ink-3" />
-              </label>
-              <label className="relative flex h-11 flex-[0_1_200px] items-center rounded-xl bg-surface shadow-card">
-                <select value={bay} onChange={e => setBay(e.target.value)} aria-label="Bay" className="h-full w-full appearance-none bg-transparent pr-9 pl-4 text-[0.88rem] font-semibold outline-none">
-                  <option value="all">All Inbound Bays</option>
-                  {d.bays.map(b => (
-                    <option key={b}>{b}</option>
-                  ))}
-                </select>
-                <ChevronDown size={16} className="pointer-events-none absolute right-3 text-ink-2" />
-              </label>
-              <button onClick={() => setFilters(true)} aria-haspopup="dialog" className={cn('inline-flex h-11 items-center gap-2 rounded-xl bg-surface px-4 text-[0.88rem] font-medium shadow-card', (dateF !== 'all' || tab !== 'all' || bay !== 'all') && 'text-brand')}>
-                <SlidersHorizontal size={16} /> Filters
-              </button>
-            </div>
-
-            {shown.length ? (
-              <div className="thin-scroll mt-4 overflow-x-auto">
-                <table className="w-full min-w-[920px] text-left text-[0.9rem]">
-                  <thead className="bg-table-head text-[0.76rem] font-semibold tracking-[0.06em] text-ink-2 uppercase">
-                    <tr>
-                      <th className="rounded-l-xl px-3 py-5">Shipment ID</th>
-                      <th className="px-3 py-5">Farm ID</th>
-                      <th className="px-3 py-5">Vehicle &amp; Payload</th>
-                      <th className="px-3 py-5">Time (ETA)</th>
-                      <th className="px-3 py-5 text-center">Status</th>
-                      <th className="rounded-r-xl px-3 py-5 text-center">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line">
-                    {shown.map(s => {
-                      const t = shortTime(s);
-                      const first = s.items[0];
-                      return (
-                        <tr key={s.id} className="rise transition hover:bg-surface-2">
-                          <td className="px-3 py-5">
-                            <button onClick={() => setView(s)} className="text-left">
-                              <span className="flex items-center gap-1.5 font-bold tracking-tight">
-                                <SquareKanban size={16} className="text-blue" /> {s.id}
-                              </span>
-                              <span className="pl-[22px] text-[0.8rem] text-ink-2">{s.ref}</span>
-                            </button>
-                          </td>
-                          <td className="max-w-[220px] px-3 py-5">
-                            <span className="block truncate font-semibold">{s.recipient}</span>
-                            <span className="block truncate text-[0.8rem] text-ink-2">Farm ID - {s.farmId}</span>
-                          </td>
-                          <td className="px-3 py-5">
-                            <span className="block font-mono font-semibold">{s.vehicle.replace(/\s/g, '')}</span>
-                            <span className="text-[0.8rem] text-ink-2">
-                              {first ? `${first.qty} ${first.pack.split(' ')[0]}` : '—'}
-                              {s.items.length > 1 ? ` +${s.items.length - 1}` : ''}
-                            </span>
-                          </td>
-                          <td className="px-3 py-5 font-medium">
-                            {t.date},<br />
-                            {t.time}
-                          </td>
-                          <td className="px-3 py-5 text-center">
-                            <GateStatusChip status={s.status} />
-                          </td>
-                          <td className="px-3 py-5">
-                            <span className="flex justify-center gap-2">
-                              <IconBtn label={`View ${s.id}`} onClick={() => router.push(`/gate/shipments/${s.id}`)} tone="green">
-                                <Eye size={17} />
-                              </IconBtn>
-                              <IconBtn label={`Edit ${s.id}`} onClick={() => openWizard(s)}>
-                                <Pencil size={16} />
-                              </IconBtn>
-                              <IconBtn label={`Delete ${s.id}`} onClick={() => setDel(s)} tone="red">
-                                <Trash2 size={16} />
-                              </IconBtn>
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <EmptyState title="No shipments match" body="Clear the search, bay or filters — or create a new shipment." />
-            )}
-
-            <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-line pt-4 text-[0.84rem]">
-              <p className="min-w-0 flex-1 text-ink-2">
-                Showing <b className="text-ink">{rows.length ? `${(page - 1) * PAGE + 1} - ${Math.min(page * PAGE, rows.length)}` : 0}</b> of {rows.length} queued inbound manifests <span className="mx-1">•</span>
-                <span className="font-medium text-brand">Weighbridge scale tare synchronized at {d.scaleSync}</span>
-              </p>
-              <nav aria-label="Pages" className="flex items-center gap-2">
-                <button disabled={page === 1} onClick={() => setPage(p => p - 1)} aria-label="Previous page" className="grid size-9 place-items-center rounded-lg bg-surface-2 text-ink-2 disabled:opacity-40">
-                  <ChevronLeft size={16} />
-                </button>
-                {Array.from({length: pages}, (_, i) => i + 1).map(n => (
-                  <button key={n} onClick={() => setPage(n)} aria-current={page === n ? 'page' : undefined} className={cn('grid size-9 place-items-center rounded-lg font-semibold', page === n ? 'brand-gradient text-white' : 'bg-orange-soft text-brand')}>
-                    {n}
-                  </button>
-                ))}
-                <button disabled={page === pages} onClick={() => setPage(p => p + 1)} aria-label="Next page" className="grid size-9 place-items-center rounded-lg bg-surface-2 text-ink-2 disabled:opacity-40">
-                  <ChevronRight size={16} />
-                </button>
-              </nav>
-            </div>
-          </section>
         </div>
       )}
 
-      {opts.data && d && wizard.open ? (
-        <ShipmentWizard
-          key={wizard.key}
-          open
-          options={opts.data}
-          initial={wizard.edit}
-          next={d.next}
-          onClose={() => setWizard(w => ({...w, open: false}))}
-          onSaved={(s, created) => {
-            setWizard(w => ({...w, open: false}));
-            res.retry();
-            if (created) {
-              toast.success('Shipment created', `${s.id} · ${s.vehicle}`);
-              setGateIn(s);
-            } else toast.success('Shipment updated', s.id);
+      {queue.status === 'error' ? (
+        <ErrorState error={queue.error} onRetry={queue.retry} />
+      ) : !g ? null : (
+        <section className="rise rounded-[22px] border border-line bg-surface p-4 shadow-card sm:p-5">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="flex-1 text-[1.5rem] font-semibold tracking-tight">Gate Queue</h2>
+            <label className="flex h-10 w-full items-center gap-2 rounded-md border border-line px-3 text-ink-3 focus-within:border-brand sm:w-[255px]">
+              <Search size={14} />
+              <input value={q} onChange={e => (setQ(e.target.value), setPage(1))} placeholder="Search by Vehicle No., ASN, Vendor.." aria-label="Search gate queue" className="min-w-0 flex-1 bg-transparent text-[0.84rem] text-ink outline-none placeholder:text-ink-3" />
+            </label>
+            <Dropdown
+              value={status}
+              onChange={v => (setStatus(v), setPage(1))}
+              align="right"
+              ariaLabel="Filter by status"
+              className="rounded-md"
+              label={<Filter size={15} className={cn(status !== 'all' && 'text-brand')} />}
+              options={[{id: 'all', label: 'All statuses'}, ...[...new Set(g.rows.map(r => r.status))].map(s => ({id: s, label: s}))]}
+            />
+          </div>
+          <div role="tablist" aria-label="Queue" className="no-scrollbar mt-4 flex gap-2 overflow-x-auto">
+            {g.tabs.map(t => (
+              <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => (setTab(t.id), setPage(1), setSel([]))} className={cn('h-9 min-w-max rounded-lg border px-3.5 text-[0.84rem] font-semibold transition', tab === t.id ? 'border-brand bg-brand text-white' : 'border-line text-ink-2 hover:text-ink')}>
+                {t.label} ({t.count})
+              </button>
+            ))}
+          </div>
+          <div className="thin-scroll mt-4 overflow-x-auto rounded-xl border border-line">
+            <table className="w-full min-w-[900px] text-left">
+              <thead>
+                <tr className="bg-surface-2 text-[0.82rem] font-semibold text-ink-2">
+                  <th className="w-12 px-3 py-3.5">
+                    <input type="checkbox" aria-label="Select all vehicles" checked={allOn} onChange={() => setSel(allOn ? [] : shown.map(r => r.vehicle))} className="size-4 accent-brand" />
+                  </th>
+                  {['Vehicle No.', 'Vendor', 'ASN No.', 'Arrival Time', 'Status', 'Dock', 'Actions'].map(h => (
+                    <th key={h} className="px-3 py-3.5">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((r, i) => (
+                  <tr key={r.vehicle} className={cn('border-t border-line text-[0.88rem]', i === 0 && tab === 'expected' && 'bg-orange-soft/40')}>
+                    <td className="px-3 py-3">
+                      <input type="checkbox" aria-label={`Select ${r.vehicle}`} checked={sel.includes(r.vehicle)} onChange={() => setSel(s => (s.includes(r.vehicle) ? s.filter(x => x !== r.vehicle) : [...s, r.vehicle]))} className="size-4 accent-brand" />
+                    </td>
+                    <td className="px-3 py-3 font-bold whitespace-nowrap">{r.vehicle}</td>
+                    <td className="px-3 py-3">{r.vendor}</td>
+                    <td className="px-3 py-3 text-ink-2">{r.asn}</td>
+                    <td className="px-3 py-3 whitespace-nowrap">{r.arrival}</td>
+                    <td className="px-3 py-3">
+                      <Chip tone={r.tone} className="!rounded-full !text-[0.76rem] tracking-wide">
+                        {r.status}
+                      </Chip>
+                    </td>
+                    <td className="px-3 py-3 font-semibold">{r.dock}</td>
+                    <td className="px-3 py-3">
+                      <button onClick={() => act(r)} className="inline-flex h-8 items-center gap-1 rounded-md border border-line px-2.5 text-[0.82rem] font-semibold whitespace-nowrap text-[#a6300c] hover:border-brand dark:text-orange">
+                        {r.action} →
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {shown.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-10 text-center text-ink-2">
+                      No vehicles match.
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+          <BoxPages page={p} pages={pages} onPage={setPage} total={`Showing ${rows.length ? (p - 1) * PER_PAGE + 1 : 0}–${(p - 1) * PER_PAGE + shown.length} of ${rows.length} vehicles`} />
+        </section>
+      )}
+
+      {g ? (
+        <DocsDialog
+          m={g.modal}
+          state={modal}
+          onClose={() => setModal(null)}
+          onStep={step => setModal(s => (s ? {...s, step} : s))}
+          onArrive={() => {
+            setModal(null);
+            toast.success('Vehicle at gate', `${modal?.row.vehicle ?? ''} · capture arrival details`);
+            router.push('/gate/entry');
           }}
+          onReview={() => (setModal(null), router.push('/gate/documents'))}
+          onRequest={() => setAsk(true)}
         />
       ) : null}
-      <ShipmentDrawer
-        s={view}
-        busy={busy}
-        onClose={() => setView(null)}
-        onEdit={() => {
-          const s = view;
-          setView(null);
-          if (s) openWizard(s);
-        }}
-        onGateIn={async () => {
-          if (!view) return;
-          if (view.status !== 'Expected') return setGateIn(view);
-          // Expected → vehicle at the gate: mark it Arrived, then confirm.
-          setBusy(true);
-          try {
-            setGateIn(await warehouseRepository.gate.setStatus(view.id, 'Arrived'));
-            res.retry();
-          } catch (e) {
-            toast.error('Gate-in failed', (e as Error).message);
-          } finally {
-            setBusy(false);
-          }
-        }}
-        onWeigh={() => view && toScale(view)}
-        onPreview={doc => view && setFlow({step: 'preview', s: view, doc: {name: doc.name, size: doc.sizeKb >= 1024 ? `${(doc.sizeKb / 1024).toFixed(1)} MB` : `${doc.sizeKb} KB`}})}
-        onVerify={() => view && startFlow('approve', view)}
-        onBlock={() => view && startFlow('block', view)}
-      />
-      <FieldModal
-        open={filters && !!d}
-        title="Gate filters"
-        sub="Filter arrivals, weighments and blocked vehicles."
-        primary="Apply filters"
-        onClose={() => setFilters(false)}
-        onPrimary={() => {
-          if (draft.wh !== scope) setWarehouse(draft.wh);
-          setTab(draft.status);
-          setDateF(draft.date);
-          setBay(draft.bay);
-          setFilters(false);
-        }}>
-        <FlowField label="Warehouse">
-          <select value={draft.wh} onChange={e => setDraft(x => ({...x, wh: e.target.value}))} aria-label="Warehouse" className={fieldCls}>
-            <option value="all">All warehouses</option>
-            {MOCK_WAREHOUSES.map(w => (
-              <option key={w.id} value={w.id}>
-                {w.short}
-              </option>
-            ))}
-          </select>
-        </FlowField>
-        <FlowField label="Status">
-          <select value={draft.status} onChange={e => setDraft(x => ({...x, status: e.target.value as 'all' | GateStatus}))} aria-label="Status" className={fieldCls}>
-            <option value="all">Expected / Arrived / In progress / Blocked</option>
-            {TABS.slice(1).map(t => (
-              <option key={t.id} value={t.id}>
-                {t.label}
-              </option>
-            ))}
-          </select>
-        </FlowField>
-        <FlowField label="Date range">
-          <select value={draft.date} onChange={e => setDraft(x => ({...x, date: e.target.value}))} aria-label="Date range" className={fieldCls}>
-            <option value="all">All scheduled dates</option>
-            {dates.map(x => (
-              <option key={x} value={x}>
-                {new Date(`${x}T00:00`).toLocaleDateString('en-IN', {day: '2-digit', month: 'short', year: 'numeric'})}
-              </option>
-            ))}
-          </select>
-        </FlowField>
-        <FlowField label="Bay">
-          <select value={draft.bay} onChange={e => setDraft(x => ({...x, bay: e.target.value}))} aria-label="Bay" className={fieldCls}>
-            <option value="all">All inbound bays</option>
-            {(d?.bays ?? []).map(b => (
-              <option key={b}>{b}</option>
-            ))}
-          </select>
-        </FlowField>
-      </FieldModal>
-      <GateFlow step={flow.step} onStep={step => setFlow(f => ({...f, step}))} shipment={flow.s} doc={flow.doc} onChanged={res.retry} />
-      <GateInModal shipment={gateIn} busy={busy} onClose={() => setGateIn(null)} onToScale={() => gateIn && doGateIn(gateIn, true)} />
-      <ConfirmDialog
-        open={!!del}
-        busy={busy}
-        title={`Delete ${del?.id ?? ''}?`}
-        body={`${del?.vehicle ?? ''} · ${del?.recipient ?? ''} will be removed from the gate queue.`}
-        onCancel={() => setDel(null)}
-        onConfirm={async () => {
-          if (!del) return;
-          setBusy(true);
-          await warehouseRepository.gate.deleteShipment(del.id);
-          setBusy(false);
-          toast.success('Shipment deleted', del.id);
-          setDel(null);
-          res.retry();
-        }}
+      <FormModal
+        open={ask}
+        onClose={() => setAsk(false)}
+        title="Request missing documents"
+        desc="Select missing mandatory documents and notify the vendor."
+        fields={[
+          {label: 'Shipment', value: g?.modal.shipment ?? ''},
+          {label: 'Vendor', value: modal?.row.vendor ?? 'ABC Pharma'},
+          {label: 'Missing document', value: '3PL logistics receipt (LR copy)', required: true, edit: (g?.modal.compliance ?? []).map(c => c.name)},
+          {label: 'Vendor message', value: `Upload the missing document against ${g?.modal.po ?? ''} before gate entry.`, edit: true},
+        ]}
+        primary="Send request"
+        onPrimary={v => (setAsk(false), toast.success('Request sent to vendor', `${v[2]} (prototype)`))}
       />
     </div>
   );
 }
+
+type ModalData = typeof MOCK_GQ_MODAL;
+function DocsDialog({m, state, onClose, onStep, onArrive, onReview, onRequest}: {m: ModalData; state: {step: 'info' | 'docs'; row: GateVehicleRow} | null; onClose: () => void; onStep: (s: 'info' | 'docs') => void; onArrive: () => void; onReview: () => void; onRequest: () => void}) {
+  const [lines, setLines] = useState(m.lines.map(l => ({...l})));
+  const [checked, setChecked] = useState<string[]>([]);
+  const total = lines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
+  const ready = checked.length;
+
+  const manifest = (
+    <section className="rounded-2xl border border-line p-4 sm:p-5">
+      <div className="flex items-start gap-3">
+        <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-orange-soft text-brand">
+          <Package size={18} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-[1.15rem] font-semibold">Products Manifest</h3>
+          <p className="text-[0.86rem] text-ink-2">Line items registered in electronic shipping notice</p>
+        </div>
+        <span className="rounded-full bg-surface-2 px-3 py-1 text-[0.84rem] font-medium">
+          {lines.length} Product Line{lines.length === 1 ? '' : 's'}
+        </span>
+      </div>
+      <div className="thin-scroll mt-4 overflow-x-auto">
+        <table className="w-full min-w-[640px] text-left">
+          <thead>
+            <tr className="bg-surface-2 text-[0.78rem] font-semibold tracking-[0.06em] text-ink-2 uppercase">
+              {['Product Desc', 'SKU Code', 'Quantity', 'Packs', 'Declared Net WT'].map(h => (
+                <th key={h} className="px-3 py-3">
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l, i) => (
+              <tr key={i} className="text-[0.92rem]">
+                <td className="px-3 py-4">{l.name}</td>
+                <td className="px-3 py-4">
+                  <span className="rounded bg-surface-2 px-1.5 py-0.5">{l.sku}</span>
+                </td>
+                <td className="px-3 py-4">
+                  <input
+                    type="number"
+                    min={0}
+                    value={l.qty}
+                    aria-label={`Quantity line ${i + 1}`}
+                    onChange={e => setLines(ls => ls.map((x, j) => (j === i ? {...x, qty: Math.max(0, Number(e.target.value))} : x)))}
+                    className="w-20 rounded-md border border-transparent bg-transparent px-1 text-[1.15rem] font-semibold outline-none hover:border-line focus:border-brand"
+                  />
+                </td>
+                <td className="px-3 py-4 text-ink-2">Bags ({BAG_KG}kg)</td>
+                <td className="px-3 py-4">
+                  <b>{fmt(l.qty * BAG_KG)} kg</b> <span className="text-[0.82rem] text-ink-2">({((l.qty * BAG_KG) / 1000).toFixed(2)} MT)</span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {state?.step === 'info' ? (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button onClick={() => setLines(ls => [...ls, {name: 'Layer Feed 50kg', sku: 'LF- 050', qty: 0}])} className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-surface-2 px-3 text-[0.92rem] font-semibold text-brand hover:bg-muted">
+            <PlusCircle size={16} /> Add Another Product
+          </button>
+          <p className="ml-auto text-[0.9rem] text-ink-2">
+            Total Units: <b className="text-[1.15rem] text-ink">{fmt(total)} packages</b> <span className="mx-2">•</span> Estimated Weight: <b className="text-[1.15rem] text-ink">{((total * BAG_KG) / 1000).toFixed(2)} MT</b>
+          </p>
+        </div>
+      ) : null}
+    </section>
+  );
+
+  return (
+    <Modal open={!!state} onClose={onClose} label={state?.step === 'docs' ? 'Mandatory compliance documents' : 'Shipment information'} className="max-w-[1100px]">
+      <div className="thin-scroll max-h-[94vh] overflow-y-auto p-5 sm:p-7">
+        {state?.step === 'info' ? (
+          <>
+            <div className="grid gap-4 lg:grid-cols-2">
+              <section className="rounded-2xl border border-line p-4 sm:p-5">
+                <div className="flex items-center gap-3">
+                  <span className="grid size-9 place-items-center rounded-lg bg-orange-soft text-brand">
+                    <Truck size={18} />
+                  </span>
+                  <h3 className="flex-1 text-[1.15rem] font-semibold">Shipment Information</h3>
+                  <span className="rounded-md bg-orange-soft px-2 py-1 text-[0.84rem] font-bold text-[#c2410c] dark:text-orange">{m.shipment}</span>
+                </div>
+                <div className="mt-4 grid gap-x-5 gap-y-5 sm:grid-cols-2">
+                  <Info k="Recipient / Facility" v={m.recipient} sub={m.recipientSub} />
+                  <Info
+                    k="Purchase Order Number"
+                    v={
+                      <span className="inline-flex items-center gap-1">
+                        {m.po}
+                        <button aria-label="Copy PO number" onClick={() => (navigator.clipboard?.writeText(m.po), toast.success('Copied', m.po))} className="text-ink-2 hover:text-brand">
+                          <Copy size={14} />
+                        </button>
+                      </span>
+                    }
+                    sub="inbound consignment"
+                  />
+                  <Info
+                    k="Expected Arrival Window"
+                    v={m.eta}
+                    sub={
+                      <span className="inline-flex items-center gap-1 font-medium text-brand">
+                        <AlarmClock size={13} /> ETA within 15 mins
+                      </span>
+                    }
+                  />
+                  <Info
+                    k="Vehicle Type & Registration"
+                    v={
+                      <>
+                        <span className="mr-2 rounded bg-surface-2 px-1.5 py-0.5 text-[0.86rem] font-medium">{m.vehicleType}</span>
+                        {m.vehicle}
+                      </>
+                    }
+                    sub="Tare Weight Record Available"
+                  />
+                  <Info k="Authorized Driver" v={m.driver} sub={`Mobile: ${m.mobile}`} />
+                  <Info k="Assigned Intake Location" v={m.location} sub="Mother WH – Eluru Inbound" />
+                </div>
+              </section>
+              <section className="rounded-2xl border border-line p-4 sm:p-5">
+                <div className="flex items-center gap-3">
+                  <span className="grid size-9 place-items-center rounded-lg bg-orange-soft text-brand">
+                    <BadgeCheck size={18} />
+                  </span>
+                  <h3 className="flex-1 text-[1.15rem] font-semibold">Document Verification</h3>
+                  <span className="rounded-md bg-red px-2 py-1 text-[0.84rem] font-bold text-white">
+                    {m.docs.length}/{m.docs.length} verified
+                  </span>
+                </div>
+                <p className="mt-3 text-[0.9rem] text-ink-2">Statutory and transport compliance documents successfully processed via OCR and validated.</p>
+                <ul className="mt-3 space-y-2">
+                  {m.docs.map(doc => (
+                    <li key={doc.name} className="flex items-center gap-3 rounded-xl bg-green-soft/70 px-3 py-2.5">
+                      <CircleCheck size={18} className="shrink-0 text-green" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[0.92rem] font-semibold">{doc.name}</p>
+                        <p className="truncate text-[0.82rem] text-ink-2">{doc.file}</p>
+                      </div>
+                      <button aria-label={`Preview ${doc.name}`} onClick={() => toast.info(`Preview · ${doc.name}`, 'Sample data has no file attached (prototype).')} className="text-ink-2 hover:text-brand">
+                        <Eye size={18} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            </div>
+            <div className="mt-4">{manifest}</div>
+            <div className="mt-5 flex flex-wrap justify-end gap-3">
+              <button onClick={() => onStep('docs')} className="h-12 rounded-lg bg-surface-2 px-8 font-semibold tracking-wide text-ink-2 hover:bg-muted">
+                Edit Documents Checklist
+              </button>
+              <button onClick={onArrive} className="h-12 rounded-lg bg-[linear-gradient(180deg,#ff5a14,#f04b0a)] px-14 text-[1.05rem] font-semibold text-white hover:brightness-105">
+                Vehicle Gate Arrive
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            {manifest}
+            <section className="mt-5">
+              <div className="flex flex-wrap items-start gap-3">
+                <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-blue-soft text-brand">
+                  <BadgeCheck size={18} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-[1.15rem] font-semibold">Mandatory Compliance Documents</h3>
+                  <p className="text-[0.88rem] text-ink-2">Gate entry permits are conditionally generated upon file verification</p>
+                </div>
+                <span className={cn('inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[0.86rem] font-semibold', ready === m.compliance.length ? 'bg-green-soft text-green' : 'bg-amber-soft text-amber')}>
+                  <CircleCheck size={15} /> {ready === m.compliance.length ? 'Ready' : 'Pending'} ({ready} of {m.compliance.length} mandatory files attached)
+                </span>
+              </div>
+              <ul className="mt-4 space-y-2">
+                {m.compliance.map(c => {
+                  const on = checked.includes(c.name);
+                  return (
+                    <li key={c.name} className="flex items-center gap-3 rounded-xl bg-surface-2 px-4 py-3">
+                      <input type="checkbox" checked={on} aria-label={c.name} onChange={() => setChecked(s => (on ? s.filter(x => x !== c.name) : [...s, c.name]))} className="size-5 accent-brand" />
+                      <FileText size={18} className="shrink-0 text-brand" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[0.9rem] font-semibold">{c.name}</p>
+                        <p className="text-[0.84rem] text-ink-2">{c.sub}</p>
+                      </div>
+                      <button onClick={() => toast.info(`Preview · ${c.name}`, 'Sample data has no file attached (prototype).')} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-surface px-4 text-[0.9rem] text-ink-2 shadow-card hover:text-brand">
+                        <Eye size={15} /> Preview
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+            <div className="mt-5 flex flex-wrap justify-end gap-3">
+              <button onClick={onRequest} className="h-12 rounded-lg bg-surface-2 px-8 font-semibold tracking-wide text-ink-2 hover:bg-muted">
+                Request Missing Documents
+              </button>
+              <button
+                onClick={() => (ready ? onReview() : toast.error('Tick the attached documents', 'Mark at least one mandatory file as attached before review.'))}
+                className="inline-flex h-12 items-center gap-3 rounded-lg bg-[linear-gradient(180deg,#ff5a14,#f04b0a)] px-14 text-[1.05rem] font-semibold text-white hover:brightness-105">
+                Review ASN <ArrowRight size={18} />
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+const Info = ({k, v, sub}: {k: string; v: ReactNode; sub?: ReactNode}) => (
+  <div>
+    <p className="text-[0.8rem] font-semibold tracking-[0.04em] text-ink uppercase">{k}</p>
+    <p className="mt-0.5 text-[1.02rem] font-semibold">{v}</p>
+    {sub ? <p className="text-[0.88rem] text-ink-2">{sub}</p> : null}
+  </div>
+);

@@ -30,7 +30,7 @@ function WarehousePicker() {
   const label = hydrated && current ? current.short : `All Warehouses (${MOCK_WAREHOUSES.length})`;
   return (
     <div ref={ref} className="relative">
-      <button onClick={() => setOpen(o => !o)} aria-expanded={open} className="inline-flex h-10 items-center gap-2 rounded-xl border border-line bg-surface px-3 text-[0.86rem] font-medium hover:border-line-strong">
+      <button onClick={() => setOpen(o => !o)} aria-expanded={open} className="inline-flex h-10 items-center gap-2 rounded-full border border-line bg-surface px-4 text-[0.95rem] font-semibold shadow-card hover:border-line-strong">
         <MapPin size={15} className="text-brand" />
         <span className="max-w-[9rem] truncate sm:max-w-none">{label}</span>
         <ChevronDown size={15} className="text-ink-3" />
@@ -177,7 +177,7 @@ export function Topbar({onMenu}: {onMenu: () => void}) {
             e.preventDefault();
             router.push(`/search?q=${encodeURIComponent(q)}`);
           }}
-          className="mx-auto hidden h-10 w-full max-w-[34rem] items-center gap-2 rounded-xl border border-line bg-surface-2 px-3 focus-within:border-brand md:flex">
+          className="mx-auto hidden h-11 w-full max-w-[36rem] items-center gap-2 rounded-full border border-line bg-surface px-4 shadow-card focus-within:border-brand md:flex">
           <Search size={16} className="text-ink-3" />
           <input ref={inputRef} value={q} onChange={e => setQ(e.target.value)} placeholder="Search batch, bin, order or vehicle..." aria-label="Search" className="h-full min-w-0 flex-1 bg-transparent text-[0.88rem] outline-none placeholder:text-ink-3" />
           <kbd className="rounded-md border border-line bg-surface px-1.5 py-0.5 text-[0.7rem] text-ink-3">⌘K</kbd>

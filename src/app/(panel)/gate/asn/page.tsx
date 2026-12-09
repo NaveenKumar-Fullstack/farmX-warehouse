@@ -12,17 +12,18 @@ import {toast} from '@/store';
 
 const PAGE = 4;
 const TONE: Record<AsnStatus, 'green' | 'amber' | 'red'> = {Matched: 'green', Pending: 'amber', Unmatched: 'red', Converted: 'green'};
+const LABEL: Record<AsnStatus, string> = {Matched: 'Matched', Pending: 'Pending', Unmatched: 'Unmatched', Converted: 'Verified'};
 const ACTION: Record<AsnStatus, string> = {Matched: 'Review', Pending: 'Review', Unmatched: 'Match PO', Converted: 'Shipment'};
 const BANNER: Record<AsnStatus, {tone: 'green' | 'amber' | 'red'; title: string; body: string}> = {
-  Matched: {tone: 'green', title: 'PO match successful', body: 'Confirm quantities, vehicle and applicable documents before creating shipment.'},
+  Matched: {tone: 'green', title: 'PO match successful', body: 'Confirm quantities, vehicle and required documents before verifying the vendor ASN.'},
   Pending: {tone: 'amber', title: 'Waiting for vendor documents', body: 'The ASN is linked to a PO but the vendor has not finished uploading documents.'},
-  Unmatched: {tone: 'red', title: 'No purchase order matched', body: 'Match this ASN to an open PO before a shipment can be created.'},
-  Converted: {tone: 'green', title: 'Shipment created', body: 'This ASN is now a gate shipment. Continue at gate entry when the vehicle arrives.'},
+  Unmatched: {tone: 'red', title: 'No purchase order matched', body: 'Match this ASN to an open PO before it can be verified.'},
+  Converted: {tone: 'green', title: 'ASN verified', body: 'Verified vendor ASN. Continue at gate entry when the vehicle arrives.'},
 };
 // The overview review modal has full documents for these two ASNs.
 const REVIEW_ID: Record<string, string> = {'ASN-2026-081': 'ASN-26081', 'ASN-2026-082': 'ASN-26082'};
 
-/** Figma W5.12 "Vendor ASN". */
+/** Figma W5.12 "ASN Submitted". */
 export default function VendorAsnPage() {
   const router = useRouter();
   const res = useResource(inboundRepository.asns);
@@ -63,7 +64,7 @@ export default function VendorAsnPage() {
 
   return (
     <div className="space-y-5">
-      <GateHeader code="W5.12" title="Vendor ASN" subtitle="Receive advance shipping notices and match them to purchase orders and shipments." />
+      <GateHeader code="W5.12" title="ASN Submitted" subtitle="Receive advance shipping notices and match them to purchase orders and shipments." />
       <GateTabs />
       {res.status === 'error' ? (
         <ErrorState error={res.error} onRetry={res.retry} />
@@ -75,7 +76,7 @@ export default function VendorAsnPage() {
             <StatTile label="ASN received" value={rows.length} hint="Today" />
             <StatTile label="Matched" value={count('Matched')} hint="PO validated" tone="green" />
             <StatTile label="Unmatched" value={count('Unmatched')} hint="Review required" tone="amber" />
-            <StatTile label="Converted" value={count('Converted')} hint="Shipment created" tone="green" />
+            <StatTile label="Verified" value={count('Converted')} hint="ASN verified" tone="green" />
           </div>
 
           <Panel>
@@ -108,7 +109,7 @@ export default function VendorAsnPage() {
                         <CellPill>{r.eta}</CellPill>
                       </td>
                       <td>
-                        <Badge tone={TONE[r.status]}>{r.status}</Badge>
+                        <Badge tone={TONE[r.status]}>{LABEL[r.status]}</Badge>
                       </td>
                       <td>
                         <button onClick={e => (e.stopPropagation(), act(r))} className="inline-flex h-10 min-w-[104px] items-center justify-center rounded-[10px] bg-surface-2 px-4 text-[0.92rem] font-semibold transition hover:bg-muted">
@@ -157,17 +158,17 @@ export default function VendorAsnPage() {
           </Panel>
 
           <div className="flex flex-wrap items-center justify-end gap-3">
-            <Button variant="ghost" className="!text-ink" onClick={() => (a.status === 'Converted' ? toast.info('Already converted', `${a.id} has a shipment.`) : (setMatch(a), setPo(a.po !== '—' ? a.po : (d.openPos[0] ?? ''))))}>
-              Match PO / shipment
+            <Button variant="ghost" className="!text-ink" onClick={() => (a.status === 'Converted' ? toast.info('Already verified', `${a.id} is a verified ASN.`) : (setMatch(a), setPo(a.po !== '—' ? a.po : (d.openPos[0] ?? ''))))}>
+              Match ASN to PO
             </Button>
             <Button
               disabled={a.status !== 'Matched'}
               loading={busy}
               onClick={async () => {
-                const r = await run(() => inboundRepository.convert(a.id), 'Shipment created from ASN');
+                const r = await run(() => inboundRepository.convert(a.id), 'ASN verified');
                 if (r) setCreated(r);
               }}>
-              Create shipment from ASN
+              Verify ASN
             </Button>
           </div>
         </div>
@@ -177,7 +178,7 @@ export default function VendorAsnPage() {
         open={!!match}
         title="Match ASN to purchase order"
         sub="Confirm vendor, products and expected arrival."
-        primary="Create shipment"
+        primary="Verify ASN"
         busy={busy}
         disabled={!po}
         onClose={() => setMatch(null)}
@@ -185,7 +186,7 @@ export default function VendorAsnPage() {
           if (!match) return;
           const m = match.status === 'Matched' && match.po === po ? match : await run(() => inboundRepository.matchPo(match.id, po), `Matched to ${po}`);
           if (!m) return;
-          const r = await run(() => inboundRepository.convert(m.id), 'Shipment created from ASN');
+          const r = await run(() => inboundRepository.convert(m.id), 'ASN verified');
           if (!r) return;
           setMatch(null);
           setCreated(r);
@@ -207,8 +208,8 @@ export default function VendorAsnPage() {
       </FieldModal>
       <FieldModal
         open={!!created}
-        title="Shipment created"
-        sub="Shipment is ready for arrival processing."
+        title="ASN verified"
+        sub="Verified vendor shipment is ready for vehicle arrival processing."
         primary={created?.arrived ? 'Continue at gate entry' : 'Record arrival'}
         busy={busy}
         onClose={() => setCreated(null)}
@@ -223,7 +224,7 @@ export default function VendorAsnPage() {
             <FlowField label="Shipment">{created.shipment ?? '—'}</FlowField>
             <FlowField label="Vendor">{created.vendor}</FlowField>
             <FlowField label="PO">{created.po}</FlowField>
-            <FlowField label="Status">{created.arrived ? 'Arrived · Continue at gate entry' : 'Expected · Awaiting gate entry'}</FlowField>
+            <FlowField label="Status">{created.arrived ? 'Arrived · Continue at gate entry' : 'Verified ASN · Awaiting gate entry'}</FlowField>
           </>
         ) : null}
       </FieldModal>

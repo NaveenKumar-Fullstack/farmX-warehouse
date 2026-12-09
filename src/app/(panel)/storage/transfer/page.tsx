@@ -103,10 +103,10 @@ function BinTransfer() {
               </div>
               {open ? (
                 <div className="mt-6 flex flex-wrap justify-end gap-4">
-                  <button onClick={() => setScan({kind: 'source', value: '', busy: false, err: ''})} className={cn(primaryBtn, 'min-w-[145px]')}>
+                  <button onClick={() => setScan({kind: 'source', value: v.task.source, busy: false, err: ''})} className={cn(primaryBtn, 'min-w-[145px]')}>
                     Scan source
                   </button>
-                  <button onClick={() => setScan({kind: 'destination', value: '', busy: false, err: ''})} disabled={!ok.source} title={ok.source ? undefined : 'Scan the source bin first'} className={cn(primaryBtn, 'min-w-[180px]')}>
+                  <button onClick={() => setScan({kind: 'destination', value: v.task.destination, busy: false, err: ''})} disabled={!ok.source} title={ok.source ? undefined : 'Scan the source bin first'} className={cn(primaryBtn, 'min-w-[180px]')}>
                     Scan destination
                   </button>
                 </div>

@@ -164,7 +164,7 @@ export const MOCK_GATE_STEPS = [
 
 export const MOCK_GATE_TABS = [
   {label: 'Gate overview', href: '/gate'},
-  {label: 'Shipments', href: '/gate/entry'},
+  {label: 'Shipments', href: '/inbound/expected'},
   {label: 'Weighbridge', href: '/gate/weighbridge'},
   {label: 'Dock slots', href: '/gate/dock'},
   {label: 'Vendor ASN', href: '/gate/asn'},

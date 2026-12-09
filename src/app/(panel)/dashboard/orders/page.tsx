@@ -3,7 +3,7 @@ import Link from 'next/link';
 import {useState} from 'react';
 import {ArrowRight, ArrowUp, ChevronDown, ChevronRight, TrendingUp, Warehouse} from 'lucide-react';
 import {ColorDonut, GroupedBars, Ring} from '@/components/charts';
-import {DashHero, DashTabs, HeroBadge} from '@/components/dashboard/Hero';
+import {DashHero, DashTabs} from '@/components/dashboard/Hero';
 import {OrdersTable} from '@/components/dashboard/OrdersTable';
 import {Card, CardHeader, ErrorState, PageSkeleton, TONE_HEX, TONE_SOFT, TONE_TEXT} from '@/components/ui/primitives';
 import {Icon} from '@/components/ui/Icon';
@@ -15,7 +15,7 @@ export default function FulfilmentPage() {
   const d = res.data;
   return (
     <>
-      <DashHero badge={<HeroBadge>Inventory intelligence</HeroBadge>} title="Order Fulfilment Dashboard" onRefresh={res.retry} />
+      <DashHero title="Order Fulfilment Dashboard" onRefresh={res.retry} />
       <DashTabs />
       {res.status === 'error' ? <ErrorState error={res.error} onRetry={res.retry} /> : !d ? <PageSkeleton /> : (
         <div className="rise space-y-5">

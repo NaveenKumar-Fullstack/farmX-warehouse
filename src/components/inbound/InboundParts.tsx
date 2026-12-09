@@ -58,7 +58,7 @@ export function GateTabs() {
             href={t.href}
             aria-current={on ? 'page' : undefined}
             className={cn('inline-flex h-10 min-w-max flex-1 items-center justify-center rounded-[10px] px-4 text-[0.92rem] font-medium transition', on ? 'bg-brand text-white shadow-[0_8px_18px_-10px_var(--brand)]' : 'text-ink hover:bg-muted')}>
-            {t.label}
+            {on && t.href === '/gate/asn' ? 'ASN Submitted' : t.label}
           </Link>
         );
       })}
