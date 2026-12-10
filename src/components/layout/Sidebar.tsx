@@ -121,8 +121,14 @@ export function Sidebar({mobileOpen, onClose, desktopHidden}: {mobileOpen: boole
             </button>
             {menu ? (
               <div className="rise absolute bottom-full left-0 z-20 mb-2 w-full min-w-48 rounded-xl border border-line bg-surface p-1.5 text-ink shadow-pop">
+                <Link href="/account/profile" onClick={() => (setMenu(false), close?.())} className="block rounded-lg px-3 py-2 text-[0.85rem] hover:bg-muted">
+                  My Profile
+                </Link>
+                <Link href="/account/security" onClick={() => (setMenu(false), close?.())} className="block rounded-lg px-3 py-2 text-[0.85rem] hover:bg-muted">
+                  Change Password
+                </Link>
                 <Link href="/settings" onClick={() => (setMenu(false), close?.())} className="block rounded-lg px-3 py-2 text-[0.85rem] hover:bg-muted">
-                  Profile & settings
+                  Settings
                 </Link>
                 <Link href="/help" onClick={() => (setMenu(false), close?.())} className="block rounded-lg px-3 py-2 text-[0.85rem] hover:bg-muted">
                   Help & support

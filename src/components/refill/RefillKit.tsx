@@ -183,6 +183,8 @@ export function SmallBtn({children, href, onClick, arrow}: {children: ReactNode;
 /** Product thumbnail tile + name + wrapped SKU (Figma "Product image & SKU"). */
 export function ProductCell({name, sku, emoji}: {name: string; sku: string; emoji: string}) {
   const [a, b] = sku.split(/-(.+)/);
+  // The Figma keeps FX-VET-121 / FX-FZ-019 on one line but wraps the other SKUs after "FX-".
+  const wrap = !!b && !/^(VET|FZ)-/.test(b);
   return (
     <div className="flex items-center gap-3">
       <span className="grid size-10 shrink-0 place-items-center rounded-lg border border-line bg-[#fff7f0] text-[1.15rem] shadow-card dark:bg-muted" aria-hidden>
@@ -191,9 +193,15 @@ export function ProductCell({name, sku, emoji}: {name: string; sku: string; emoj
       <div className="min-w-0">
         <p className="text-[0.8rem] font-semibold">{name}</p>
         <p className="text-[0.66rem] leading-tight text-ink-3">
-          {a}-
-          <br />
-          {b}
+          {wrap ? (
+            <>
+              {a}-
+              <br />
+              {b}
+            </>
+          ) : (
+            sku
+          )}
         </p>
       </div>
     </div>
