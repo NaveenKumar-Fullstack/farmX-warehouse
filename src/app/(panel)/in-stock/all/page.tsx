@@ -1,217 +1,212 @@
 'use client';
 import Link from 'next/link';
-import {useSearchParams} from 'next/navigation';
-import {Suspense, useMemo, useState} from 'react';
-import {ArrowRight, ChevronDown} from 'lucide-react';
-import {OutlineBtn, Panel, StockHeader, StockTabs} from '@/components/stock/StockShell';
-import {EmptyState, ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {fmt, useResource} from '@/lib/hooks';
-import {warehouseRepository} from '@/repositories/warehouse.repository';
+import {useEffect, useMemo, useState} from 'react';
+import {ArrowLeft, ArrowRight, ArrowUpRight, ArrowLeftRight, Box, ChevronDown, ClipboardCheck, Database, Layers, LayoutGrid, MapPin, Search, Warehouse} from 'lucide-react';
+import {InvKpi, Pill} from '@/components/inventory/InvKit';
+import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
+import {cn, fmt, useResource} from '@/lib/hooks';
+import {downloadCsv, inventoryStockRepository, type RegisterTab} from '@/repositories/inventory-stock.repository';
 import {toast} from '@/store';
-import type {StockRecord} from '@/types';
+import type {StatusTone} from '@/types';
 
-const EMPTY = {q: '', brand: 'all', category: 'all', vendor: 'all', batch: 'all', bin: 'all', expiry: 'all', status: 'all', warehouse: 'all', min: '', max: '', dateType: 'receipt', from: '', to: ''};
-type F = typeof EMPTY;
+const TABS: RegisterTab[] = ['Low Stock', 'Fast Moving', 'Moderate', 'Slow Moving', 'Dead Stock'];
+const PERIODS = ['Today', 'Yesterday', 'Last 7 days', 'Last 30 days'];
+const MOVE_TONE: Record<RegisterTab, StatusTone> = {'Low Stock': 'blue', 'Fast Moving': 'green', Moderate: 'amber', 'Slow Moving': 'blue', 'Dead Stock': 'blue'};
+const NAV = [
+  {label: 'Overview', icon: LayoutGrid, href: null},
+  {label: 'Physical Stock', icon: Box, href: '/in-stock/physical'},
+  {label: 'Accounting Stock', icon: Database, href: '/in-stock/accounting'},
+  {label: 'Batch & Location', icon: MapPin, href: '/in-stock/batch'},
+  {label: 'Stock Movement', icon: ArrowLeftRight, href: '/in-stock/movements'},
+  {label: 'Reconciliation', icon: ClipboardCheck, href: '/in-stock/reconciliation'},
+] as const;
+const KPI_ICON = {physical: <Box size={22} />, accounting: <Database size={22} />, variance: <Layers size={22} />, locations: <MapPin size={22} />} as const;
 
-const statusOf = (r: StockRecord) => (r.available <= 0 ? 'Out of stock' : r.available < r.minimum ? 'Low stock' : r.qcHold + r.quarantined > 0 ? 'Partially held' : 'In stock');
-const daysTo = (iso: string) => (new Date(iso).getTime() - Date.now()) / 864e5;
-
-function Sel({label, value, onChange, options}: {label: string; value: string; onChange: (v: string) => void; options: (string | [string, string])[]}) {
-  return (
-    <label className="block min-w-0">
-      <span className="mb-1.5 block text-[0.86rem] font-medium">{label}</span>
-      <span className="relative block">
-        <select value={value} onChange={e => onChange(e.target.value)} className="h-10 w-full appearance-none rounded-lg border border-line-strong bg-surface pr-8 pl-3 text-[0.88rem] outline-none focus:border-brand">
-          <option value="all">All</option>
-          {options.map(o => (Array.isArray(o) ? <option key={o[0]} value={o[0]}>{o[1]}</option> : <option key={o}>{o}</option>))}
-        </select>
-        <ChevronDown size={15} className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-ink-3" />
-      </span>
-    </label>
-  );
-}
-
-function AllStockView() {
-  const params = useSearchParams();
-  const res = useResource(warehouseRepository.ledger.all);
-  const [f, setF] = useState<F>({...EMPTY, warehouse: params.get('warehouse') ?? 'all', status: params.get('status') ?? 'all'});
-  const set = <K extends keyof F>(k: K, v: F[K]) => setF(s => ({...s, [k]: v}));
+export default function AllStockPage() {
+  const res = useResource(inventoryStockRepository.allStock);
   const d = res.data;
-  const recs = useMemo(() => d?.records ?? [], [d]);
-  const uniq = (k: keyof StockRecord) => [...new Set(recs.map(r => String(r[k])))].sort();
+  const [tab, setTab] = useState<RegisterTab>('Low Stock');
+  const [period, setPeriod] = useState('Today');
+  const [q, setQ] = useState('');
+
+  // Deep link from Stock Overview "View All" (?tab=Fast%20Moving); read once on mount.
+  useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get('tab');
+    if (t && (TABS as string[]).includes(t)) setTab(t as RegisterTab);
+  }, []);
 
   const rows = useMemo(() => {
-    const n = f.q.trim().toLowerCase();
-    const min = f.min === '' ? -Infinity : Number(f.min);
-    const max = f.max === '' ? Infinity : Number(f.max);
-    const dateKey = f.dateType === 'expiry' ? 'expiry' : f.dateType === 'mfg' ? 'mfg' : 'receiptDate';
-    return recs.filter(r => {
-      if (n && !`${r.sku} ${r.product} ${r.batch} ${r.bin}`.toLowerCase().includes(n)) return false;
-      if (f.brand !== 'all' && r.brand !== f.brand) return false;
-      if (f.category !== 'all' && r.category !== f.category) return false;
-      if (f.vendor !== 'all' && r.vendor !== f.vendor) return false;
-      if (f.batch !== 'all' && r.batch !== f.batch) return false;
-      if (f.bin !== 'all' && r.bin !== f.bin) return false;
-      if (f.warehouse !== 'all' && r.warehouse !== f.warehouse) return false;
-      if (f.status !== 'all' && statusOf(r) !== f.status) return false;
-      if (f.expiry !== 'all') {
-        const dd = daysTo(r.expiry);
-        if (f.expiry === 'expired' ? dd >= 0 : dd < 0 || dd > Number(f.expiry)) return false;
-      }
-      if (r.available < min || r.available > max) return false;
-      if (f.from && r[dateKey] < f.from) return false;
-      if (f.to && r[dateKey] > f.to) return false;
-      return true;
-    });
-  }, [recs, f]);
+    const s = q.trim().toLowerCase();
+    return (d?.rows ?? []).filter(r => r.tabs.includes(tab) && (!s || `${r.name} ${r.sku} ${r.brand} ${r.batch} ${r.location}`.toLowerCase().includes(s)));
+  }, [d, tab, q]);
 
-  const invalidRange = f.min !== '' && f.max !== '' && Number(f.min) > Number(f.max);
-  const exportCsv = () => {
-    const head = ['Product', 'SKU', 'Brand', 'Vendor', 'Warehouse', 'Batch', 'Bin', 'On hand', 'Available', 'Reserved', 'QC hold', 'Damaged', 'Quarantined', 'Expiry'];
-    const csv = [head, ...rows.map(r => [r.product, r.sku, r.brand, r.vendor, r.warehouse, r.batch, r.bin, r.onHand, r.available, r.reserved, r.qcHold, r.damaged, r.quarantined, r.expiry])].map(l => l.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
-    const url = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
-    Object.assign(document.createElement('a'), {href: url, download: 'farmx-all-stock.csv'}).click();
-    URL.revokeObjectURL(url);
-    toast.success('Export ready', `${rows.length} stock records`);
+  if (res.status === 'error' && !d) return <ErrorState error={res.error} onRetry={res.retry} />;
+  if (!d) return <PageSkeleton />;
+
+  const exportList = () => {
+    downloadCsv(`all-stock-${tab.toLowerCase().replace(/\s+/g, '-')}.csv`, [['Product', 'SKU', 'Brand', 'Batch', 'Expiry', 'Warehouse location', 'Stock', 'Unit', 'Movement'], ...rows.map(r => [r.name, r.sku, r.brand, r.batch, r.date, r.location, r.stock, r.unit, r.movement])]);
+    toast.success('Export ready', `${rows.length} ${tab} rows (${period}) downloaded as CSV.`);
   };
-  const input = 'h-10 w-full rounded-lg border border-line-strong bg-surface px-3 text-[0.88rem] outline-none focus:border-brand';
 
   return (
     <div className="rise space-y-5">
-      <StockHeader crumb="All Stock List" title="All Stock List" subtitle="Search and filter products, batches and locations." action={<OutlineBtn href="/in-stock/overview">Stock overview</OutlineBtn>} />
-      <StockTabs />
-      <Panel
-        title="Search and filter"
-        action={
-          <div className="flex gap-2">
-            <OutlineBtn onClick={() => setF(EMPTY)}>Reset filters</OutlineBtn>
-            <OutlineBtn onClick={exportCsv}>Export CSV</OutlineBtn>
-          </div>
-        }>
-        <div className="grid gap-x-4 gap-y-4 border-t border-line p-5 sm:grid-cols-2 xl:grid-cols-4">
-          <label className="block">
-            <span className="mb-1.5 block text-[0.86rem] font-medium">Search SKU, product, batch or bin</span>
-            <input value={f.q} onChange={e => set('q', e.target.value)} placeholder="Search..." className={input} />
-          </label>
-          <Sel label="Brand" value={f.brand} onChange={v => set('brand', v)} options={uniq('brand')} />
-          <Sel label="Category" value={f.category} onChange={v => set('category', v)} options={uniq('category')} />
-          <Sel label="Vendor" value={f.vendor} onChange={v => set('vendor', v)} options={uniq('vendor')} />
-          <Sel label="Batch" value={f.batch} onChange={v => set('batch', v)} options={uniq('batch')} />
-          <Sel label="Bin" value={f.bin} onChange={v => set('bin', v)} options={uniq('bin')} />
-          <Sel
-            label="Expiry"
-            value={f.expiry}
-            onChange={v => set('expiry', v)}
-            options={[
-              ['90', 'Within 90 days'],
-              ['180', 'Within 180 days'],
-              ['365', 'Within 1 year'],
-              ['expired', 'Expired'],
-            ]}
-          />
-          <Sel label="Stock status" value={f.status} onChange={v => set('status', v)} options={['In stock', 'Low stock', 'Out of stock', 'Partially held']} />
-          <label className="block">
-            <span className="mb-1.5 block text-[0.86rem] font-medium">Minimum available qty</span>
-            <input type="number" min={0} value={f.min} onChange={e => set('min', e.target.value)} placeholder="Min" className={input} />
-          </label>
-          <label className="block">
-            <span className="mb-1.5 block text-[0.86rem] font-medium">Maximum available qty</span>
-            <input type="number" min={0} value={f.max} onChange={e => set('max', e.target.value)} placeholder="Max" className={input} />
-            {invalidRange ? <span className="mt-1 block text-[0.76rem] text-red">Max is below min</span> : null}
-          </label>
-          <label className="block">
-            <span className="mb-1.5 block text-[0.86rem] font-medium">Date type</span>
-            <span className="relative block">
-              <select value={f.dateType} onChange={e => set('dateType', e.target.value)} className={`${input} appearance-none pr-8`}>
-                <option value="receipt">Receipt date</option>
-                <option value="expiry">Expiry date</option>
-                <option value="mfg">Manufactured date</option>
-              </select>
-              <ChevronDown size={15} className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-ink-3" />
-            </span>
-          </label>
-          <label className="block">
-            <span className="mb-1.5 block text-[0.86rem] font-medium">From date</span>
-            <input type="date" value={f.from} max={f.to || undefined} onChange={e => set('from', e.target.value)} className={input} />
-          </label>
-          <label className="block">
-            <span className="mb-1.5 block text-[0.86rem] font-medium">To date</span>
-            <input type="date" value={f.to} min={f.from || undefined} onChange={e => set('to', e.target.value)} className={input} />
-          </label>
-          {f.warehouse !== 'all' ? (
-            <div className="flex items-end">
-              <button onClick={() => set('warehouse', 'all')} className="h-10 rounded-lg bg-brand-soft px-3 text-[0.84rem] font-semibold text-brand">
-                Warehouse: {f.warehouse} ✕
-              </button>
-            </div>
-          ) : null}
+      {/* Header */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-1.5 text-[0.78rem] text-ink-3">
+          <Link href="/dashboard" className="hover:text-brand">FarmX</Link> /
+          <Link href="/dashboard" className="hover:text-brand">Warehouse Manager</Link> /
+          <Link href="/in-stock" className="font-semibold text-brand">Inventory Management</Link>
+          <span>/ All Stock</span>
+          <span className="flex-1" />
+          <span>{d.code}</span>
         </div>
-      </Panel>
-
-      <Panel title={`Stock records (${rows.length})`}>
-        {res.status === 'error' && !d ? (
-          <ErrorState error={res.error} onRetry={res.retry} />
-        ) : !d ? (
-          <PageSkeleton />
-        ) : rows.length ? (
-          <div className="thin-scroll overflow-x-auto px-5">
-            <table className="w-full min-w-[980px] text-left text-[0.9rem]">
-              <thead className="bg-surface-2 text-[0.84rem] font-semibold">
-                <tr>
-                  <th className="px-3 py-4">Product / SKU</th>
-                  <th className="px-3 py-4">Brand / Vendor</th>
-                  <th className="px-3 py-4">Warehouse</th>
-                  <th className="px-3 py-4">Batch / Bin</th>
-                  <th className="px-3 py-4">On hand</th>
-                  <th className="px-3 py-4">Available</th>
-                  <th className="px-3 py-4">Reserved</th>
-                  <th className="px-3 py-4">Expiry</th>
-                  <th className="px-3 py-4">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {rows.map(r => (
-                  <tr key={r.id} className="hover:bg-surface-2">
-                    <td className="px-3 py-4">
-                      <span className="block font-semibold">{r.product}</span>
-                      <span className="text-[0.8rem] text-ink-3">{r.sku}</span>
-                    </td>
-                    <td className="px-3 py-4">
-                      <span className="block font-medium">{r.brand}</span>
-                      <span className="text-[0.8rem] text-ink-3">{r.vendor}</span>
-                    </td>
-                    <td className="px-3 py-4">{r.warehouse}</td>
-                    <td className="px-3 py-4">
-                      <span className="block">{r.batch}</span>
-                      <span className="text-[0.8rem] text-ink-3">{r.bin}</span>
-                    </td>
-                    <td className="px-3 py-4">{fmt(r.onHand)}</td>
-                    <td className={`px-3 py-4 font-bold ${r.available < r.minimum ? 'text-red' : 'text-[#0f8a5f] dark:text-green'}`}>{fmt(r.available)}</td>
-                    <td className="px-3 py-4">{fmt(r.reserved)}</td>
-                    <td className={`px-3 py-4 ${daysTo(r.expiry) < 90 ? 'font-semibold text-amber' : ''}`}>{r.expiry}</td>
-                    <td className="px-3 py-4">
-                      <Link href={`/in-stock/product/${encodeURIComponent(r.sku)}`} className="inline-flex items-center gap-2 font-semibold text-[#0f8a5f] hover:underline dark:text-green">
-                        View product <ArrowRight size={14} />
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <div className="flex flex-wrap items-start gap-4">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-[clamp(1.45rem,2.4vw,1.8rem)] leading-tight font-bold tracking-tight">All Stock — Physical &amp; Accounting</h1>
+            <p className="mt-1 text-[0.8rem] text-ink-2">SKU-wise availability, warehouse, location, batches, SOR/Purchase and document stock.</p>
           </div>
-        ) : (
-          <EmptyState title="No stock matches these filters" body="Reset filters to see every record." />
-        )}
-        <p className="px-5 py-4 text-[0.84rem] text-ink-3">Showing {rows.length} records · Quantities in packs</p>
-      </Panel>
-    </div>
-  );
-}
+          <label className="relative inline-flex h-10 min-w-[78px] items-center justify-between gap-3 rounded-xl border border-line bg-surface px-3 text-[0.88rem] shadow-card">
+            {period} <ChevronDown size={14} className="text-ink-2" />
+            <select aria-label="Period" value={period} onChange={e => setPeriod(e.target.value)} className="absolute inset-0 cursor-pointer opacity-0">
+              {PERIODS.map(p => (
+                <option key={p}>{p}</option>
+              ))}
+            </select>
+          </label>
+          <button type="button" onClick={exportList} className="inline-flex h-10 items-center rounded-xl bg-[linear-gradient(180deg,#ff7a2f,#ff5a14)] px-5 text-[0.9rem] font-semibold text-white shadow-[0_10px_20px_-12px_#ff5a14] hover:brightness-105">
+            Export filtered list
+          </button>
+        </div>
+      </div>
 
-export default function AllStockPage() {
-  return (
-    <Suspense fallback={<PageSkeleton />}>
-      <AllStockView />
-    </Suspense>
+      {/* Section tiles */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+        {NAV.map(n => {
+          const Icon = n.icon;
+          const body = (
+            <>
+              <Icon size={22} strokeWidth={1.8} />
+              <span className="text-[0.95rem] font-medium">{n.label}</span>
+            </>
+          );
+          const cls = 'flex h-[86px] flex-col items-center justify-center gap-2 rounded-2xl border transition';
+          return n.href ? (
+            <Link key={n.label} href={n.href} className={cn(cls, 'border-line bg-surface text-ink shadow-card hover:border-brand hover:text-brand')}>
+              {body}
+            </Link>
+          ) : (
+            <span key={n.label} aria-current="page" className={cn(cls, 'border-transparent bg-[linear-gradient(180deg,#ff7a2f,#ff5a14)] text-white shadow-[0_14px_24px_-14px_#ff5a14]')}>
+              {body}
+            </span>
+          );
+        })}
+      </div>
+
+      {/* KPIs */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {d.kpis.map(k =>
+          k.id === 'locations' ? (
+            <div key={k.id} className="relative overflow-hidden rounded-[18px]">
+              <InvKpi label={k.label} value={fmt(k.value)} icon={KPI_ICON.locations} tone="orange" valueClass="text-[1.75rem]" />
+              <Warehouse size={70} strokeWidth={1.2} className="pointer-events-none absolute -right-2 -bottom-3 text-[#fcd9bd] dark:text-[#4a2a18]" />
+            </div>
+          ) : (
+            <InvKpi key={k.id} label={k.label} value={fmt(k.value)} unit={k.unit} icon={KPI_ICON[k.id as keyof typeof KPI_ICON]} tone="orange" delta={`↑ ${k.delta}`} deltaTone={k.tone} valueClass="text-[1.75rem]" />
+          ),
+        )}
+      </div>
+
+      {/* Register */}
+      <section className="rounded-[18px] border border-line bg-surface p-4 shadow-card sm:p-5">
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="flex-1 text-[0.98rem] font-semibold">Stock item register</h2>
+          <label className="flex h-9 min-w-[220px] items-center gap-2 rounded-xl border border-line px-3 text-[0.84rem]">
+            <Search size={14} className="text-ink-3" />
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search product, SKU, batch..." className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-ink-3" />
+          </label>
+        </div>
+        <div className="no-scrollbar mt-4 inline-flex max-w-full gap-1 overflow-x-auto rounded-2xl border border-line bg-surface p-1.5 shadow-card">
+          {TABS.map(t => (
+            <button key={t} type="button" onClick={() => setTab(t)} aria-pressed={tab === t} className={cn('shrink-0 rounded-xl px-4 py-2 text-[0.8rem] font-semibold transition', tab === t ? 'bg-[linear-gradient(180deg,#ff6a2b,#ff3b0b)] text-white shadow-[0_8px_18px_-10px_#ff5a14]' : 'text-ink-2 hover:bg-muted')}>
+              {t}
+            </button>
+          ))}
+        </div>
+
+        <div className="thin-scroll mt-5 overflow-x-auto">
+          <table className="w-full min-w-[900px] text-left">
+            <thead className="bg-table-head text-[0.72rem] font-semibold text-ink-2">
+              <tr>
+                <th className="rounded-l-lg px-2 py-3">Product image &amp; SKU</th>
+                <th className="px-2 py-3">Brand · Batch</th>
+                <th className="px-2 py-3">Warehouse location</th>
+                <th className="px-2 py-3">Stock</th>
+                <th className="px-2 py-3">Movement</th>
+                <th className="rounded-r-lg px-2 py-3">Action</th>
+              </tr>
+            </thead>
+            <tbody className="text-[0.8rem] [&>tr]:border-b [&>tr]:border-line">
+              {rows.map(r => (
+                <tr key={r.id} className="hover:bg-surface-2">
+                  <td className="px-2 py-3">
+                    <div className="flex items-center gap-3">
+                      <span className="grid size-10 shrink-0 place-items-center rounded-lg border border-line bg-surface-2 text-[1.15rem]">{r.emoji}</span>
+                      <div className="max-w-[200px]">
+                        <p className="font-semibold">{r.name}</p>
+                        <p className="text-[0.68rem] text-ink-3">{r.sku}</p>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-2 py-3">
+                    <p>{r.brand}</p>
+                    <p className="text-[0.72rem] text-ink-3">
+                      {r.batch} · {r.date}
+                    </p>
+                  </td>
+                  <td className="px-2 py-3">{r.location}</td>
+                  <td className="px-2 py-3">
+                    <b>{fmt(r.stock)}</b> {r.unit}
+                  </td>
+                  <td className="px-2 py-3">
+                    <Pill tone={MOVE_TONE[r.movement]} className="rounded-md">{r.movement}</Pill>
+                  </td>
+                  <td className="px-2 py-3">
+                    <Link href={`/in-stock/batch/${encodeURIComponent(r.batch)}`} className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-3 py-1.5 text-[0.74rem] font-semibold shadow-card hover:border-brand hover:text-brand">
+                      View batch <ArrowUpRight size={12} />
+                    </Link>
+                  </td>
+                </tr>
+              ))}
+              {!rows.length ? (
+                <tr>
+                  <td colSpan={6} className="px-2 py-10 text-center text-ink-3">
+                    No {tab.toLowerCase()} items match your search.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+        <p className="mt-3 text-[0.68rem] text-ink-3">Movement thresholds are business configurable; labels and counts are sample data, not live rules.</p>
+      </section>
+
+      {/* Pager */}
+      <section className="flex flex-wrap items-center gap-4 rounded-[18px] border border-line bg-surface p-4 shadow-card">
+        <Link href="/in-stock" className="inline-flex h-10 items-center gap-2 rounded-xl border border-line bg-surface px-6 text-[0.86rem] font-semibold shadow-card hover:border-brand hover:text-brand">
+          <ArrowLeft size={15} /> Previous: Stock Overview
+        </Link>
+        <div className="flex-1 text-center sm:pl-24 sm:text-left">
+          <p className="text-[0.86rem] font-semibold">03 / 2</p>
+          <p className="text-[0.72rem] text-ink-3">{d.code} · Inventory Management</p>
+        </div>
+        <Link href={`/in-stock/batch/${encodeURIComponent(rows[0]?.batch ?? d.rows[0]!.batch)}`} className="inline-flex h-10 items-center gap-2 rounded-xl bg-[linear-gradient(180deg,#ff7a2f,#ff5a14)] px-7 text-[0.86rem] font-semibold text-white shadow-[0_10px_20px_-12px_#ff5a14] hover:brightness-105">
+          Next: Product &amp; Batch Details <ArrowRight size={15} />
+        </Link>
+      </section>
+      <div className="flex flex-wrap justify-between gap-2 text-[0.66rem] text-ink-3">
+        <span>FarmX Warehouse · 1280px source design · UX prototype / fictional sample data</span>
+        <span>Vendor ASN · ERP prepaid · auto FEFO · Super Admin stock adjustments</span>
+      </div>
+    </div>
   );
 }

@@ -2,6 +2,8 @@
 import {useEffect, useMemo, useState} from 'react';
 import {CheckCircle2, CircleAlert, CircleX, Clock3, FileDown, Filter, History, Loader2, Printer, QrCode, RotateCcw, RotateCw, ScanLine, Search, Square, CheckSquare, X} from 'lucide-react';
 import {SampleFooter, downloadCsv} from '@/components/inbound/InboundParts';
+import {FormModal} from '@/components/inbound/GateKit';
+import {RelatedActions} from '@/components/inbound/RecvKit';
 import {QR_FOOTER, QrDialog, QrHeader, QrPager, QrSelect, QrTabs, qrBtn, qrCard, qrPrimary} from '@/components/qr/QrParts';
 import {Badge, EmptyState, ErrorState, PageSkeleton} from '@/components/ui/primitives';
 import {cn, fmt, useResource} from '@/lib/hooks';
@@ -30,6 +32,7 @@ export default function PrintedLabelsPage() {
   const [scanning, setScanning] = useState(false);
   const [dialog, setDialog] = useState<null | {kind: 'invalid'; id: string; reason: string} | {kind: 'confirm'} | {kind: 'done'; no: number} | {kind: 'history'}>(null);
   const [reprinting, setReprinting] = useState(false);
+  const [dup, setDup] = useState(false);
   const items = useMemo(() => res.data?.items ?? [], [res.data]);
 
   useEffect(() => setPage(1), [tab, q, cnF, prodF, dayF]);
@@ -61,14 +64,14 @@ export default function PrintedLabelsPage() {
   ];
   const pageAll = shown.length > 0 && shown.every(l => checked.includes(l.id));
 
-  const validate = async () => {
+  const validate = async (code = scan) => {
     setScanning(true);
     try {
-      const r = await qrRepository.validate(scan);
+      const r = await qrRepository.validate(code);
       if (r.label) setSelId(r.label.id);
       res.retry();
       if (r.ok) toast.success('Label verified', `${r.label!.id} matches ${r.label!.cn}`);
-      else setDialog({kind: 'invalid', id: scan.trim().toUpperCase(), reason: r.reason});
+      else setDialog({kind: 'invalid', id: code.trim().toUpperCase(), reason: r.reason});
     } catch (e) {
       toast.error('Scan not validated', (e as Error).message);
     } finally {
@@ -105,6 +108,7 @@ export default function PrintedLabelsPage() {
 
   return (
     <div className="rise space-y-5">
+      <RelatedActions actions={[{label: 'Invalid / duplicate QR', onClick: () => setDup(true)}]} />
       <QrHeader icon={QrCode} title="Printed Label Details" crumb="Printed Label Details (W7.06)" subtitle="Scan, verify and manage printed labels with reprint and history.">
         <button onClick={exportLog} className={qrBtn}>
           <FileDown size={16} /> Export Log
@@ -248,7 +252,7 @@ export default function PrintedLabelsPage() {
                 </button>
               ) : null}
             </label>
-            <button onClick={validate} disabled={scanning || !scan.trim()} className={cn(qrPrimary, 'mt-3 h-11 w-full')}>
+            <button onClick={() => validate()} disabled={scanning || !scan.trim()} className={cn(qrPrimary, 'mt-3 h-11 w-full')}>
               {scanning ? <Loader2 size={16} className="animate-spin" /> : null} Validate Scan
             </button>
           </section>
@@ -305,6 +309,25 @@ export default function PrintedLabelsPage() {
           </section>
         </div>
       </div>
+      <FormModal
+        open={dup}
+        onClose={() => setDup(false)}
+        title="Duplicate / invalid QR"
+        desc="This label is already registered or does not match the selected receipt."
+        fields={[
+          {label: 'Scanned QR', value: 'FX-U-B2408-0001', edit: true},
+          {label: 'Expected batch', value: 'B2408 · CN-2026-0048'},
+          {label: 'Result', value: 'Blocked · verify identity and rescan'},
+        ]}
+        primary="Retry scan"
+        onPrimary={v => {
+          const code = v[0].trim().toUpperCase();
+          if (!code) return toast.error('Enter the scanned QR', 'Scan the label again or type its ID.');
+          setDup(false);
+          setScan(code);
+          void validate(code);
+        }}
+      />
       <SampleFooter text={QR_FOOTER} />
 
       <QrDialog

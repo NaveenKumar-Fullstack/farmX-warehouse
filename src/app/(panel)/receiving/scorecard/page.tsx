@@ -23,15 +23,14 @@ export default function ScorecardPage() {
   // lower-is-better metrics compare the other way round
   const kpis = [
     {label: 'OTIF', value: `${d.otif}%`, target: `Target ${t.otif}%`, met: d.otif >= t.otif},
-    {label: 'Receipt variance', value: `${d.variance}%`, target: `Target < ${t.variance}%`, met: d.variance < t.variance},
-    {label: 'Rejection', value: `${d.rejection}%`, target: `Target < ${t.rejection}%`, met: d.rejection < t.rejection},
-    {label: 'Expiry quality', value: `${d.expiry}%`, target: `Target ${t.expiry}%`, met: d.expiry >= t.expiry},
+    {label: 'Receipt variance', value: `${d.variance}%`, target: `Target ≤ ${t.variance}%`, met: d.variance <= t.variance},
+    {label: 'Rejection', value: `${d.rejection}%`, target: `Target ≤ ${t.rejection}%`, met: d.rejection <= t.rejection},
+    {label: 'Expiry quality', value: `${d.expiry}%`, target: 'Eligible batches', met: d.expiry >= t.expiry},
   ];
   const bars = [
-    {label: 'OTIF', value: d.otif, met: d.otif >= t.otif},
-    {label: 'Receipt accuracy', value: +(100 - d.variance).toFixed(1), met: d.variance < t.variance},
-    {label: 'QC acceptance', value: d.acceptance, met: d.acceptance >= t.acceptance},
-    {label: 'Expiry quality', value: d.expiry, met: d.expiry >= t.expiry},
+    {label: 'OTIF', value: d.otif, target: t.otif},
+    {label: 'Expiry quality', value: d.expiry, target: t.expiry},
+    {label: 'Acceptance', value: d.acceptance, target: t.acceptance},
   ];
   const band = d.rating >= 90 ? {label: 'Preferred supplier', tone: 'green' as const} : d.rating >= 80 ? {label: 'Needs improvement', tone: 'orange' as const} : {label: 'At risk', tone: 'red' as const};
 
@@ -39,7 +38,7 @@ export default function ScorecardPage() {
 
   return (
     <div className="rise space-y-5">
-      <RecvHeader code="W6.13" title="Vendor Scorecard" subtitle="Measure supplier performance using receiving, quality and variance outcomes." />
+      <RecvHeader code="W6.13" title="Vendor Scorecard" subtitle="Track supplier delivery reliability, variance and quality." />
 
       <div className="grid gap-3 sm:grid-cols-3 xl:pr-[3%]">
         <InfoBox label="Warehouse">{r.warehouse}</InfoBox>
@@ -71,7 +70,7 @@ export default function ScorecardPage() {
             <div key={k.label} className="rounded-xl border border-line bg-surface px-4 py-4">
               <p className="text-[0.86rem] text-ink-2">{k.label}</p>
               <p className="mt-1 text-[1.6rem] font-semibold tracking-tight">{k.value}</p>
-              <p className={cn('mt-0.5 text-[0.82rem]', k.met ? 'text-green' : 'text-orange')}>{k.target}</p>
+              <p className="mt-0.5 text-[0.82rem] text-ink-2" title={k.met ? 'On target' : 'Below target'}>{k.target}</p>
             </div>
           ))}
         </div>
@@ -81,12 +80,16 @@ export default function ScorecardPage() {
             <h2 className="text-[1.3rem] font-semibold tracking-tight">Performance vs target</h2>
             <div className="mt-4 space-y-4">
               {bars.map(b => (
-                <div key={b.label} className="grid grid-cols-[minmax(0,8.5rem)_minmax(0,1fr)_3.2rem] items-center gap-3 text-[0.92rem]">
-                  <span className="truncate">{b.label}</span>
-                  <span className="h-2.5 overflow-hidden rounded-full bg-surface-2">
-                    <span className={cn('block h-full rounded-full transition-[width] duration-700', b.met ? 'bg-green' : 'bg-orange')} style={{width: `${b.value}%`}} />
+                <div key={b.label}>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="text-[1rem]">{b.label}</span>
+                    <span className="text-[0.86rem] text-ink-2">
+                      {b.value}% · Target {b.target}%
+                    </span>
+                  </div>
+                  <span className="mt-2 block h-2 overflow-hidden rounded-full bg-surface-2">
+                    <span className={cn('block h-full rounded-full transition-[width] duration-700', b.value >= b.target ? 'bg-green' : 'bg-orange')} style={{width: `${b.value}%`}} />
                   </span>
-                  <span className="text-right font-medium">{b.value}%</span>
                 </div>
               ))}
             </div>
@@ -95,14 +98,13 @@ export default function ScorecardPage() {
           <Panel>
             <h2 className="text-[1.3rem] font-semibold tracking-tight">Overall supplier rating</h2>
             <p className="mt-2 text-[clamp(1.9rem,3vw,2.3rem)] font-semibold tracking-tight">
-              {d.rating}
-              <span className="text-[1.1rem] font-normal text-ink-2">/100</span>
+              {d.rating} / 100
             </p>
             <Badge tone={band.tone} className="mt-2">
               {band.label}
             </Badge>
             <p className="mt-3 text-[0.95rem] text-ink-2">
-              {d.claims} open claim{d.claims === 1 ? '' : 's'} · {d.overdue} overdue debit note{d.overdue === 1 ? '' : 's'}
+              {d.claims} active claim{d.claims === 1 ? '' : 's'} · {d.overdue} overdue response{d.overdue === 1 ? '' : 's'}
             </p>
             <Link href="/receiving/debit-note" className={cn(outlineBtn, 'mt-4')}>
               Review debit note
@@ -110,16 +112,14 @@ export default function ScorecardPage() {
           </Panel>
         </div>
 
-        <Panel>
-          <h2 className="text-[1.3rem] font-semibold tracking-tight">Shipments in period</h2>
-          <div className="thin-scroll mt-3 overflow-x-auto rounded-lg border border-line">
+        <div className="thin-scroll overflow-x-auto rounded-xl border border-line bg-surface">
             <table className="w-full min-w-[520px] text-left text-[0.9rem]">
               <thead className="bg-surface-2 text-[0.86rem] font-semibold text-ink-2">
                 <tr>
                   <th className="px-3 py-3">Shipment</th>
                   <th className="px-3 py-3">Received</th>
                   <th className="px-3 py-3">Variance</th>
-                  <th className="px-3 py-3">QC result</th>
+                  <th className="px-3 py-3">QC outcome</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -133,8 +133,7 @@ export default function ScorecardPage() {
                 ))}
               </tbody>
             </table>
-          </div>
-        </Panel>
+        </div>
       </div>
 
       <div className="flex justify-end">

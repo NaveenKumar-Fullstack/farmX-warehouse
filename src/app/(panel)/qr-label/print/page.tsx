@@ -4,6 +4,8 @@ import {useEffect, useRef, useState} from 'react';
 import QRCode from 'qrcode';
 import {AlertTriangle, ArrowLeft, Check, ChevronLeft, ChevronRight, Loader2, Minus, Plus, Printer, RefreshCw, Thermometer} from 'lucide-react';
 import {Crumbs, FlowSteps, Panel} from '@/components/inbound/InboundParts';
+import {FormModal} from '@/components/inbound/GateKit';
+import {RelatedActions} from '@/components/inbound/RecvKit';
 import {Button, ErrorState, PageSkeleton} from '@/components/ui/primitives';
 import {cn, useResource} from '@/lib/hooks';
 import {printHtml} from '@/lib/pdf';
@@ -55,6 +57,7 @@ export default function PrintPreviewPage() {
   const [job, setJob] = useState<Job>({state: 'idle', done: 0});
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [failure, setFailure] = useState(false);
   const alive = useRef(true);
   const d = res.data;
   useEffect(() => {
@@ -106,6 +109,7 @@ export default function PrintPreviewPage() {
 
   return (
     <div className="rise space-y-5">
+      <RelatedActions actions={[{label: 'Printer failure / retry', onClick: () => setFailure(true)}]} />
       <Crumbs items={[{label: 'Warehouse', href: '/inbound'}, {label: 'QR Labels', href: '/qr-label'}, {label: 'Print Preview (W7.04)'}]} />
       <div className="flex items-center gap-3">
         <span className="brand-gradient grid size-10 place-items-center rounded-xl text-white">
@@ -390,6 +394,22 @@ export default function PrintPreviewPage() {
           </Button>
         )}
       </div>
+      <FormModal
+        open={failure}
+        onClose={() => setFailure(false)}
+        title="QR print failure"
+        desc="Printer job did not complete. Keep labels pending validation."
+        fields={[
+          {label: 'Print job', value: 'PR-0087 · GRN-261126-0087'},
+          {label: 'Printer', value: `${d.printers.find(x => x.id === s.printer)?.label.replace(/\s*\(.*\)$/, '') ?? 'Printer'} · ${job.state === 'error' ? 'paper out' : 'disconnected'}`},
+          {label: 'Result', value: job.state === 'error' ? `Print failed at label ${job.done + 1} of ${copies} · retry after loading labels` : 'Print failed · retry after reconnect'},
+        ]}
+        primary="Retry print"
+        onPrimary={() => {
+          setFailure(false);
+          void run(job.state === 'error' ? job.done + 1 : 1);
+        }}
+      />
       <p className="text-[0.78rem] font-medium text-ink-2">FarmX · W7 Warehouse QR Labeling prototype · Illustrative data · Warehouse selection is a visual context; no live stock or backend operations.</p>
     </div>
   );

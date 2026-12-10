@@ -297,13 +297,13 @@ export const inboundRepository = {
     isMockMode()
       ? mock({tasks: db.tasks, kpis: {...M.MOCK_PUTAWAY_KPIS, ready: M.MOCK_PUTAWAY_KPIS.ready - db.tasks.filter(t => t.status !== 'Ready' && t.status !== 'Assigned').length}, steps: M.MOCK_PUTAWAY_STEPS})
       : get<{tasks: M.PutawayTask[]; kpis: typeof M.MOCK_PUTAWAY_KPIS; steps: typeof M.MOCK_PUTAWAY_STEPS}>(INBOUND_ENDPOINTS.PUTAWAY),
-  /** Compatible bins for a task, best first (lowest occupancy that fits the quantity). */
+  /** Compatible bins for a task, best first: FEFO consolidation into a bin already holding stock, then lowest occupancy that fits. */
   bins: async (taskId: string) => {
     if (!isMockMode()) return get<M.Bin[]>(`${INBOUND_ENDPOINTS.PUTAWAY_TASK(taskId)}/bins`);
     await wait(400);
     const t = db.tasks.find(x => x.id === taskId);
     if (!t) throw new Error('Task not found.');
-    return clone(db.bins.filter(b => b.storageClass === t.storageClass && b.capacity - b.occupied >= t.qty).sort((a, b) => a.occupied / a.capacity - b.occupied / b.capacity));
+    return clone(db.bins.filter(b => b.storageClass === t.storageClass && b.capacity - b.occupied >= t.qty).sort((a, b) => Number(b.occupied > 0) - Number(a.occupied > 0) || a.occupied / a.capacity - b.occupied / b.capacity));
   },
   scanProduct: async (taskId: string, qr: string) => {
     if (!isMockMode()) return post<{ok: true}>(`${INBOUND_ENDPOINTS.PUTAWAY_TASK(taskId)}/scan`, {qr});
@@ -545,10 +545,11 @@ const taskOf = (taskId: string) => {
 const binOf = (code: string) => db.bins.find(b => b.code === code.trim().toUpperCase());
 const free = (b: M.Bin) => b.capacity - b.occupied;
 const classWord = (b: M.Bin) => b.storageClass.split(' · ')[1] ?? b.storageClass;
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const compatibility = (b: M.Bin) => `Compatible · ${b.tempRange} · ${free(b)} free`;
 /** Same storage class and enough room for the whole task quantity; returns the problem or null. */
 const binProblem = (t: M.PutawayTask, b: M.Bin | undefined) =>
-  !b ? 'Unknown bin · not in the location master' : b.storageClass !== t.storageClass ? `Class incompatible · ${classWord(b)} bin` : free(b) < t.qty ? `Insufficient capacity · ${free(b)} ${t.unit} free` : null;
+  !b ? 'Unknown bin · not in the location master' : b.storageClass !== t.storageClass ? `${cap(classWord(b))} class incompatible with ${t.storageClass.split(' · ')[1] ?? t.storageClass} stock` : free(b) < t.qty ? `Insufficient capacity · ${free(b)} ${t.unit} free` : null;
 const notStoredYet = (t: M.PutawayTask) => {
   if (t.status === 'Stored' || t.status === 'QC hold' || t.status === 'On hold' || paMoves()[t.id]) throw new Error(`${t.id} is already stored in a bin.`);
 };
@@ -684,7 +685,7 @@ export const putawayQueueRepository = {
     const b = binOf(binCode);
     const problem = binProblem(t, b);
     if (problem || !b) throw new Error(`${binCode} cannot be approved: ${problem}.`);
-    const a: PutawayApproval = {id: `OVR-${short(t.id)}`, kind: 'override', bin: b.code, reason, approvedBy: approver.split(' · ')[0]!, time: now(), compatibility: compatibility(b)};
+    const a: PutawayApproval = {id: `OVR-${short(t.id)}`, kind: 'override', bin: b.code, reason, approvedBy: M.MOCK_PUTAWAY_APPROVER_NAMES[approver] ?? approver.split(' · ')[0]!, time: now(), compatibility: compatibility(b)};
     paApprovals()[taskId] = a;
     delete paVerified()[taskId];
     save();

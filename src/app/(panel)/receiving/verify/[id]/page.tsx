@@ -91,7 +91,7 @@ function GrnModal({grn, onClose}: {grn: Grn | null; onClose: () => void}) {
   );
 }
 
-/** Figma "Receiving verification" → Generate GRN. */
+/** Figma "GRN release checklist" → Generate GRN. */
 export default function ReceivingVerificationPage() {
   const {id} = useParams<{id: string}>();
   const res = useResource(() => inboundRepository.verification(id), [id]);
@@ -127,7 +127,7 @@ export default function ReceivingVerificationPage() {
       </Link>
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1">
-          <h1 className="text-[clamp(1.5rem,2.6vw,1.85rem)] font-semibold tracking-tight">Receiving verification</h1>
+          <h1 className="text-[clamp(1.5rem,2.6vw,1.85rem)] font-semibold tracking-tight">GRN release checklist</h1>
           <p className="text-[0.95rem] text-ink-2">
             {v.id} · {v.vendor} · {v.po} · {v.cn}
           </p>
@@ -235,7 +235,7 @@ export default function ReceivingVerificationPage() {
           </p>
         </div>
         <Button className="!rounded-full !bg-[#d4380d] !bg-none px-6" loading={busy} onClick={() => (done && !grn ? setGrn(v.grn) : generate())}>
-          {done ? 'View GRN' : 'Generate GRN'}
+          {done ? 'View GRN' : 'Preview GRN'}
         </Button>
       </Panel>
 

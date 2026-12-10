@@ -1,7 +1,9 @@
 'use client';
 import {useRouter, useSearchParams} from 'next/navigation';
 import {Suspense, useEffect, useMemo, useState} from 'react';
-import {ArrowRight, ChevronLeft, ChevronRight, Download, Eye, Search, SlidersHorizontal, Trash2, Truck} from 'lucide-react';
+import Link from 'next/link';
+import {ArrowRight, ChevronLeft, ChevronRight, Download, Eye, Radio, Search, SlidersHorizontal, Trash2, Truck} from 'lucide-react';
+import {FormModal} from '@/components/inbound/GateKit';
 import {ConfirmDialog} from '@/components/gate/GateDialogs';
 import {IconBtn} from '@/components/gate/GateParts';
 import {ReceivingWizard} from '@/components/receiving/ReceivingWizard';
@@ -30,6 +32,9 @@ function ReceivingView() {
   const [done, setDone] = useState<ConfirmResult | null>(null);
   const [del, setDel] = useState<Receipt | null>(null);
   const [busy, setBusy] = useState(false);
+  const [partial, setPartial] = useState<Receipt | null>(null);
+  const [partials, setPartials] = useState<Record<string, number>>({});
+  const [noPending, setNoPending] = useState(false);
   const d = res.data;
 
   useEffect(() => setPage(1), [tab, q, vendors]);
@@ -80,6 +85,9 @@ function ReceivingView() {
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-surface p-3 shadow-card">
+            <Link href="/receiving/live" className="order-last inline-flex h-10 items-center gap-2 rounded-xl bg-orange-soft px-4 text-[0.88rem] font-semibold text-[#b4430d] dark:text-orange">
+              <Radio size={16} /> Live board
+            </Link>
             <label className="flex h-11 min-w-0 flex-[1_1_280px] items-center gap-3 rounded-xl bg-blue-soft/70 px-4 sm:max-w-md">
               <Search size={18} className="text-ink-2" />
               <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search by Shipment ID, Vendor, PO Number..." aria-label="Search receiving" className="min-w-0 flex-1 bg-transparent text-[0.9rem] outline-none placeholder:text-ink-3" />
@@ -114,7 +122,7 @@ function ReceivingView() {
             </button>
           </div>
 
-          {tab === 'pending' && !d.pending.length ? (
+          {tab === 'pending' && (!d.pending.length || noPending) ? (
             <RecvEmpty received={counts.received} onGate={() => router.push('/gate')} onHistory={() => changeTab('received')} />
           ) : (
             <section className="rise overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
@@ -157,7 +165,12 @@ function ReceivingView() {
                             <td className="px-4 py-5 text-center font-semibold">{fmt(exp)}</td>
                             <td className="px-4 py-5 text-center">{rec === null ? '—' : <b className={cn(rec !== exp && 'text-amber')}>{fmt(rec)}</b>}</td>
                             <td className="px-4 py-5 text-center">{dmg === null ? '—' : <span className={cn(dmg > 0 && 'font-semibold text-red')}>{dmg}</span>}</td>
-                            <td className="px-4 py-5 text-center">{isVar ? <VarianceChip kind={r.kind} qty={r.kind === 'damaged' ? r.damaged : r.kind === 'short' ? r.shortage : r.excess} /> : <RecvStatusChip status={r.status} />}</td>
+                            <td className="px-4 py-5 text-center">{isVar ? <VarianceChip kind={r.kind} qty={r.kind === 'damaged' ? r.damaged : r.kind === 'short' ? r.shortage : r.excess} /> : (
+                              <span className="inline-flex flex-col items-center gap-1">
+                                <RecvStatusChip status={r.status} />
+                                {partials[r.id] ? <span className="text-[0.74rem] font-semibold whitespace-nowrap text-[#b45309] dark:text-amber">Partial · {fmt(total(r, 'expected') - partials[r.id])} pending</span> : null}
+                              </span>
+                            )}</td>
                             {tab === 'pending' && !isVar ? (
                               <td className="px-4 py-5 text-center">
                                 <button onClick={() => setStart(r)} className="brand-gradient inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-[0.88rem] font-semibold text-white shadow-[0_8px_18px_-10px_var(--brand)] hover:brightness-105">
@@ -217,6 +230,19 @@ function ReceivingView() {
             </section>
           )}
           <NextSteps steps={d.steps} active={start ? 1 : 0} />
+          <div className="rounded-2xl border border-line bg-surface p-4 shadow-card">
+            <p className="text-[0.86rem] font-semibold text-ink-2">Related actions</p>
+            <div className="mt-3 flex flex-wrap gap-3">
+              <button
+                onClick={() => (d.pending[0] ? setPartial(d.pending[0]) : toast.error('No pending shipment', 'Nothing is waiting to be received.'))}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#fdd5bd] bg-orange-soft px-4 text-[0.88rem] font-semibold text-[#b4430d] dark:border-line dark:text-orange">
+                Partial shipment receiving <ArrowRight size={15} />
+              </button>
+              <button onClick={() => (changeTab('pending'), setNoPending(v => !v))} aria-pressed={noPending} className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#fdd5bd] bg-orange-soft px-4 text-[0.88rem] font-semibold text-[#b4430d] dark:border-line dark:text-orange">
+                {noPending ? 'Show pending queue' : 'No pending receiving'} <ArrowRight size={15} />
+              </button>
+            </div>
+          </div>
         </>
       )}
 
@@ -231,6 +257,32 @@ function ReceivingView() {
           }}
         />
       ) : null}
+      <FormModal
+        open={!!partial}
+        onClose={() => setPartial(null)}
+        title="Partial shipment receiving"
+        desc="Record the received quantity and keep the balance open."
+        primary="Save partial receipt"
+        fields={
+          partial
+            ? [
+                {label: 'Shipment', value: partial.id},
+                {label: 'Vendor', value: partial.vendor},
+                {label: 'Expected quantity', value: `${fmt(total(partial, 'expected'))} bags`},
+                {label: 'Physically received (bags)', value: String(partials[partial.id] ?? Math.round(total(partial, 'expected') * 0.98)), edit: true, required: true},
+              ]
+            : []
+        }
+        onPrimary={v => {
+          if (!partial) return;
+          const exp = total(partial, 'expected');
+          const n = Number(v[3].replace(/[^0-9]/g, ''));
+          if (!n || n >= exp) return toast.error('Check the quantity', `Enter 1 – ${fmt(exp - 1)} bags; a full receipt uses Start.`);
+          setPartials(p => ({...p, [partial.id]: n}));
+          toast.success('Partial receipt saved', `${partial.id} · ${fmt(n)} received · ${fmt(exp - n)} pending`);
+          setPartial(null);
+        }}
+      />
       <ReceiptConfirmed result={done} onClose={() => setDone(null)} onView={() => done && router.push(`/receiving/${done.receipt.id}`)} onLabels={() => router.push('/qr-label')} />
       <ConfirmDialog
         open={!!del}

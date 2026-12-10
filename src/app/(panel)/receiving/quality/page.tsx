@@ -1,140 +1,271 @@
 'use client';
 import Link from 'next/link';
 import {useRouter} from 'next/navigation';
-import {useState} from 'react';
-import {Loader2} from 'lucide-react';
-import {InfoBox, Panel, RecvHeader, StatTile, outlineBtn} from '@/components/inbound/InboundParts';
-import {ConfirmDialog} from '@/components/gate/GateDialogs';
-import {Badge, ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, fmt, useResource} from '@/lib/hooks';
-import type {QcResult} from '@/mocks/inbound.mock';
-import {inboundRepository} from '@/repositories/inbound.repository';
+import {useEffect, useRef, useState} from 'react';
+import {ArrowLeft, ArrowRight, Check, CloudUpload, FileText, ImageIcon, X} from 'lucide-react';
+import {FormModal} from '@/components/inbound/GateKit';
+import {Box, BoxTabs, Chip, GridTable, PageCard, StagePills, dangerBtn, ghostBtn, primaryBtn, recvCrumbs} from '@/components/inbound/RecvKit';
+import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
+import {cn, useResource} from '@/lib/hooks';
+import {grnflowRepository} from '@/repositories/grnflow.repository';
 import {toast} from '@/store';
 
-const RESULT_TONE: Record<QcResult, 'green' | 'amber' | 'red'> = {Pass: 'green', Review: 'amber', Fail: 'red'};
-const NEXT: Record<QcResult, QcResult> = {Pass: 'Review', Review: 'Fail', Fail: 'Pass'};
+type Tab = 'qc' | 'items' | 'history';
+type QcCheck = {param: string; spec: string; pass: boolean; remark: string};
+const MAX_NOTE = 250;
 
-/** Figma W6.10 "Inbound Quality Inspection". */
+/** Figma "Receiving & QC – QC Inspection". */
 export default function QualityInspectionPage() {
   const router = useRouter();
-  const res = useResource(inboundRepository.qc);
-  const [busy, setBusy] = useState<'' | 'accepted' | 'rejected' | 'variance'>('');
+  const res = useResource(grnflowRepository.qc);
+  const [tab, setTab] = useState<Tab>('qc');
+  const [checks, setChecks] = useState<QcCheck[]>([]);
+  const [inspector, setInspector] = useState('');
+  const [notes, setNotes] = useState('');
+  const [files, setFiles] = useState<string[]>(['COA.pdf']);
   const [reject, setReject] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const d = res.data;
+  useEffect(() => {
+    if (!d) return;
+    setChecks(d.checks);
+    setInspector(d.inspectors[0]);
+    setNotes(d.notes);
+  }, [d]);
 
-  if (res.status === 'error' && !d) return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d) return <PageSkeleton />;
-  const st = d.state;
-  const accepted = d.received - d.damaged;
-  const closed = st.decision !== 'open';
-  const status = st.decision === 'accepted' ? {label: 'Accepted', tone: 'green' as const} : st.decision === 'rejected' ? {label: 'Rejected · on hold', tone: 'red' as const} : {label: 'In progress', tone: 'amber' as const};
+  if (res.status === 'error') return <ErrorState error={res.error} onRetry={res.retry} />;
+  if (!d || !checks.length) return <PageSkeleton />;
 
-  const cycle = async (id: string, r: QcResult) => {
-    try {
-      await inboundRepository.setQcResult(id, NEXT[r]);
-      res.retry();
-    } catch (e) {
-      toast.error('Check not updated', (e as Error).message);
-    }
-  };
-  const decide = async (k: 'accepted' | 'rejected' | 'variance') => {
-    setBusy(k);
-    try {
-      const s = await inboundRepository.qcDecision(k);
-      res.retry();
-      setReject(false);
-      if (k === 'accepted') toast.success(`${fmt(accepted)} units accepted`, `${d.damaged} damaged units stay in quarantine.`);
-      else if (k === 'rejected') toast.success('Receipt rejected & held', `${fmt(d.received)} units on hold for ${d.vendor}.`);
-      else {
-        toast.success('Variance recorded', `${s.variance} · raise a vendor debit note`);
-        router.push('/receiving/debit-note');
-      }
-    } catch (e) {
-      toast.error('Not saved', (e as Error).message);
-    } finally {
-      setBusy('');
-    }
-  };
+  const passed = checks.filter(c => c.pass).length;
+  const failed = checks.length - passed;
+  const result = failed ? 'Fail' : 'Pass';
+  const toggle = (i: number) => setChecks(p => p.map((c, j) => (j === i ? {...c, pass: !c.pass} : c)));
+  const remark = (i: number, v: string) => setChecks(p => p.map((c, j) => (j === i ? {...c, remark: v} : c)));
+  const tabs: {id: Tab; label: string}[] = [
+    {id: 'qc', label: 'QC Inspection'},
+    {id: 'items', label: `Received Items (${d.received.length})`},
+    {id: 'history', label: 'Inspection History'},
+  ];
 
   return (
-    <div className="rise space-y-5">
-      <RecvHeader code="W6.10" title="Inbound Quality Inspection" subtitle="Inspect received batches before acceptance and release." />
-
-      <div className="grid gap-3 sm:grid-cols-3 xl:pr-[3%]">
-        <InfoBox label="Shipment">{d.shipment}</InfoBox>
-        <InfoBox label="Purchase order">{d.po}</InfoBox>
-        <InfoBox label="Vendor">{d.vendor}</InfoBox>
-      </div>
-
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-        <StatTile upper={false} label="Received" value={d.received} hint="Units" />
-        <StatTile upper={false} label="Sample size" value={d.sample} hint="QA sampling plan" />
-        <StatTile upper={false} label="Accepted" value={accepted} hint={st.decision === 'accepted' ? 'Released for put-away' : 'Pending release'} />
-        <StatTile upper={false} label="On hold" value={st.decision === 'rejected' ? d.received : d.damaged} hint={st.decision === 'rejected' ? 'Whole receipt' : 'Damaged'} />
-      </div>
-
-      <Panel>
-        <div className="mb-2 flex items-center gap-3">
-          <h2 className="flex-1 text-[1.3rem] font-semibold tracking-tight">Inspection checklist</h2>
-          <Badge tone={status.tone}>{status.label}</Badge>
+    <div className="rise space-y-4">
+      <PageCard
+        crumbs={recvCrumbs('QC Inspection').map((c, i) => (i === 2 ? {label: c.label} : c))}
+        title="Receiving & QC – QC Inspection"
+        subtitle="Inspect received items, verify quality, and approve for GRN."
+        right={
+          <div className="grid grid-cols-3 gap-2">
+            {[
+              ['GRN Ref. (Draft)', d.grn],
+              ['ASN No.', d.asn],
+              ['Receipt No.', d.receipt],
+            ].map(([k, v]) => (
+              <div key={k} className="rounded-lg border border-line px-3 py-2">
+                <p className="text-[0.72rem] font-semibold tracking-[0.04em] text-ink-2">{k}</p>
+                <p className="text-[0.9rem] font-bold">{v}</p>
+              </div>
+            ))}
+          </div>
+        }>
+        <div className="mt-4 border-t border-line pt-4">
+          <StagePills className="max-w-none" labels={['ASN Verified', 'Gate & Dock Docked', 'Receiving Received', 'QC Inspection · In Progress', 'GRN Pending', 'QR Pending', 'Put-away Pending']} current={3} />
         </div>
-        <ul className="divide-y divide-transparent">
-          {st.checklist.map(c => (
-            <li key={c.id} className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 py-3 sm:grid-cols-[1fr_1.2fr_auto]">
-              <span className="text-[1rem] font-medium">{c.item}</span>
-              <span className="col-span-2 row-start-2 text-[0.92rem] text-ink-2 sm:col-span-1 sm:row-start-auto sm:text-center">{c.note}</span>
-              <button
-                onClick={() => cycle(c.id, c.result)}
-                disabled={closed}
-                title={closed ? 'Inspection closed' : `Change to ${NEXT[c.result]}`}
-                aria-label={`${c.item}: ${c.result}. Change to ${NEXT[c.result]}`}
-                className="col-start-2 row-start-1 justify-self-end disabled:cursor-default sm:col-start-auto sm:row-start-auto">
-                <Badge tone={RESULT_TONE[c.result]} className={cn(!closed && 'cursor-pointer hover:brightness-95')}>
-                  {c.result}
-                </Badge>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </Panel>
+      </PageCard>
 
-      <div className="px-4">
-        <p className="font-semibold text-ink-2">{st.decision === 'rejected' ? 'Receipt on hold' : 'Hold damaged units'}</p>
-        <p className="mt-0.5 text-[0.92rem] text-ink-2">
-          {st.decision === 'rejected'
-            ? `All ${fmt(d.received)} units are held in quarantine pending vendor resolution.`
-            : `Keep the ${d.damaged} affected units in quarantine; accepted stock remains subject to applicable QA release.`}
-          {st.variance ? ` Variance ${st.variance} recorded.` : ''}
-        </p>
+      <BoxTabs tabs={tabs} value={tab} onChange={setTab} />
+
+      <div className="grid gap-4 xl:grid-cols-[1fr_320px]">
+        <div className="min-w-0 space-y-4">
+          {tab === 'qc' ? (
+            <>
+              <Box>
+                <div className="flex items-center gap-4">
+                  <span aria-hidden className="size-16 shrink-0 rounded-xl border border-line" />
+                  <div>
+                    <p className="text-[1.08rem] font-semibold">{d.item.name}</p>
+                    <p className="text-[0.78rem] font-semibold tracking-[0.04em] text-ink-2">SKU: {d.item.sku}</p>
+                  </div>
+                </div>
+                <div className="mt-4 flex flex-wrap items-end gap-x-8 gap-y-3">
+                  {[
+                    ['Received Qty', d.item.received],
+                    ['Inspection Qty', d.item.inspection],
+                    ['Batch No.', d.item.batch],
+                    ['Expiry Date', d.item.expiry],
+                  ].map(([k, v]) => (
+                    <div key={k}>
+                      <p className="text-[0.84rem] text-ink-2">{k}</p>
+                      <p className="font-bold">{v}</p>
+                    </div>
+                  ))}
+                  <Chip tone="amber">In Inspection</Chip>
+                </div>
+              </Box>
+              <Box title="QC Checkpoints & Results">
+                <GridTable head={['#', 'Quality Parameter', 'Specification / Standard', 'Result', 'Remarks']} min={560}>
+                  {checks.map((c, i) => (
+                    <tr key={c.param}>
+                      <td className="px-3 py-2.5 text-ink-2">{String(i + 1).padStart(2, '0')}</td>
+                      <td className="px-3 py-2.5 font-medium">{c.param}</td>
+                      <td className="px-3 py-2.5">{c.spec}</td>
+                      <td className="px-3 py-2.5">
+                        <button onClick={() => toggle(i)} aria-label={`${c.param}: ${c.pass ? 'Pass' : 'Fail'}. Click to change`} title="Click to toggle Pass / Fail">
+                          {c.pass ? <Chip tone="green" check>Pass</Chip> : <Chip tone="red"><X size={11} strokeWidth={3} /> Fail</Chip>}
+                        </button>
+                      </td>
+                      <td className="px-3 py-1.5">
+                        <input value={c.remark} onChange={e => remark(i, e.target.value)} aria-label={`Remarks for ${c.param}`} className="h-8 w-full min-w-[130px] rounded-sm border border-transparent bg-transparent px-1.5 outline-none hover:border-line focus:border-brand" />
+                      </td>
+                    </tr>
+                  ))}
+                </GridTable>
+              </Box>
+              <Box title="QC Notes" right={<span className="text-[0.8rem] font-semibold text-ink-2">{notes.length} / {MAX_NOTE}</span>}>
+                <textarea value={notes} maxLength={MAX_NOTE} onChange={e => setNotes(e.target.value)} rows={3} aria-label="QC notes" className="w-full resize-none rounded-sm border border-line px-3 py-2.5 text-[0.88rem] outline-none focus:border-brand" />
+              </Box>
+            </>
+          ) : tab === 'items' ? (
+            <Box title="Received Items">
+              <GridTable head={['Item', 'SKU', 'Quantity', 'Status']} min={520}>
+                {d.received.map(r => (
+                  <tr key={r.sku}>
+                    <td className="px-3 py-3 font-semibold">{r.name}</td>
+                    <td className="px-3 py-3">{r.sku}</td>
+                    <td className="px-3 py-3">{r.qty}</td>
+                    <td className="px-3 py-3">
+                      <Chip tone={r.status === 'Queued' ? 'grey' : 'amber'}>{r.status}</Chip>
+                    </td>
+                  </tr>
+                ))}
+              </GridTable>
+            </Box>
+          ) : (
+            <Box title="Inspection History">
+              <GridTable head={['QC ID', 'Item', 'Result', 'Inspected', 'By']} min={560}>
+                {d.history.map(h => (
+                  <tr key={h.id}>
+                    <td className="px-3 py-3 font-semibold">{h.id}</td>
+                    <td className="px-3 py-3">{h.item}</td>
+                    <td className="px-3 py-3">
+                      <Chip tone={h.result === 'Pass' ? 'green' : 'red'}>{h.result}</Chip>
+                    </td>
+                    <td className="px-3 py-3 whitespace-nowrap">{h.at}</td>
+                    <td className="px-3 py-3">{h.by}</td>
+                  </tr>
+                ))}
+              </GridTable>
+            </Box>
+          )}
+        </div>
+
+        <aside className="space-y-4">
+          <Box title="QC Summary">
+            <dl className="space-y-2.5 text-[0.88rem]">
+              <div className="flex justify-between">
+                <dt className="text-ink-2">Total Checks</dt>
+                <dd className="font-bold">{checks.length}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-ink-2">Passed</dt>
+                <dd>
+                  <Chip tone="green">{passed}</Chip>
+                </dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-ink-2">Failed</dt>
+                <dd>
+                  <Chip tone="red">{failed}</Chip>
+                </dd>
+              </div>
+              <div className="flex justify-between border-t border-line pt-2.5">
+                <dt className="font-medium">Inspection Result</dt>
+                <dd>
+                  <Chip tone={failed ? 'red' : 'green'}>{result}</Chip>
+                </dd>
+              </div>
+            </dl>
+          </Box>
+          <Box title="Inspector Details">
+            <label htmlFor="qc-insp" className="text-[0.78rem] font-semibold tracking-[0.04em] text-ink-2">
+              Inspected By
+            </label>
+            <select id="qc-insp" value={inspector} onChange={e => setInspector(e.target.value)} className="mt-1 h-9 w-full rounded-sm border border-line bg-surface px-2.5 text-[0.86rem] outline-none focus:border-brand">
+              {d.inspectors.map(n => (
+                <option key={n}>{n}</option>
+              ))}
+            </select>
+            <p className="mt-3 text-[0.78rem] font-semibold tracking-[0.04em] text-ink-2">Inspection Date &amp; Time</p>
+            <p className="mt-1 rounded-sm border border-line bg-surface-2/60 px-2.5 py-2 text-[0.86rem]">{d.date}</p>
+          </Box>
+          <Box title="Evidence & Documents">
+            <div className="grid grid-cols-2 gap-2">
+              {[0, 1].map(i => (
+                <span key={i} className="grid h-20 place-items-center rounded-xl border border-line text-ink-3">
+                  <ImageIcon size={18} />
+                </span>
+              ))}
+              {files.map(f => (
+                <span key={f} title={f} className="flex h-14 flex-col items-center justify-center gap-0.5 rounded-xl border border-line px-2 text-[0.72rem] font-semibold tracking-[0.04em]">
+                  <FileText size={15} className="text-[#b42318]" />
+                  <span className="max-w-full truncate">{f}</span>
+                </span>
+              ))}
+              <button onClick={() => fileRef.current?.click()} className="flex h-14 flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed border-line text-[0.72rem] font-semibold tracking-[0.04em] text-ink-2 hover:border-brand">
+                <CloudUpload size={16} className="text-[#e5480f]" /> Upload
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                hidden
+                accept=".pdf,image/png,image/jpeg"
+                onChange={e => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!f) return;
+                  if (f.size > 10 * 1024 * 1024) return toast.error('File too large', 'Maximum 10 MB.');
+                  setFiles(p => [...p, f.name]);
+                  toast.success('Evidence uploaded', f.name);
+                }}
+              />
+            </div>
+          </Box>
+        </aside>
       </div>
 
-      <div className="flex flex-wrap justify-end gap-3">
-        <Link href={`/receiving/verify/${d.shipment}`} className={outlineBtn}>
-          Back to verification
+      <div className="flex flex-wrap gap-3">
+        <Link href="/receiving/items" className={ghostBtn}>
+          <ArrowLeft size={14} /> Back to Receiving
         </Link>
-        <button onClick={() => decide('variance')} disabled={busy !== ''} className={outlineBtn}>
-          {busy === 'variance' ? <Loader2 size={15} className="animate-spin" /> : null} Record variance
-        </button>
-        <button onClick={() => setReject(true)} disabled={busy !== '' || closed} className={outlineBtn}>
-          Reject &amp; hold
+        <span className="flex-1" />
+        <button onClick={() => setReject(true)} className={dangerBtn}>
+          <span className="h-3.5 w-1 rounded-sm bg-[#b42318]" /> Reject QC
         </button>
         <button
-          onClick={() => (st.decision === 'accepted' ? router.push('/put-away') : decide('accepted'))}
-          disabled={busy !== '' || st.decision === 'rejected'}
-          className="brand-gradient inline-flex h-11 items-center gap-2 rounded-lg px-5 text-[0.95rem] font-semibold text-white shadow-[0_8px_20px_-10px_var(--brand)] disabled:opacity-60">
-          {busy === 'accepted' ? <Loader2 size={15} className="animate-spin" /> : null}
-          {st.decision === 'accepted' ? 'Continue to put-away' : `Accept ${fmt(accepted)} units`}
+          onClick={() => {
+            if (failed) return toast.error(`${failed} check failed`, 'Resolve the discrepancy or reject QC.');
+            toast.success('QC approved', `${d.item.name} · ${passed}/${checks.length} checks passed by ${inspector}`);
+            router.push('/inbound/grn');
+          }}
+          className={cn(primaryBtn, 'min-w-[260px]')}>
+          <Check size={15} /> Approve QC &amp; Proceed to GRN <ArrowRight size={14} />
         </button>
       </div>
 
-      <ConfirmDialog
+      <FormModal
         open={reject}
-        busy={busy === 'rejected'}
-        title="Reject & hold this receipt?"
-        body={`All ${fmt(d.received)} units from ${d.vendor} (${d.shipment}) will be held in quarantine. Accepted stock will not be released.`}
-        confirm="Reject & hold"
-        onCancel={() => setReject(false)}
-        onConfirm={() => decide('rejected')}
+        onClose={() => setReject(false)}
+        title="Reject QC"
+        desc={`${d.item.name} · batch ${d.item.batch} will move to QC hold and a discrepancy is raised.`}
+        primary="Reject & raise discrepancy"
+        fields={[
+          {label: 'Reason', value: 'Quality below specification', edit: ['Quality below specification', 'Damaged in transit', 'Expiry too short', 'Foreign material found']},
+          {label: 'Remarks', value: '', edit: true, required: true},
+        ]}
+        onPrimary={v => {
+          setReject(false);
+          toast.success('QC rejected', v[0]);
+          router.push('/receiving/variances');
+        }}
       />
     </div>
   );

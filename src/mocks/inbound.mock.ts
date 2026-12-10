@@ -385,10 +385,10 @@ export interface PutawayTask {
 }
 export const MOCK_PUTAWAY_TASKS: PutawayTask[] = [
   {id: 'PA-0048', cn: 'CN-2026-0048', product: 'ND LaSota', batch: 'B2408', qty: 188, unit: 'units', storageClass: 'Biologicals · cold', temp: '2–8°C', operator: 'Priyad Sharma', status: 'Ready'},
-  {id: 'PA-0049', cn: 'CN-2026-0048', product: 'DAP Fertilizer', batch: 'B2408', qty: 200, unit: 'bags', storageClass: 'Fertilizer · ambient', temp: 'Ambient', operator: 'Ravi Teja', status: 'Ready'},
+  {id: 'PA-0049', cn: 'CN-2026-0048', product: 'DAP Fertilizer', batch: 'B2408', qty: 200, unit: 'bags', storageClass: 'Fertilizer · ambient', temp: 'Ambient', operator: 'Ravi Kumar', status: 'Ready'},
   {id: 'PA-0050', cn: 'CN-2026-0047', product: 'Urea', batch: 'U2407', qty: 500, unit: 'bags', storageClass: 'Fertilizer · ambient', temp: 'Ambient', operator: 'Ramesh', status: 'Assigned'},
   {id: 'PA-0051', cn: 'CN-2026-0047', product: 'Potash (MOP)', batch: 'P2409', qty: 120, unit: 'bags', storageClass: 'Fertilizer · ambient', temp: 'Ambient', operator: 'Priyad Sharma', status: 'Ready'},
-  {id: 'PA-0052', cn: 'CN-2026-0046', product: 'IBD Gumboro', batch: 'G2402', qty: 96, unit: 'units', storageClass: 'Biologicals · cold', temp: '2–8°C', operator: 'Ravi Teja', status: 'Ready'},
+  {id: 'PA-0052', cn: 'CN-2026-0046', product: 'IBD Gumboro', batch: 'G2402', qty: 96, unit: 'units', storageClass: 'Biologicals · cold', temp: '2–8°C', operator: 'Ravi Kumar', status: 'Ready'},
 ];
 export const MOCK_PUTAWAY_KPIS = {awaiting: 24, assigned: 6, cold: 3, ready: 12};
 export const MOCK_PUTAWAY_STEPS = ['Queue', 'Scan product', 'Allocate bin', 'Verify bin', 'Confirm'] as const;
@@ -409,10 +409,11 @@ export interface Bin {
 /** Candidate bins per storage class; the first compatible one is suggested. */
 export const MOCK_BINS: Bin[] = [
   {code: 'C1-R02-S3-B04', label: 'Cold room 1 · rack 02 · shelf 03 · bin 04', storageClass: 'Biologicals · cold', capacity: 500, occupied: 40, weightKg: 4, weightCap: 50, volume: 0.02, volumeCap: 0.25, temp: '3.4°C', tempRange: '2–8°C'},
-  {code: 'C1-R03-S1-B02', label: 'Cold room 1 · rack 03 · shelf 01 · bin 02', storageClass: 'Biologicals · cold', capacity: 400, occupied: 150, weightKg: 15, weightCap: 50, volume: 0.075, volumeCap: 0.25, temp: '3.9°C', tempRange: '2–8°C'},
+  {code: 'C1-R03-S1-B06', label: 'Cold room 1 · rack 03 · shelf 01 · bin 06', storageClass: 'Biologicals · cold', capacity: 500, occupied: 0, weightKg: 0, weightCap: 50, volume: 0, volumeCap: 0.25, temp: '3.9°C', tempRange: '2–8°C'},
   {code: 'C2-R01-S2-B06', label: 'Cold room 2 · rack 01 · shelf 02 · bin 06', storageClass: 'Biologicals · cold', capacity: 300, occupied: 210, weightKg: 21, weightCap: 40, volume: 0.105, volumeCap: 0.2, temp: '4.6°C', tempRange: '2–8°C'},
   {code: 'A3-R05-S1-B01', label: 'Ambient zone A3 · rack 05 · level 1 · bay 01', storageClass: 'Fertilizer · ambient', capacity: 900, occupied: 260, weightKg: 13000, weightCap: 45000, volume: 18, volumeCap: 60, temp: '29°C', tempRange: 'Ambient'},
   {code: 'A3-R06-S1-B03', label: 'Ambient zone A3 · rack 06 · level 1 · bay 03', storageClass: 'Fertilizer · ambient', capacity: 900, occupied: 610, weightKg: 30500, weightCap: 45000, volume: 41, volumeCap: 60, temp: '29°C', tempRange: 'Ambient'},
+  {code: 'A-R07-S2-B08', label: 'Ambient zone A · rack 07 · shelf 02 · bin 08', storageClass: 'Fertilizer · ambient', capacity: 600, occupied: 120, weightKg: 6000, weightCap: 30000, volume: 8.4, volumeCap: 42, temp: '28°C', tempRange: 'Ambient'},
 ];
 /** kg and m³ per unit for the capacity preview. */
 export const MOCK_UNIT_LOAD: Record<string, {kg: number; m3: number}> = {units: {kg: 0.1, m3: 0.0005}, bags: {kg: 50, m3: 0.07}};
@@ -588,7 +589,7 @@ export const MOCK_PUTAWAY_TASK_INFO: Record<string, {receivedOn: string; product
   'PA-0051': {receivedOn: '17 Nov 2026', productName: 'Potash (MOP)', expiry: '15 Apr 2028'},
   'PA-0052': {receivedOn: '16 Nov 2026', productName: 'IBD Gumboro vaccine', expiry: '28 Feb 2027'},
 };
-export const MOCK_PUTAWAY_OPERATORS = ['Priyad Sharma', 'Ravi Teja', 'Ramesh', 'Anita Rao'];
+export const MOCK_PUTAWAY_OPERATORS = ['Priyad Sharma', 'Ravi Kumar', 'Ramesh', 'Anita Rao'];
 export const MOCK_PUTAWAY_PRIORITIES = ['High · cold chain', 'Normal', 'Low'];
 export const MOCK_PUTAWAY_SCAN_REASONS = ['Scanner unavailable', 'Label damaged', 'Low light'];
 /** Display labels for the queue filter selects. */
@@ -596,9 +597,11 @@ export const MOCK_PUTAWAY_STORAGE_LABELS: Record<string, string> = {'Biologicals
 export const MOCK_PUTAWAY_STATUS_LABELS: Record<PutawayStatus, string> = {Ready: 'Ready to scan', Assigned: 'Assigned', 'QC hold': 'Stored · QC hold', 'On hold': 'Quality hold', Stored: 'Stored'};
 
 // ── Put-away allocation, verification and quality release (W8.03 – W8.05) ──
-export const MOCK_PUTAWAY_OVERRIDE_REASONS = ['Recommended bin blocked for maintenance', 'Consolidate with existing batch', 'Closer to dispatch staging', 'Recommended bin physically full'];
-export const MOCK_PUTAWAY_APPROVERS = ['Suresh Nair · Warehouse Manager', 'Kavitha Reddy · Warehouse Manager', 'Arjun Mehta · Shift Supervisor'];
-export const MOCK_PUTAWAY_DEVIATION_REASONS = ['Allocated bin occupied / blocked', 'Allocated bin damaged', 'Temperature alarm at allocated bin', 'Access blocked by equipment'];
-export const MOCK_PUTAWAY_HOLD_REASONS = ['Temperature excursion in transit', 'Damaged packaging', 'COA / documents pending', 'Sample sent to lab', 'Batch / expiry mismatch'];
+export const MOCK_PUTAWAY_OVERRIDE_REASONS = ['Aisle temporarily blocked', 'Recommended bin blocked for maintenance', 'Consolidate with existing batch', 'Closer to dispatch staging', 'Recommended bin physically full'];
+export const MOCK_PUTAWAY_APPROVERS = ['Warehouse manager', 'Shift supervisor', 'Inventory controller'];
+/** Who signs off for each approver role in the demo. */
+export const MOCK_PUTAWAY_APPROVER_NAMES: Record<string, string> = {'Warehouse manager': 'FarmX Manager', 'Shift supervisor': 'Arjun Mehta', 'Inventory controller': 'Kavitha Reddy'};
+export const MOCK_PUTAWAY_DEVIATION_REASONS = ['Assigned bin inaccessible', 'Allocated bin occupied / blocked', 'Allocated bin damaged', 'Temperature alarm at allocated bin', 'Access blocked by equipment'];
+export const MOCK_PUTAWAY_HOLD_REASONS = ['Temperature excursion requires review', 'Temperature excursion in transit', 'Damaged packaging', 'COA / documents pending', 'Sample sent to lab', 'Batch / expiry mismatch'];
 /** Inspection outcomes; only the "Passed" ones allow a release. */
 export const MOCK_PUTAWAY_INSPECTION_RESULTS = ['Passed', 'Passed with remarks', 'Failed', 'Pending lab result'];

@@ -113,7 +113,7 @@ export const MOCK_STORAGE_BINS: GridBin[] = MOCK_STORAGE_RACKS.flatMap(r => {
       temp: z.temp,
       tempRange: z.range,
       batches,
-      audit: used ? [{at: '09:12', text: `PA-00${30 + i} · ${used} units stored`, operator: 'Ravi Teja'}] : [],
+      audit: used ? [{at: '09:12', text: `PA-00${30 + i} · ${used} units stored`, operator: 'Ravi Kumar'}] : [],
       exceptions: [],
     };
   });
@@ -133,7 +133,7 @@ if (figmaBin) {
   ];
 }
 
-export const MOCK_BIN_EXCEPTION_TYPES = ['Damaged bin / rack', 'Temperature excursion', 'Wrong product in bin', 'Count mismatch', 'Blocked access', 'Label missing or unreadable'];
+export const MOCK_BIN_EXCEPTION_TYPES = ['Temperature alert', 'Capacity exceeded', 'Wrong location', 'Damaged bin / rack', 'Temperature excursion', 'Wrong product in bin', 'Count mismatch', 'Blocked access', 'Label missing or unreadable'];
 
 export interface StrategyRule {
   id: string;

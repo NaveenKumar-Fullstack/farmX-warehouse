@@ -2,7 +2,8 @@
 import Link from 'next/link';
 import {useParams} from 'next/navigation';
 import {useEffect, useRef, useState} from 'react';
-import {ArrowLeft, Plus, TriangleAlert, X} from 'lucide-react';
+import {ArrowLeft, ArrowRight, CheckCircle2, Plus, TriangleAlert, X} from 'lucide-react';
+import {RelatedActions} from '@/components/inbound/RecvKit';
 import {PhotoThumb} from '@/components/receiving/RecvParts';
 import {Modal} from '@/components/ui/Modal';
 import {Button, ErrorState, PageSkeleton} from '@/components/ui/primitives';
@@ -18,6 +19,7 @@ export default function VarianceDetailsPage() {
   const [photos, setPhotos] = useState<RecvPhoto[]>([]);
   const [saving, setSaving] = useState(false);
   const [zoom, setZoom] = useState<RecvPhoto | null>(null);
+  const [approved, setApproved] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const v = res.data;
 
@@ -125,7 +127,7 @@ export default function VarianceDetailsPage() {
       <section>
         <h2 className="mb-3 text-[0.86rem] font-bold tracking-wider uppercase">Remarks</h2>
         <textarea value={remarks} onChange={e => setRemarks(e.target.value.slice(0, 250))} rows={4} aria-label="Remarks" className="w-full resize-none rounded-2xl border border-line bg-surface p-4 text-[0.95rem] shadow-card outline-none focus:border-brand" />
-        <div className="mt-3 flex justify-end gap-3">
+        <div className={cn('mt-3 flex justify-end gap-3', !dirty && 'hidden')}>
           <Button variant="outline" disabled={!dirty || saving} onClick={() => (setRemarks(v.remarks), setPhotos(v.photos))}>
             Discard
           </Button>
@@ -134,6 +136,36 @@ export default function VarianceDetailsPage() {
           </Button>
         </div>
       </section>
+
+      <div className="-mx-4 border-t border-line pt-5 sm:-mx-6 lg:-mx-8">
+        <div className="px-4 sm:px-6 lg:px-8">
+          <button
+            onClick={() => {
+              if (dirty) return toast.error('Save your changes first', 'Remarks or photos have unsaved edits.');
+              setApproved(true);
+              toast.success('Variance approved', `${v.shipmentId} · ${tag}`);
+            }}
+            disabled={approved}
+            className="inline-flex h-12 w-full max-w-[420px] items-center justify-center gap-2 rounded-xl bg-orange px-6 text-[1rem] font-semibold text-white shadow-[0_8px_20px_-10px_var(--orange)] transition hover:brightness-105 disabled:bg-green disabled:shadow-none">
+            {approved ? (
+              <>
+                <CheckCircle2 size={18} /> Variance approved
+              </>
+            ) : (
+              <>
+                Approve variance <ArrowRight size={17} />
+              </>
+            )}
+          </button>
+          <RelatedActions
+            className="mt-5"
+            actions={[
+              {label: 'Vendor debit note', href: '/receiving/debit-note'},
+              {label: 'Return rejected goods', href: '/returns'},
+            ]}
+          />
+        </div>
+      </div>
 
       <Modal open={!!zoom} onClose={() => setZoom(null)} label="Photo" className="max-w-lg">
         {zoom ? (

@@ -2,6 +2,7 @@
 import {useParams, useRouter} from 'next/navigation';
 import {useState} from 'react';
 import {FieldModal, FlowField} from '@/components/gate/FieldModal';
+import {RelatedActions} from '@/components/inbound/RecvKit';
 import {StorageHeader, TransferModal, outlineBtn, primaryBtn, storageCard} from '@/components/storage/StorageParts';
 import {Badge, EmptyState, ErrorState, PageSkeleton} from '@/components/ui/primitives';
 import {cn, fmt, useResource} from '@/lib/hooks';
@@ -32,7 +33,10 @@ export default function BinDetailsPage() {
           <section className={storageCard}>
             <div className="flex flex-wrap items-start gap-3">
               <h2 className="min-w-0 flex-1 text-[clamp(1.4rem,2.6vw,1.75rem)] font-semibold tracking-tight break-all">{b.code}</h2>
-              <Badge tone={STATE_TONE[binState(b)]}>{binState(b)}</Badge>
+              {(() => {
+                const s = binState(b) === 'Occupied' ? 'Available' : binState(b);
+                return <Badge tone={STATE_TONE[s]}>{s}</Badge>;
+              })()}
             </div>
             <p className="mt-2 text-[0.95rem] text-ink-2">
               {b.location} · {b.storageClass.split(' · ')[0]} · {b.temp}
@@ -93,6 +97,12 @@ export default function BinDetailsPage() {
               </button>
             </div>
           </section>
+          <RelatedActions
+            actions={[
+              {label: 'Stored batch details', onClick: () => (b.batches[0] ? setBatch(b.batches[0]) : undefined)},
+              {label: 'Movement history', onClick: () => setHistory(true)},
+            ]}
+          />
         </div>
       )}
 

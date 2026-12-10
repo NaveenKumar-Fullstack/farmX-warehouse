@@ -62,7 +62,7 @@ export default function BlindReceivingPage() {
     try {
       await inboundRepository.submitBlind();
       toast.success('Blind count submitted', `${fmt(total)} units · sent to quality inspection`);
-      router.push('/receiving/quality');
+      router.push('/receiving/inspection');
     } catch (e) {
       toast.error('Not submitted', (e as Error).message);
     } finally {
@@ -162,7 +162,7 @@ export default function BlindReceivingPage() {
           Back to queue
         </Link>
         <button
-          onClick={() => (st.submitted ? router.push('/receiving/quality') : submit())}
+          onClick={() => (st.submitted ? router.push('/receiving/inspection') : submit())}
           disabled={busy !== ''}
           className="brand-gradient inline-flex h-11 items-center gap-2 rounded-lg px-4 text-[0.92rem] font-semibold text-white shadow-[0_8px_20px_-10px_var(--brand)] disabled:opacity-60">
           {busy === 'submit' ? <Loader2 size={15} className="animate-spin" /> : null}

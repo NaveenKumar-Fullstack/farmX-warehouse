@@ -102,7 +102,7 @@ const INBOUND_TABS = [
   {label: 'Vendor ASN & Docs', href: '/inbound/asn-review', match: ['/gate/asn']},
   {label: 'Gate Entry & Weighbridge', href: '/gate', match: ['/gate/entry', '/gate/documents', '/gate/weighbridge', '/gate/variance', '/gate/approval', '/gate/pass']},
   {label: 'Dock Scheduling', href: '/gate/dock'},
-  {label: 'Receiving & Count', href: '/receiving', match: ['/receiving/verify', '/receiving/blind']},
+  {label: 'Receiving & Count', href: '/receiving', match: ['/receiving/verify', '/receiving/blind', '/receiving/live', '/receiving/workspace', '/receiving/items', '/receiving/inspection']},
   {label: 'Damage & Variance', href: '/receiving/variances'},
   {label: 'QC & GRN', href: '/receiving/quality'},
   {label: 'QR & Labels', href: '/qr-label'},

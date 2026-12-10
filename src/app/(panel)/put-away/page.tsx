@@ -2,9 +2,10 @@
 import Link from 'next/link';
 import {useRouter} from 'next/navigation';
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {ArrowRight, Filter, Keyboard, Loader2, Search, UserPlus, X} from 'lucide-react';
+import {ArrowRight, Keyboard, Loader2, X} from 'lucide-react';
 import {FieldModal, FlowField, fieldCls} from '@/components/gate/FieldModal';
 import {StatTile, inputCls} from '@/components/inbound/InboundParts';
+import {RelatedActions} from '@/components/inbound/RecvKit';
 import {Modal} from '@/components/ui/Modal';
 import {Stepper} from '@/components/ui/Stepper';
 import {Badge, Button, EmptyState, ErrorState, PageSkeleton, Skeleton} from '@/components/ui/primitives';
@@ -13,8 +14,10 @@ import {MOCK_PUTAWAY_STEPS, MOCK_UNIT_LOAD, type Bin, type PutawayTask} from '@/
 import {inboundRepository, putawayQueueRepository, type PutawayApproval, type PutawayBinCheck, type PutawayMovement, type PutawayOptions, type PutawayQrCheck, type PutawayResult} from '@/repositories/inbound.repository';
 import {toast} from '@/store';
 
-const TONE = {Ready: 'green', Assigned: 'blue', 'QC hold': 'amber', 'On hold': 'red', Stored: 'grey'} as const;
+const STATUS_TEXT: Record<PutawayTask["status"], string> = {Ready: 'text-green', Assigned: 'text-green', 'QC hold': 'text-amber', 'On hold': 'text-red', Stored: 'text-ink-3'};
 const DETAIL_SUB = {Ready: 'ready to scan', Assigned: 'assigned', 'QC hold': 'stored · awaiting quality release', 'On hold': 'on quality hold', Stored: 'stored'} as const;
+/** Sample wrong-location scan (ambient bin) used by the W8.04 "Wrong bin" path. */
+const WRONG_BIN = 'A-R07-S2-B08';
 const inBin = (t: PutawayTask) => t.status === 'QC hold' || t.status === 'On hold';
 const ro = cn(inputCls, 'flex items-center');
 const close = (fn: () => void) => (
@@ -63,7 +66,9 @@ type Dlg =
   | {k: 'altDone'; r: PutawayResult};
 type DlgOf<K extends Dlg['k']> = Extract<Dlg, {k: K}>;
 const openQty = (m: PutawayMovement) => m.qty - m.released;
-const tempCheck = (b: Bin) => (/\d/.test(b.tempRange) ? `${b.temp} · within ${b.tempRange}` : `${b.temp} · ${b.tempRange.toLowerCase()} storage`);
+const tempCheck = (b: Bin, ok = 'passed') => (/\d/.test(b.tempRange) ? `${b.temp} · ${ok}` :`${b.temp} · ${b.tempRange.toLowerCase()} storage`);
+/** One decimal for small loads (4.0 kg), grouped digits for pallet-scale bins. */
+const kg = (n: number) => (n < 1000 ? n.toFixed(1) : fmt(Math.round(n)));
 const compat = (b: Bin) => `Compatible · ${b.tempRange} · ${b.capacity - b.occupied} free`;
 
 /** FieldModal look with a third action ("Keep on hold") between Cancel and the primary button (W8.05 Quality release). */
@@ -120,6 +125,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
   const [move, setMove] = useState<PutawayMovement | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [mode, setMode] = useState<'scan' | 'wrong' | 'deviation'>('scan');
   const load = MOCK_UNIT_LOAD[task.unit] ?? {kg: 0, m3: 0};
   // Manual QR entry (W8.02 "Enter QR manually") and its result (scan successful / invalid QR).
   const [manual, setManual] = useState<{qr: string; reason: string; err: string; busy: boolean; n: number} | null>(null);
@@ -160,7 +166,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
         setMove(m);
         setBin(m.bin);
         setAlt(m.alternative ? {...m.alternative, time: m.time} : null);
-        setDlg(m.alternative ? {k: 'altRelease', m, qc: 'Passed'} : {k: 'release', m, inspection: '', qty: String(openQty(m))});
+        setDlg(m.alternative ? {k: 'altRelease', m, qc: 'Passed'} : {k: 'release', m, inspection: 'Passed', qty: String(openQty(m))});
       })
       .catch((e: Error) => setErr(e.message));
   }, [task.id, resume]);
@@ -190,7 +196,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
   const stored = !!move;
   const closeDlg = () => {
     if (dBusy) return;
-    if (dlg?.k === 'hold') return show({k: 'release', m: dlg.m, inspection: '', qty: String(openQty(dlg.m))});
+    if (dlg?.k === 'hold') return show({k: 'release', m: dlg.m, inspection: 'Passed', qty: String(openQty(dlg.m))});
     if (dlg?.k === 'altDone') return onClose();
     setDlg(null);
   };
@@ -210,7 +216,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
   };
   const openManual = () => {
     setCheck(null);
-    setManual({qr: '', reason: '', err: '', busy: false, n: manualN + 1});
+    setManual({qr: `FX-U-${task.batch}-0001`, reason: options?.reasons?.[0] ?? '', err: '', busy: false, n: manualN + 1});
   };
   const validateManual = async () => {
     if (!manual) return;
@@ -251,7 +257,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
     setErr('');
     setDlg(null);
   };
-  const openOverride = () => (others.length ? show({k: 'override', code: others[0]!.code, reason: '', approver: ''}) : setErr(noOther));
+  const openOverride = () => (others.length ? show({k: 'override', code: others[0]!.code, reason: options?.overrideReasons?.[0] ?? '', approver: options?.approvers?.[0] ?? ''}) : setErr(noOther));
   const submitOverride = (d: DlgOf<'override'>) => {
     if (!d.code) return fail('Select the requested bin.');
     if (!d.reason) return fail('Select a reason for the override.');
@@ -270,12 +276,12 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
   };
 
   // ── W8.04 Verify bin ──
-  const verify = async () => {
+  const verify = async (code = scanned) => {
     if (!bin) return;
     setBusy(true);
     setErr('');
     try {
-      const c = await putawayQueueRepository.verifyBin(task.id, bin.code, scanned);
+      const c = await putawayQueueRepository.verifyBin(task.id, bin.code, code);
       show(c.ok ? {k: 'binOk', c} : {k: 'binBad', c});
     } catch (e) {
       setErr((e as Error).message);
@@ -285,10 +291,11 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
   };
   const rescan = () => {
     setDlg(null);
+    setMode('scan');
     setScanned('');
     setTimeout(() => binRef.current?.focus(), 80);
   };
-  const openDeviation = () => (others.length ? show({k: 'deviation', code: others[0]!.code, reason: ''}) : setErr(noOther));
+  const openDeviation = () => (others.length ? show({k: 'deviation', code: others[0]!.code, reason: options?.deviationReasons?.[0] ?? ''}) : setErr(noOther));
   const submitDeviation = (d: DlgOf<'deviation'>) => {
     if (!bin) return;
     if (!d.code) return fail('Select the proposed location.');
@@ -309,7 +316,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
 
   // ── W8.05 Confirm storage + quality release ──
   const openConfirm = () => {
-    if (move) return show(move.alternative ? {k: 'altRelease', m: move, qc: 'Passed'} : {k: 'release', m: move, inspection: '', qty: String(openQty(move))});
+    if (move) return show(move.alternative ? {k: 'altRelease', m: move, qc: 'Passed'} : {k: 'release', m: move, inspection: 'Passed', qty: String(openQty(move))});
     show(alt ? {k: 'altReview'} : {k: 'confirm'});
   };
   const storeNow = (next: (m: PutawayMovement) => Dlg) =>
@@ -406,8 +413,8 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 {[
                   ['Units', `${bin.occupied} / ${bin.capacity} → ${after} / ${bin.capacity}`],
-                  ['Weight', `${bin.weightKg} / ${bin.weightCap} → ${+(bin.weightKg + task.qty * load.kg).toFixed(1)} kg`],
-                  ['Volume', `${bin.volume.toFixed(3)} / ${bin.volumeCap} → ${(bin.volume + task.qty * load.m3).toFixed(3)} m³`],
+                  ['Weight', `${kg(bin.weightKg)} / ${bin.weightCap} → ${kg(bin.weightKg + task.qty * load.kg)} kg`],
+                  ['Volume', `${bin.volume.toFixed(3)} / ${bin.volumeCap.toFixed(3)} → ${(bin.volume + task.qty * load.m3).toFixed(3)} m³`],
                   ['Temperature', `${bin.temp} · allowed ${bin.tempRange}`],
                 ].map(([k, v]) => (
                   <div key={k}>
@@ -427,26 +434,65 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
                 <h3 className="flex-1 text-[1.15rem] font-semibold">Scan destination bin (Bin Verification)</h3>
                 {alt ? <Badge tone="amber">{altLabel}</Badge> : null}
               </div>
-              <p className="text-[0.88rem] text-ink-2">Scan the physical bin and verify the allocation.</p>
-              <p className="mt-4 mb-1.5 text-[0.86rem] font-semibold">Expected location</p>
-              <p className={cn(ro, 'font-mono')}>{bin.code}</p>
-              <label htmlFor="pa-bin" className="mt-3 mb-1.5 block text-[0.86rem] font-semibold">
-                Scanned bin QR <span className="text-red">*</span>
-              </label>
-              <input
-                ref={binRef}
-                id="pa-bin"
-                value={scanned}
-                onChange={e => setScanned(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && !busy && verify()}
-                placeholder="Scan or type the bin QR"
-                className={cn(inputCls, 'font-mono')}
-                autoComplete="off"
-                autoFocus
-              />
-              <p className="mt-4 text-[0.84rem] text-ink-2">
-                Verification checks the location, temperature class and capacity for {task.qty} {task.unit}. If the allocated bin cannot be used, request a permitted deviation.
-              </p>
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                <div>
+                  <p className="mb-1.5 text-[0.86rem] font-semibold">Expected location</p>
+                  <p className={cn(ro, 'font-mono')}>{bin.code}</p>
+                </div>
+                <div>
+                  <label htmlFor="pa-bin" className="mb-1.5 block text-[0.86rem] font-semibold">
+                    Scanned bin QR
+                  </label>
+                  <input
+                    ref={binRef}
+                    id="pa-bin"
+                    value={scanned}
+                    onChange={e => setScanned(e.target.value)}
+                    onKeyDown={e => e.key === 'Enter' && !busy && verify()}
+                    placeholder="Scan or type the bin QR"
+                    className={cn(inputCls, 'font-mono')}
+                    autoComplete="off"
+                    autoFocus
+                  />
+                </div>
+              </div>
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-[0.86rem] font-semibold">
+                  Temperature, product class and capacity verified <span className="text-red">*</span>
+                </p>
+                {scanned.trim().toUpperCase() === bin.code ? <Badge tone="green">Location matched</Badge> : <Badge tone="amber">Awaiting scan</Badge>}
+              </div>
+              <div role="radiogroup" aria-label="Verification result" className="mt-3 flex flex-wrap gap-2.5">
+                {(
+                  [
+                    ['scan', 'Scan bin'],
+                    ['wrong', 'Wrong bin'],
+                    ['deviation', 'Request deviation'],
+                  ] as const
+                ).map(([k, l]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    role="radio"
+                    aria-checked={mode === k}
+                    onClick={() => {
+                      setMode(k);
+                      setErr('');
+                      if (k === 'scan') setScanned(bin.code);
+                      if (k === 'wrong') setScanned(WRONG_BIN);
+                      if (k === 'deviation') openDeviation();
+                    }}
+                    className={cn(
+                      'inline-flex h-10 items-center gap-2 rounded-full border px-4 text-[0.9rem] font-medium transition',
+                      mode === k ? 'border-brand bg-orange-soft text-brand' : 'border-line bg-surface text-ink-2 hover:border-brand',
+                    )}>
+                    <span className={cn('grid size-4 place-items-center rounded-full border-2', mode === k ? 'border-brand' : 'border-line-strong')}>
+                      {mode === k ? <span className="size-1.5 rounded-full bg-brand" /> : null}
+                    </span>
+                    {l}
+                  </button>
+                ))}
+              </div>
             </>
           ) : step === 4 && bin ? (
             <>
@@ -511,7 +557,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
               <Info k="Bin occupied after" v={`${after} / ${bin.capacity} ${task.unit}`} />
               <Info k="Stock on quality hold" v={`${move ? openQty(move) : task.qty} ${task.unit}`} />
               <Info k="Existing released stock" v={`${bin.occupied - (stored ? task.qty : 0)} ${task.unit}`} />
-              <Info k="Movement" v={alt ? `${altLabel} · ${alt.time}` : move ? move.movement : 'Standard allocation'} />
+              <Info k="Available after QC" v={`${after} ${task.unit}`} />
             </>
           ) : null}
         </aside>
@@ -547,11 +593,8 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
             <Button variant="soft" className="!bg-surface-2 !text-ink" onClick={() => (setStep(2), setErr(''))}>
               Back
             </Button>
-            <Button variant="soft" className="!bg-surface-2 !text-ink" disabled={!bin} onClick={openDeviation}>
-              Request permitted deviation
-            </Button>
-            <Button loading={busy} disabled={!bin} onClick={verify}>
-              Verify bin <ArrowRight size={16} />
+            <Button loading={busy} disabled={!bin} onClick={() => (mode === 'deviation' ? openDeviation() : verify())}>
+              Confirm put-away <ArrowRight size={16} />
             </Button>
           </>
         ) : (
@@ -562,11 +605,20 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
               </Button>
             )}
             <Button disabled={!bin || move?.status === 'Released'} onClick={openConfirm}>
-              {stored ? 'Open quality release' : 'Confirm put-away'} <ArrowRight size={16} />
+              {stored ? 'Open quality release' : 'Confirm storage'} <ArrowRight size={16} />
             </Button>
           </>
         )}
       </div>
+      {step === 3 && bin ? (
+        <RelatedActions
+          className="mt-5"
+          actions={[
+            {label: 'Bin mismatch', onClick: () => (setMode('wrong'), setScanned(WRONG_BIN), verify(WRONG_BIN))},
+            {label: 'Bin scan successful', onClick: () => (setMode('scan'), setScanned(bin.code), verify(bin.code))},
+          ]}
+        />
+      ) : null}
 
       <FieldModal
         open={!!manual}
@@ -579,7 +631,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
         error={manual?.err}>
         {manual ? (
           <>
-            <FlowField label="Unit QR" required>
+            <FlowField label="Unit QR">
               <input
                 ref={manualRef}
                 value={manual.qr}
@@ -592,7 +644,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
                 className={cn(fieldCls, 'font-mono')}
               />
             </FlowField>
-            <FlowField label="Reason" required>
+            <FlowField label="Reason">
               <select value={manual.reason} onChange={e => setManual({...manual, reason: e.target.value, err: ''})} aria-label="Reason" onBlur={keepFocus} className={fieldCls}>
                 <option value="">Select reason</option>
                 {(options?.reasons ?? []).map(r => (
@@ -643,7 +695,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
           <>
             <FlowField label="Recommended">{bin.code}</FlowField>
             <FlowField label="Alternative bin">{binSel('Alternative bin', dlg.code, v => edit('other', {code: v}), others)}</FlowField>
-            <FlowField label="Temperature">{picked ? tempCheck(picked) : '—'}</FlowField>
+            <FlowField label="Temperature">{picked ? tempCheck(picked, 'compatible') : '—'}</FlowField>
           </>
         ) : null}
       </FieldModal>
@@ -660,10 +712,10 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
         {dlg?.k === 'override' ? (
           <>
             <FlowField label="Requested bin">{binSel('Requested bin', dlg.code, v => edit('override', {code: v}), others)}</FlowField>
-            <FlowField label="Reason" required>
+            <FlowField label="Reason">
               {sel('Reason', dlg.reason, v => edit('override', {reason: v}), options?.overrideReasons ?? [], 'Select reason')}
             </FlowField>
-            <FlowField label="Approver" required>
+            <FlowField label="Approver">
               {sel('Approver', dlg.approver, v => edit('override', {approver: v}), options?.approvers ?? [], 'Select approver')}
             </FlowField>
           </>
@@ -688,7 +740,13 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
       </FieldModal>
 
       {/* ── W8.04 Verify bin ── */}
-      <FieldModal open={dlg?.k === 'binOk'} title="Bin scan successful" sub="The scanned bin matches the allocation." primary="Continue" onPrimary={() => (setDlg(null), setStep(4))} onClose={closeDlg}>
+      <FieldModal
+        open={dlg?.k === 'binOk'}
+        title={alt ? 'Verify approved alternative' : 'Bin scan successful'}
+        sub={alt ? `The scanned bin matches the approved ${alt.kind === 'override' ? 'override' : 'deviation'}.` : 'The scanned bin matches the allocation.'}
+        primary={alt ? 'Review alternate put-away' : 'Continue'}
+        onPrimary={() => (setStep(4), alt ? show({k: 'altReview'}) : setDlg(null))}
+        onClose={closeDlg}>
         {dlg?.k === 'binOk' ? (
           <>
             <FlowField label="Expected">{dlg.c.expected}</FlowField>
@@ -724,7 +782,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
         {dlg?.k === 'deviation' ? (
           <>
             <FlowField label="Proposed location">{binSel('Proposed location', dlg.code, v => edit('deviation', {code: v}), others)}</FlowField>
-            <FlowField label="Reason" required>
+            <FlowField label="Reason">
               {sel('Reason', dlg.reason, v => edit('deviation', {reason: v}), options?.deviationReasons ?? [], 'Select reason')}
             </FlowField>
             <FlowField label="Compatibility">{picked ? compat(picked) : '—'}</FlowField>
@@ -749,7 +807,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
         title="Put-away successful"
         sub="Stock is in the bin and awaiting quality release."
         primary="Open quality release"
-        onPrimary={() => dlg?.k === 'stored' && show({k: 'release', m: dlg.m, inspection: '', qty: String(openQty(dlg.m))})}
+        onPrimary={() => dlg?.k === 'stored' && show({k: 'release', m: dlg.m, inspection: 'Passed', qty: String(openQty(dlg.m))})}
         onClose={onClose}>
         {dlg?.k === 'stored' ? (
           <>
@@ -764,7 +822,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
       <QualityReleaseModal
         open={dlg?.k === 'release'}
         onClose={closeDlg}
-        onHold={() => dlg?.k === 'release' && show({k: 'hold', m: dlg.m, reason: ''})}
+        onHold={() => dlg?.k === 'release' && show({k: 'hold', m: dlg.m, reason: options?.holdReasons?.[0] ?? ''})}
         onApprove={() => dlg?.k === 'release' && approveRelease(dlg)}
         busy={dBusy}
         error={dErr}>
@@ -772,10 +830,10 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
           <>
             <FlowField label="Batch / expiry">{`${dlg.m.batch} · ${expiry}`}</FlowField>
             <FlowField label="Temperature check">{tempCheck(dlg.m.bin)}</FlowField>
-            <FlowField label="Inspection result" required>
+            <FlowField label="Inspection result">
               {sel('Inspection result', dlg.inspection, v => edit('release', {inspection: v}), options?.inspectionResults ?? [], 'Select result')}
             </FlowField>
-            <FlowField label="Release quantity" required>
+            <FlowField label="Release quantity">
               <input
                 type="number"
                 inputMode="numeric"
@@ -796,7 +854,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
       <FieldModal
         open={dlg?.k === 'hold'}
         title="Quality hold / rejection"
-        sub="The stock stays in the bin, blocked from allocation."
+        sub="Stock stays unavailable until the exception is resolved."
         primary="Keep on hold"
         onPrimary={() => dlg?.k === 'hold' && keepOnHold(dlg)}
         onClose={closeDlg}
@@ -807,7 +865,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
           <>
             <FlowField label="Batch">{dlg.m.batch}</FlowField>
             <FlowField label="Hold quantity">{`${openQty(dlg.m)} ${dlg.m.unit}`}</FlowField>
-            <FlowField label="Reason" required>
+            <FlowField label="Reason">
               {sel('Reason', dlg.reason, v => edit('hold', {reason: v}), options?.holdReasons ?? [], 'Select reason')}
             </FlowField>
           </>
@@ -837,7 +895,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
       <FieldModal
         open={dlg?.k === 'altSaved'}
         title="Alternative put-away saved"
-        sub="Stock is in the alternative location on quality hold."
+        sub="Stock stored in the approved alternate bin."
         primary="Quality release"
         onPrimary={() => dlg?.k === 'altSaved' && show({k: 'altRelease', m: dlg.m, qc: 'Passed'})}
         onClose={onClose}>
@@ -853,7 +911,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
       <FieldModal
         open={dlg?.k === 'altRelease'}
         title="Release alternate stock"
-        sub="Release the stock stored in the alternative location."
+        sub="Authorized QC release for alternate bin."
         primary="Release stock"
         onPrimary={() => dlg?.k === 'altRelease' && releaseAlt(dlg)}
         onClose={closeDlg}
@@ -863,7 +921,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
           <>
             <FlowField label="Location">{dlg.m.bin.code}</FlowField>
             <FlowField label="Batch">{`${dlg.m.batch} · ${openQty(dlg.m)} ${dlg.m.unit}`}</FlowField>
-            <FlowField label="QC result" required>
+            <FlowField label="QC result">
               {sel('QC result', dlg.qc, v => edit('altRelease', {qc: v}), options?.inspectionResults ?? [], 'Select result')}
             </FlowField>
           </>
@@ -873,7 +931,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
       <FieldModal
         open={dlg?.k === 'altDone'}
         title="Alternate stock available"
-        sub="Quality released. The stock can now be allocated to orders."
+        sub="The approved alternative movement is complete."
         primary="Return to queue"
         onPrimary={() => {
           if (dlg?.k === 'altDone') toast.success('Alternate stock available', `${dlg.r.released ?? dlg.r.task.qty} ${dlg.r.task.unit} released in ${dlg.r.bin.code}`);
@@ -884,7 +942,7 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
           <>
             <FlowField label="Location">{dlg.r.bin.code}</FlowField>
             <FlowField label="Available">{`${dlg.r.released ?? dlg.r.task.qty} ${dlg.r.task.unit}`}</FlowField>
-            <FlowField label="Audit">{dlg.r.audit}</FlowField>
+            <FlowField label="Audit">{`${dlg.r.task.id} · Released`}</FlowField>
           </>
         ) : null}
       </FieldModal>
@@ -896,7 +954,6 @@ function PutawayWizard({task, options, onClose, onDone, onLock}: {task: PutawayT
 export default function PutawayPage() {
   const router = useRouter();
   const res = useResource(inboundRepository.putaway);
-  const [q, setQ] = useState('');
   const opts = useResource(putawayQueueRepository.options);
   const o = opts.data ?? null;
   const [applied, setApplied] = useState<QueueFilters>(NO_FILTERS);
@@ -917,18 +974,18 @@ export default function PutawayPage() {
     [d, o],
   );
   const rows = useMemo(() => {
-    const n = q.trim().toLowerCase();
     return (d?.tasks ?? []).filter(
       t =>
         (!applied.storage || t.storageClass === applied.storage) &&
         (!applied.status || t.status === applied.status) &&
-        (!applied.date || o?.info[t.id]?.receivedOn === applied.date) &&
-        (!n || `${t.id} ${t.cn} ${t.product} ${t.batch} ${t.operator}`.toLowerCase().includes(n)),
+        (!applied.date || o?.info[t.id]?.receivedOn === applied.date) ,
     );
-  }, [d, o, q, applied]);
+  }, [d, o, applied]);
   const next = d?.tasks.find(t => t.status === 'Ready');
   const assignable = rows.find(t => t.status === 'Ready') ?? rows.find(t => t.status === 'Assigned');
-  const openAssign = (t: PutawayTask) => setAssign({task: t, assignee: o?.operators.includes(t.operator) ? t.operator : '', priority: '', err: '', busy: false});
+  // An assigned task is reassigned (W8.01 "Reassign put-away task"): preselect another operator, keep the audit trail.
+  const openAssign = (t: PutawayTask) => setAssign({task: t, assignee: t.status === 'Assigned' ? (o?.operators.find(n => n !== t.operator) ?? '') : o?.operators.includes(t.operator) ? t.operator : '', priority: o?.priorities?.[0] ?? '', err: '', busy: false});
+  const reassign = assign?.task.status === 'Assigned';
   const submitAssign = async () => {
     if (!assign) return;
     if (!assign.assignee) return setAssign({...assign, err: 'Select the operator responsible for storage.'});
@@ -937,7 +994,7 @@ export default function PutawayPage() {
     try {
       const t = await putawayQueueRepository.assign(assign.task.id, assign.assignee, assign.priority);
       setAssign(null);
-      toast.success('Put-away task assigned', `${t.id} · ${t.batch} → ${t.operator} (${assign.priority})`);
+      toast.success(assign.task.status === 'Assigned' ? 'Put-away task reassigned' : 'Put-away task assigned', `${t.id} · ${t.batch} → ${t.operator} (${assign.priority})`);
       res.retry();
     } catch (e) {
       setAssign(a => (a ? {...a, busy: false, err: (e as Error).message} : a));
@@ -974,26 +1031,16 @@ export default function PutawayPage() {
         <div className="rise space-y-5">
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <StatTile label="Awaiting put-away" value={d.kpis.awaiting} tone="red" upper={false} />
-            <StatTile label="Assigned to operators" value={d.kpis.assigned} upper={false} />
-            <StatTile label="Cold chain tasks" value={d.kpis.cold} upper={false} />
+            <StatTile label="Cold storage" value={d.kpis.cold} upper={false} />
+            <StatTile label="Assigned" value={d.kpis.assigned} upper={false} />
             <StatTile label="Ready to scan" value={d.kpis.ready} upper={false} />
           </div>
           <section className="rounded-[18px] border border-line bg-surface p-4 shadow-card sm:p-5">
             <div className="mb-4 flex flex-wrap items-center gap-3">
-              <h2 className="text-[1.15rem] font-semibold">Labelled stock</h2>
+              <h2 className="text-[1.15rem] font-semibold">Labelled stock queue</h2>
               <span className="flex-1" />
-              <label className="flex h-10 min-w-0 flex-[1_1_220px] items-center gap-2 rounded-lg border border-line px-3 sm:max-w-xs">
-                <Search size={16} className="text-ink-3" />
-                <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search CN, batch, product…" aria-label="Search tasks" className="min-w-0 flex-1 bg-transparent text-[0.88rem] outline-none" />
-              </label>
-              <button onClick={() => setDraft(applied)} className={cn('inline-flex h-10 items-center gap-2 rounded-lg border border-line px-4 text-[0.9rem] font-semibold', active > 0 && 'text-brand')}>
-                <Filter size={15} /> Filters {active ? `(${active})` : ''}
-              </button>
-              <button
-                onClick={() => assignable && openAssign(assignable)}
-                disabled={!assignable || !o}
-                className="inline-flex h-10 items-center gap-2 rounded-lg border border-line px-4 text-[0.9rem] font-semibold hover:border-brand disabled:opacity-50">
-                <UserPlus size={15} /> Assign
+              <button onClick={() => setDraft(applied)} className={cn('inline-flex h-10 min-w-[120px] items-center justify-center gap-2 rounded-lg border border-line px-4 text-[0.9rem] font-semibold hover:border-brand', active > 0 && 'text-brand')}>
+                Filters {active ? `(${active})` : ''}
               </button>
               <Button disabled={!next} onClick={() => next && setDetail(next)}>
                 Start scan
@@ -1005,37 +1052,40 @@ export default function PutawayPage() {
                   <thead className="bg-surface-2 text-[0.8rem] font-semibold text-ink-2">
                     <tr>
                       <th className="rounded-l-lg px-3 py-3">Receipt CN</th>
-                      <th className="px-3 py-3">Product / batch</th>
-                      <th className="px-3 py-3">Quantity</th>
-                      <th className="px-3 py-3">Storage class</th>
-                      <th className="px-3 py-3">Operator</th>
+                      <th className="px-3 py-3">Batch</th>
+                      <th className="px-3 py-3">Product</th>
+                      <th className="px-3 py-3">Units</th>
+                      <th className="px-3 py-3">Class</th>
                       <th className="rounded-r-lg px-3 py-3">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
                     {rows.map(t => (
                       <tr key={t.id} onClick={() => t.status !== 'Stored' && setDetail(t)} className={cn('transition', t.status !== 'Stored' && 'cursor-pointer hover:bg-surface-2')}>
-                        <td className="px-3 py-3.5 font-mono text-[0.86rem]">{t.cn}</td>
-                        <td className="px-3 py-3.5">
-                          <b>{t.product}</b> · {t.batch}
-                        </td>
-                        <td className="px-3 py-3.5">
-                          {fmt(t.qty)} {t.unit}
+                        <td className="px-3 py-3.5 font-semibold">{t.cn}</td>
+                        <td className="px-3 py-3.5">{t.batch}</td>
+                        <td className="px-3 py-3.5">{t.product}</td>
+                        <td className="px-3 py-3.5" title={`${fmt(t.qty)} ${t.unit} · ${t.operator}`}>
+                          {fmt(t.qty)}
                         </td>
                         <td className="px-3 py-3.5">{t.storageClass}</td>
-                        <td className="px-3 py-3.5">{t.operator}</td>
-                        <td className="px-3 py-3.5">
-                          <Badge tone={TONE[t.status]}>{t.status}</Badge>
-                        </td>
+                        <td className={cn('px-3 py-3.5', STATUS_TEXT[t.status])}>{t.status}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             ) : (
-              <EmptyState title={q || active ? 'No tasks match' : 'Nothing waiting for put-away'} body={q || active ? 'Clear the search or filters.' : 'Labelled stock appears here after QR labelling.'} />
+              <EmptyState title={active ? 'No tasks match' : 'Nothing waiting for put-away'} body={active ? 'Clear the filters.' : 'Labelled stock appears here after QR labelling.'} />
             )}
-            <div className="mt-4 flex justify-end">
+            <div className="mt-5 flex flex-wrap items-center gap-3">
+              <button onClick={() => (next ?? rows[0]) && setDetail(next ?? rows[0]!)} disabled={!rows.length} className="inline-flex h-11 min-w-[130px] items-center justify-center rounded-lg border border-line px-4 text-[0.9rem] font-semibold hover:border-brand disabled:opacity-50">
+                View task
+              </button>
+              <button onClick={() => assignable && openAssign(assignable)} disabled={!assignable || !o} className="inline-flex h-11 min-w-[140px] items-center justify-center rounded-lg border border-line px-4 text-[0.9rem] font-semibold hover:border-brand disabled:opacity-50">
+                Assign task
+              </button>
+              <span className="flex-1" />
               <Button disabled={!next} onClick={() => next && setWizard(next)}>
                 Start put-away
               </Button>
@@ -1073,6 +1123,11 @@ export default function PutawayPage() {
               <Button variant="outline" className="min-w-[140px]" onClick={() => setDetail(null)}>
                 Cancel
               </Button>
+              {detail.status === 'Assigned' && o ? (
+                <Button variant="outline" className="ml-auto min-w-[140px]" onClick={() => (openAssign(detail), setDetail(null))}>
+                  Reassign
+                </Button>
+              ) : null}
               <Button className="min-w-[230px]" onClick={() => (setWizard(detail), setDetail(null))}>
                 {inBin(detail) ? 'Open quality release' : 'Start scan'}
               </Button>
@@ -1128,9 +1183,9 @@ export default function PutawayPage() {
 
       <FieldModal
         open={!!assign}
-        title="Assign put-away task"
-        sub="Select the operator responsible for storage."
-        primary="Assign task"
+        title={reassign ? 'Reassign put-away task' : 'Assign put-away task'}
+        sub={reassign ? 'Select an available operator and retain the existing task audit trail.' : 'Select the operator responsible for storage.'}
+        primary={reassign ? 'Reassign task' : 'Assign task'}
         onPrimary={submitAssign}
         onClose={() => setAssign(null)}
         busy={assign?.busy}
@@ -1138,7 +1193,7 @@ export default function PutawayPage() {
         {assign ? (
           <>
             <FlowField label="Task">{`${assign.task.id} · ${assign.task.batch}`}</FlowField>
-            <FlowField label="Assignee" required>
+            <FlowField label={reassign ? 'New assignee' : 'Assignee'}>
               <select value={assign.assignee} onChange={e => setAssign({...assign, assignee: e.target.value, err: ''})} aria-label="Assignee" onBlur={keepFocus} className={fieldCls}>
                 <option value="">Select operator</option>
                 {(o?.operators ?? []).map(n => (
@@ -1146,7 +1201,7 @@ export default function PutawayPage() {
                 ))}
               </select>
             </FlowField>
-            <FlowField label="Priority" required>
+            <FlowField label="Priority">
               <select value={assign.priority} onChange={e => setAssign({...assign, priority: e.target.value, err: ''})} aria-label="Priority" onBlur={keepFocus} className={fieldCls}>
                 <option value="">Select priority</option>
                 {(o?.priorities ?? []).map(p => (

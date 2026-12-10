@@ -28,9 +28,9 @@ export default function StoragePage() {
   const router = useRouter();
   const res = useResource(() => storageRepository.grid(), []);
   const d = res.data;
-  const [zone, setZone] = useState<ZoneFilter>('All zones');
+  const [zone, setZone] = useState<ZoneFilter>('Cold room');
   const [q, setQ] = useState('');
-  const [sel, setSel] = useState<string | null>(null);
+  const [sel, setSel] = useState<string | null>('C1-R02-S3-B04');
   const [exc, setExc] = useState<{type: string; note: string; busy: boolean; err: string} | null>(null);
   const [ticket, setTicket] = useState<ExceptionTicket | null>(null);
   const [queue, setQueue] = useState(false);
@@ -153,7 +153,7 @@ export default function StoragePage() {
 
             <section className={storageCard}>
               <p className="text-[0.8rem] font-semibold tracking-[0.04em] text-ink-2 uppercase">Selected bin</p>
-              {bin ? <SelectedBin bin={bin} onDetails={() => router.push(`/storage/bin/${encodeURIComponent(bin.code)}`)} onRaise={() => setExc({type: '', note: '', busy: false, err: ''})} /> : <EmptyState title="Select a bin" />}
+              {bin ? <SelectedBin bin={bin} onDetails={() => router.push(`/storage/bin/${encodeURIComponent(bin.code)}`)} onRaise={() => setExc({type: d?.exceptionTypes[0] ?? '', note: 'Inspect sensor before further allocation', busy: false, err: ''})} /> : <EmptyState title="Select a bin" />}
             </section>
           </div>
 
@@ -183,7 +183,7 @@ export default function StoragePage() {
       <FieldModal
         open={!!exc && !!bin}
         title="Raise bin exception"
-        sub="Log a problem with this bin so supervisors can block or fix it."
+        sub="Record a capacity, temperature or location exception."
         primary="Submit exception"
         onPrimary={submitExc}
         onClose={() => setExc(null)}
@@ -191,7 +191,7 @@ export default function StoragePage() {
         error={exc?.err}
         disabled={!exc?.type || !exc?.note.trim()}>
         <FlowField label="Bin">{bin?.code ?? ''}</FlowField>
-        <FlowField label="Exception type" required>
+        <FlowField label="Exception type">
           <select value={exc?.type ?? ''} onChange={e => setExc(x => (x ? {...x, type: e.target.value, err: ''} : x))} className={fieldCls} aria-label="Exception type">
             <option value="">Select exception type</option>
             {d?.exceptionTypes.map(t => (
@@ -199,14 +199,13 @@ export default function StoragePage() {
             ))}
           </select>
         </FlowField>
-        <FlowField label="Note" required>
-          <textarea
+        <FlowField label="Note">
+          <input
             value={exc?.note ?? ''}
             onChange={e => setExc(x => (x ? {...x, note: e.target.value, err: ''} : x))}
-            rows={3}
             placeholder="What did you find?"
             aria-label="Note"
-            className={cn(fieldCls, 'min-h-24 py-3')}
+            className={fieldCls}
           />
         </FlowField>
       </FieldModal>

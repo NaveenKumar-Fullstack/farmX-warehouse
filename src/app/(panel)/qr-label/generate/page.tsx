@@ -1,7 +1,7 @@
 'use client';
 import {useRouter} from 'next/navigation';
 import {useEffect, useMemo, useState} from 'react';
-import {ArrowLeft, ArrowRight, Check, CircleAlert, Info, PackagePlus, QrCode, Settings2, Truck, X} from 'lucide-react';
+import {ArrowLeft, Boxes, Check, CircleAlert, Info, Layers, PackagePlus, Printer, QrCode, Settings2, Truck, X} from 'lucide-react';
 import {Modal, ModalClose} from '@/components/ui/Modal';
 import {Crumbs, FlowSteps, Panel} from '@/components/inbound/InboundParts';
 import {useClickAway} from '@/components/ui/Dropdown';
@@ -365,49 +365,47 @@ export default function GenerateQrPage() {
 <Modal open={success && !!done} onClose={() => setSuccess(false)} label="QR labels generated" className="max-w-[640px]">
         {done ? (
           <>
-            <div className="relative bg-gradient-to-b from-green-soft/80 to-surface px-6 pt-8 pb-6 text-center">
+            <div className="relative px-6 pt-10 pb-2 text-center sm:px-9">
               <ModalClose onClick={() => setSuccess(false)} className="absolute top-3 right-3" />
-              <span className="mx-auto grid size-20 place-items-center rounded-full bg-green text-white ring-8 ring-green/15">
-                <Check size={36} strokeWidth={3} />
+              <span className="relative mx-auto grid size-[88px] place-items-center rounded-full bg-green-soft text-green">
+                <span aria-hidden className="absolute -top-3 left-0 h-4 w-0.5 -rotate-[25deg] rounded bg-green" />
+                <span aria-hidden className="absolute -top-3 right-0 h-4 w-0.5 rotate-[25deg] rounded bg-green" />
+                <Check size={38} strokeWidth={3} />
               </span>
-              <h2 className="mt-4 text-[clamp(1.35rem,3vw,1.85rem)] font-semibold tracking-tight">QR Labels Generated Successfully!</h2>
-              <p className="mt-1 text-ink-2">
-                Labels for <b className="text-ink">{done.cn}</b> have been created.
+              <h2 className="mt-5 text-[clamp(1.3rem,2.6vw,1.6rem)] font-semibold tracking-tight">QR Labels Generated Successfully!</h2>
+              <p className="mt-2 text-[1rem] text-ink-2">
+                <b className="text-ink">{fmt(done.total)} QR labels</b> have been generated for
+                <br />
+                <b className="text-ink">
+                  {done.cn} ({[...new Set(sel.map(l => l.name))].join(', ')})
+                </b>
+                .
               </p>
             </div>
-            <div className="border-t border-line px-5 py-5 sm:px-8">
-              <div className="rounded-2xl border border-line bg-surface-2/60 p-4 sm:p-5">
-                <p className="border-b border-line pb-3 text-[0.82rem] font-semibold tracking-wider uppercase">Generation Summary</p>
-                <dl className="mt-3 grid grid-cols-[minmax(0,10rem)_auto_minmax(0,1fr)] gap-x-3 gap-y-3 text-[0.92rem]">
-                  {(
-                    [
-                      ['Consignment No.', done.cn],
-                      ['Product / SKU', sel.map(l => `${l.sku} (${l.name})`).join(', ')],
-                      ['Batch No.', [...new Set(sel.map(l => l.batch))].join(', ')],
-                      ['Labels Generated', MOCK_PACK_LEVELS.filter(l => done.byLevel[l.id]).map(l => `${l.label} – ${fmt(done.byLevel[l.id])}`).join('  |  ')],
-                    ] as const
-                  ).map(([k, v]) => (
-                    <div key={k} className="contents">
-                      <dt className="text-ink-2">{k}</dt>
-                      <span className="text-ink-2">:</span>
-                      <dd className="font-medium break-words">{v}</dd>
+            <div className="px-6 pt-5 pb-7 sm:px-9">
+              <div className="grid grid-cols-1 divide-y divide-line rounded-2xl border border-line bg-surface-2/60 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+                {(
+                  [
+                    [QrCode, fmt(done.total), 'QR Labels'],
+                    [Layers, `${MOCK_PACK_LEVELS.filter(l => done.byLevel[l.id]).length} Levels`, MOCK_PACK_LEVELS.filter(l => done.byLevel[l.id]).map(l => l.label).join(', ')],
+                    [Boxes, fmt(done.units), 'Total Units'],
+                  ] as const
+                ).map(([Icon, v, k]) => (
+                  <div key={k} className="flex min-w-0 items-center gap-3 px-4 py-4">
+                    <Icon size={22} className="shrink-0 text-brand" />
+                    <div className="min-w-0">
+                      <p className="text-[1.25rem] leading-tight font-semibold">{v}</p>
+                      <p className="truncate text-[0.86rem] text-ink-2">{k}</p>
                     </div>
-                  ))}
-                  <dt className="text-ink-2">Status</dt>
-                  <span className="text-ink-2">:</span>
-                  <dd>
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-green/30 bg-green-soft px-3 py-0.5 text-[0.84rem] font-medium text-green">
-                      <span className="size-1.5 rounded-full bg-green" /> Generated
-                    </span>
-                  </dd>
-                </dl>
+                  </div>
+                ))}
               </div>
-              <div className="mt-5 flex flex-wrap justify-end gap-3">
-                <Button variant="outline" onClick={() => router.push('/qr-label?tab=generated')}>
+              <div className="mt-6 grid gap-3 sm:grid-cols-2">
+                <Button variant="outline" className="w-full" onClick={() => router.push('/qr-label/labels')}>
                   View Generated Labels
                 </Button>
-                <Button onClick={() => router.push('/qr-label/print')}>
-                  Proceed to Print <ArrowRight size={16} />
+                <Button className="w-full" onClick={() => router.push('/qr-label/print')}>
+                  <Printer size={16} /> Proceed to Print
                 </Button>
               </div>
             </div>
