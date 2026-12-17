@@ -1,4 +1,5 @@
 'use client';
+import {ApiErrorState} from '@/components/ui/ApiStates';
 import Link from 'next/link';
 import type {ReactNode} from 'react';
 import {
@@ -23,12 +24,16 @@ import {
   Warehouse,
   Zap,
 } from 'lucide-react';
-import {productOf, TRANSFER_JOURNEY, useTransferDashboard} from '@/components/transfer/TransferFlow';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
+import {useLoad} from '@/api/useOp';
+import {useDashScope} from '@/components/dashboard/useDash';
+import {humanize, TRANSFER_JOURNEY, whText} from '@/components/transfer/TransferFlow';
+import {PageSkeleton} from '@/components/ui/primitives';
 import {cn} from '@/lib/hooks';
-import type {TransferDashboard as TransferData} from '@/repositories/transfer.repository';
+import {paise, transferRepository, type TransferAnalytics, type TransferKpis} from '@/repositories/transfer.repository';
 
-const fmt = (n: number) => n.toLocaleString('en-IN');
+const fmt = (n: number | null | undefined) => (n === null || n === undefined ? '—' : n.toLocaleString('en-IN'));
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monthLabel = (ym: string) => MONTHS[Number(ym.slice(5, 7)) - 1] ?? ym;
 
 function Panel({title, icon, action, children, className}: {title: ReactNode; icon: ReactNode; action?: ReactNode; children: ReactNode; className?: string}) {
   return (
@@ -43,7 +48,7 @@ function Panel({title, icon, action, children, className}: {title: ReactNode; ic
   );
 }
 
-function Kpi({label, value, icon, tile, delta}: {label: string; value: number; icon: ReactNode; tile: string; delta: ReactNode}) {
+function Kpi({label, value, icon, tile, delta}: {label: string; value: number | null | undefined; icon: ReactNode; tile: string; delta: ReactNode}) {
   return (
     <div className="flex min-w-0 items-center gap-3.5 rounded-[18px] border border-line bg-surface px-4 py-5 shadow-card">
       <span className={cn('grid size-12 shrink-0 place-items-center rounded-xl', tile)}>{icon}</span>
@@ -56,25 +61,42 @@ function Kpi({label, value, icon, tile, delta}: {label: string; value: number; i
   );
 }
 
+/** C47: change against the period before (server-computed); "—" when it sends none. */
+function Delta({pct}: {pct: number | null | undefined}) {
+  if (pct === null || pct === undefined) return <span className="text-ink-3">— vs previous period</span>;
+  const up = pct >= 0;
+  return (
+    <span className={up ? 'text-green' : 'text-red'}>
+      {up ? <ArrowUp size={10} className="inline" /> : <ArrowDown size={10} className="inline" />} {up ? '+' : ''}
+      {pct.toLocaleString('en-IN', {maximumFractionDigits: 1})}% <span className="font-normal text-ink-3">vs previous period</span>
+    </span>
+  );
+}
+
 const STEP_HREF = ['/transfer/create', '/transfer/approvals', '/transfer/pick', '/transfer/in-transit', '/transfer/receiving'];
 const STEP_ICON = [FileText, UserRound, QrCode, Truck, House];
 
-function FlowSteps() {
+/** Journey strip; each step shows its live count from the KPIs. */
+function FlowSteps({k}: {k: TransferKpis}) {
+  const counts = [null, k.pendingApproval, k.picking + k.readyToShip, k.inTransit, k.toComplete];
   return (
     <ol className="flex items-start justify-between gap-1 pt-6 pb-2">
       {TRANSFER_JOURNEY.map((s, i) => {
         const Icon = STEP_ICON[i]!;
-        const active = i < 3;
+        const n = counts[i];
+        const active = !!n;
         return (
           <li key={s} className="contents">
-            {i ? <ArrowRight size={18} className={cn('mt-4 shrink-0', i < 3 ? 'text-brand' : 'text-ink-3/60')} aria-hidden /> : null}
+            {i ? <ArrowRight size={18} className={cn('mt-4 shrink-0', active ? 'text-brand' : 'text-ink-3/60')} aria-hidden /> : null}
             <Link href={STEP_HREF[i]!} className="group flex min-w-0 flex-1 flex-col items-center text-center">
-              <span className={cn('relative grid size-12 place-items-center rounded-full transition group-hover:scale-105', active ? 'bg-orange-soft text-brand' : 'bg-[#eef1f6] text-[#59647a] dark:bg-muted dark:text-ink-2')}>
+              <span className={cn('relative grid size-12 place-items-center rounded-full transition group-hover:scale-105', active || i === 0 ? 'bg-orange-soft text-brand' : 'bg-[#eef1f6] text-[#59647a] dark:bg-muted dark:text-ink-2')}>
                 <Icon size={19} />
-                {i < 2 ? (
+                {i === 0 ? (
                   <span className="absolute -right-0.5 -bottom-0.5 grid size-[18px] place-items-center rounded-full border-2 border-surface bg-brand text-white">
                     <Check size={10} strokeWidth={3} />
                   </span>
+                ) : n ? (
+                  <span className="absolute -top-1 -right-1 rounded-full bg-brand px-1.5 py-px text-[0.62rem] font-bold text-white">{fmt(n)}</span>
                 ) : null}
               </span>
               <span className="mt-2 text-[0.78rem] leading-tight font-medium group-hover:text-brand">{s}</span>
@@ -86,37 +108,41 @@ function FlowSteps() {
   );
 }
 
-function TrendChart({trend}: {trend: TransferData['trend']}) {
+function TrendChart({trend}: {trend: TransferAnalytics['trend']}) {
+  if (!trend.length) return <p className="py-10 text-center text-[0.8rem] text-ink-2">No transfers dispatched in this range.</p>;
   const W = 360;
   const H = 128;
   const x0 = 30;
   const top = 8;
   const base = 104;
-  const y = (v: number) => base - (v / 160) * (base - top);
-  const slot = (W - x0) / trend.months.length;
+  const step = Math.max(1, Math.ceil(Math.max(...trend.flatMap(t => [t.inUnits, t.outUnits])) / 4));
+  const max = step * 4;
+  const y = (v: number) => base - (v / max) * (base - top);
+  const slot = (W - x0) / trend.length;
   const cx = (i: number) => x0 + slot * i + slot / 2;
-  const line = trend.line.map((v, i) => `${i ? 'L' : 'M'}${cx(i)},${y(v)}`).join(' ');
+  const avg = trend.map(t => (t.inUnits + t.outUnits) / 2);
+  const line = avg.map((v, i) => `${i ? 'L' : 'M'}${cx(i)},${y(v)}`).join(' ');
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Transfer in and out per month, June to November">
-      {[0, 40, 80, 120, 160].map(v => (
+    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Transfer units in and out per month">
+      {[0, step, step * 2, step * 3, max].map(v => (
         <g key={v}>
           <line x1={x0} x2={W} y1={y(v)} y2={y(v)} className="stroke-line" strokeWidth={1} />
           <text x={x0 - 8} y={y(v) + 3} textAnchor="end" className="fill-ink-3" fontSize={8}>
-            {v}
+            {v.toLocaleString('en-IN')}
           </text>
         </g>
       ))}
-      {trend.months.map((m, i) => (
-        <g key={m}>
-          <rect x={cx(i) - 17} y={y(trend.in[i]!)} width={15} height={base - y(trend.in[i]!)} rx={2} fill="#ff6a13" />
-          <rect x={cx(i) + 2} y={y(trend.out[i]!)} width={15} height={base - y(trend.out[i]!)} rx={2} fill="#ffc48f" />
+      {trend.map((m, i) => (
+        <g key={m.month}>
+          <rect x={cx(i) - 17} y={y(m.inUnits)} width={15} height={base - y(m.inUnits)} rx={2} fill="#ff6a13" />
+          <rect x={cx(i) + 2} y={y(m.outUnits)} width={15} height={base - y(m.outUnits)} rx={2} fill="#ffc48f" />
           <text x={cx(i)} y={H - 6} textAnchor="middle" className="fill-ink-2" fontSize={8.5}>
-            {m}
+            {monthLabel(m.month)}
           </text>
         </g>
       ))}
       <path d={line} fill="none" stroke="#ff6a13" strokeWidth={1.6} />
-      {trend.line.map((v, i) => (
+      {avg.map((v, i) => (
         <circle key={i} cx={cx(i)} cy={y(v)} r={3.2} fill="#fff" stroke="#ff6a13" strokeWidth={1.6} />
       ))}
     </svg>
@@ -179,7 +205,9 @@ function TruckScene() {
 }
 
 const TYPE_COLORS = ['#ff6a13', '#ff9a4d', '#ffc48f', '#ffe3c7'];
-function Donut({data, total}: {data: TransferData['byType']; total: number}) {
+function Donut({data}: {data: TransferAnalytics['byType']}) {
+  const total = data.reduce((n, d) => n + d.count, 0);
+  if (!total) return <p className="py-8 text-center text-[0.8rem] text-ink-2">No transfers in this range.</p>;
   const r = 46;
   const c = 2 * Math.PI * r;
   let acc = 0;
@@ -189,21 +217,21 @@ function Donut({data, total}: {data: TransferData['byType']; total: number}) {
         <svg viewBox="0 0 120 120" className="size-full -rotate-90" role="img" aria-label="Transfers by type">
           {data.map((d, i) => {
             const len = (d.pct / 100) * c;
-            const el = <circle key={d.label} cx={60} cy={60} r={r} fill="none" stroke={TYPE_COLORS[i]} strokeWidth={16} strokeDasharray={`${len} ${c - len}`} strokeDashoffset={-acc} />;
+            const el = <circle key={d.type} cx={60} cy={60} r={r} fill="none" stroke={TYPE_COLORS[i % TYPE_COLORS.length]} strokeWidth={16} strokeDasharray={`${len} ${c - len}`} strokeDashoffset={-acc} />;
             acc += len;
             return el;
           })}
         </svg>
         <div className="absolute inset-0 grid place-content-center text-center">
-          <p className="text-[1.3rem] leading-none font-bold">{total}</p>
+          <p className="text-[1.3rem] leading-none font-bold">{fmt(total)}</p>
           <p className="mt-1 text-[0.66rem] text-ink-2">Transfers</p>
         </div>
       </div>
       <ul className="min-w-0 flex-1 space-y-2.5">
         {data.map((d, i) => (
-          <li key={d.label} className="flex items-center gap-2 text-[0.74rem]">
-            <span className="size-2 shrink-0 rounded-full" style={{background: TYPE_COLORS[i]}} />
-            <span className="min-w-0 flex-1 leading-tight">{d.label}</span>
+          <li key={d.type} className="flex items-center gap-2 text-[0.74rem]">
+            <span className="size-2 shrink-0 rounded-full" style={{background: TYPE_COLORS[i % TYPE_COLORS.length]}} />
+            <span className="min-w-0 flex-1 leading-tight">{humanize(d.type)}</span>
             <span className="font-bold">{d.pct}%</span>
           </li>
         ))}
@@ -212,17 +240,38 @@ function Donut({data, total}: {data: TransferData['byType']; total: number}) {
   );
 }
 
-const CHIP: Record<string, string> = {LF: 'bg-blue-soft text-blue', NPK: 'bg-green-soft text-green', VP: 'bg-red-soft text-red', CP: 'bg-purple-soft text-purple'};
-const BAR_OPACITY = [1, 0.9, 0.55, 0.3];
+const CHIP = ['bg-blue-soft text-blue', 'bg-green-soft text-green', 'bg-red-soft text-red', 'bg-purple-soft text-purple', 'bg-orange-soft text-brand'];
+const BAR_OPACITY = [1, 0.9, 0.7, 0.5, 0.35];
+const initials = (s: string | null) =>
+  (s ?? '?')
+    .split(/[\s-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map(w => w[0]!.toUpperCase())
+    .join('');
+const none = (text: string) => <p className="py-8 text-center text-[0.8rem] text-ink-2">{text}</p>;
 
 export default function WarehouseTransfersPage() {
-  const res = useTransferDashboard();
+  const {warehouseId, period} = useDashScope();
+  const res = useLoad(
+    async sig => {
+      const [kpis, analytics, recent] = await Promise.all([
+        transferRepository.kpis({warehouseId, from: period.from, to: period.to}, {signal: sig}),
+        transferRepository.analytics({warehouseId}, {signal: sig}),
+        transferRepository.list({warehouseId}, undefined, 6, {signal: sig}),
+      ]);
+      return {kpis, analytics, recent: recent.items};
+    },
+    [warehouseId, period.from, period.to],
+  );
   const d = res.data;
-  if (res.status === 'error' && !d) return <ErrorState error={res.error} onRetry={res.retry} />;
+  if (res.status === 'error' && !d) return <ApiErrorState error={res.error} onRetry={res.retry} />;
   if (!d) return <PageSkeleton />;
   const k = d.kpis;
+  const a = d.analytics;
   const recent = d.recent;
-  const whMax = Math.max(...Object.values(d.byWarehouse));
+  const whUnits = (w: TransferAnalytics['byWarehouse'][number]) => w.inUnits + w.outUnits;
+  const whMax = Math.max(1, ...a.byWarehouse.map(whUnits));
 
   return (
     <div className="rise space-y-5">
@@ -251,26 +300,40 @@ export default function WarehouseTransfersPage() {
       </header>
 
       <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-5">
+        <Kpi label="Total Transfers" value={k.total} tile="bg-orange-soft text-brand" icon={<ArrowLeftRight size={20} />} delta={<Delta pct={k.delta?.changePct.total} />} />
+        <Kpi label="In Transit" value={k.inTransit} tile="bg-blue-soft text-blue" icon={<Truck size={20} />} delta={<span className="text-ink-3">{paise(k.valueInTransitPaise)} on the way</span>} />
+        <Kpi label="Completed" value={k.completed} tile="bg-green-soft text-green" icon={<CircleCheck size={20} />} delta={<Delta pct={k.delta?.changePct.completed} />} />
         <Kpi
-          label="Total Transfers"
-          value={k.total}
-          tile="bg-orange-soft text-brand"
-          icon={<ArrowLeftRight size={20} />}
+          label="Pending Approval"
+          value={k.pendingApproval}
+          tile="bg-[#fff6d6] text-[#e0a100] dark:bg-amber-soft dark:text-amber"
+          icon={<Clock size={20} />}
           delta={
-            <span className="text-green">
-              <ArrowUp size={10} className="inline" /> +12% <span className="font-normal text-ink-3">vs last 30 days</span>
+            <span className="text-ink-3">
+              {fmt(k.picking)} picking · {fmt(k.readyToShip)} ready
             </span>
           }
         />
-        <Kpi label="In Transit" value={k.inTransit} tile="bg-blue-soft text-blue" icon={<Truck size={20} />} delta={<span className="text-green"><ArrowUp size={10} className="inline" /> +18%</span>} />
-        <Kpi label="Completed" value={k.completed} tile="bg-green-soft text-green" icon={<CircleCheck size={20} />} delta={<span className="text-green"><ArrowUp size={10} className="inline" /> +10%</span>} />
-        <Kpi label="Pending Approval" value={k.pending} tile="bg-[#fff6d6] text-[#e0a100] dark:bg-amber-soft dark:text-amber" icon={<Clock size={20} />} delta={<span className="text-red"><ArrowDown size={10} className="inline" /> -6%</span>} />
-        <Kpi label="Exceptions" value={k.exceptions} tile="bg-red-soft text-red" icon={<TriangleAlert size={20} />} delta={<Link href="/transfer/variances" className="text-red hover:underline">Needs Attention</Link>} />
+        <Kpi
+          label="Exceptions"
+          value={k.exceptions}
+          tile="bg-red-soft text-red"
+          icon={<TriangleAlert size={20} />}
+          delta={
+            k.openClaims ? (
+              <Link href="/transfer/variances" className="text-red hover:underline">
+                {fmt(k.openClaims)} open claims
+              </Link>
+            ) : (
+              <span className="text-ink-3">No open claims</span>
+            )
+          }
+        />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[1.45fr_1fr]">
         <Panel title="Transfer Flow" icon={<ArrowLeftRight size={16} />}>
-          <FlowSteps />
+          <FlowSteps k={k} />
         </Panel>
         <Panel
           title="Transfer Trend"
@@ -285,7 +348,7 @@ export default function WarehouseTransfersPage() {
               </span>
             </div>
           }>
-          <TrendChart trend={d.trend} />
+          <TrendChart trend={a.trend} />
         </Panel>
       </div>
 
@@ -295,35 +358,38 @@ export default function WarehouseTransfersPage() {
         </div>
         <Panel title="Transfer by Type" icon={<PieChart size={16} />} className="relative">
           <div className="relative pt-2">
-            <Donut data={d.byType} total={k.total} />
+            <Donut data={a.byType} />
           </div>
         </Panel>
         <Panel title="Top Transfer Products" icon={<Box size={16} />}>
-          <ul className="space-y-3.5">
-            {d.topProducts.map((t, i) => {
-              const p = productOf(t.sku);
-              return (
-                <li key={t.sku} className="flex items-center gap-3">
-                  <span className={cn('grid h-8 w-9 shrink-0 place-items-center rounded-lg text-[0.68rem] font-bold', CHIP[p.short])}>{p.short}</span>
+          {a.topProducts.length ? (
+            <ul className="space-y-3.5">
+              {a.topProducts.map((t, i) => (
+                <li key={t.variantId} className="flex items-center gap-3">
+                  <span className={cn('grid h-8 w-9 shrink-0 place-items-center rounded-lg text-[0.68rem] font-bold', CHIP[i % CHIP.length])}>{initials(t.name ?? t.sku)}</span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline gap-2 text-[0.74rem]">
-                      <span className="min-w-0 flex-1 truncate font-medium">{p.name}</span>
+                      <span className="min-w-0 flex-1 truncate font-medium" title={t.sku ?? undefined}>
+                        {t.name ?? t.sku ?? '—'}
+                      </span>
                       <span className="font-bold">{t.pct}%</span>
                     </div>
                     <div className="mt-1.5 h-1.5 rounded-full bg-track">
-                      <div className="h-full rounded-full bg-brand" style={{width: `${t.pct * 2.4}%`, opacity: BAR_OPACITY[i]}} />
+                      <div className="h-full rounded-full bg-brand" style={{width: `${t.pct}%`, opacity: BAR_OPACITY[i]}} />
                     </div>
                   </div>
                 </li>
-              );
-            })}
-          </ul>
+              ))}
+            </ul>
+          ) : (
+            none('No transfers in this range.')
+          )}
         </Panel>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-[2.1fr_1fr_1fr]">
         <Panel
-          title="Recent Transfer Requests"
+          title="Recent Transfers"
           icon={<FileText size={16} />}
           className="lg:col-span-2 xl:col-span-1"
           action={
@@ -339,51 +405,59 @@ export default function WarehouseTransfersPage() {
                   <th className="px-1.5 py-2">From Warehouse</th>
                   <th className="px-1.5 py-2">To Warehouse</th>
                   <th className="px-1.5 py-2 text-right">Items</th>
-                  <th className="py-2 pl-1.5 text-right">Qty</th>
+                  <th className="py-2 pl-1.5 text-right">Units</th>
                 </tr>
               </thead>
               <tbody className="text-[0.76rem]">
                 {recent.map(t => (
                   <tr key={t.id} className="border-b border-line last:border-0">
-                    <td className="py-3.5 pr-2 font-bold whitespace-nowrap">{t.id}</td>
-                    <td className="px-1.5 py-3.5 whitespace-nowrap text-ink-2">{t.from}</td>
-                    <td className={cn('px-1.5 py-3.5 whitespace-nowrap', t.mine ? 'font-semibold text-ink' : 'text-ink-2')}>{t.to}</td>
-                    <td className="px-1.5 py-3.5 text-right">{t.items}</td>
-                    <td className="py-3.5 pl-1.5 text-right font-bold">{fmt(t.qty)}</td>
+                    <td className="py-3.5 pr-2 font-bold whitespace-nowrap">{t.trNo}</td>
+                    <td className={cn('px-1.5 py-3.5 whitespace-nowrap', t.source.id === warehouseId ? 'font-semibold text-ink' : 'text-ink-2')}>{whText(t.source)}</td>
+                    <td className={cn('px-1.5 py-3.5 whitespace-nowrap', t.destination.id === warehouseId ? 'font-semibold text-ink' : 'text-ink-2')}>{whText(t.destination)}</td>
+                    <td className="px-1.5 py-3.5 text-right">{t.itemsCount}</td>
+                    <td className="py-3.5 pl-1.5 text-right font-bold">{fmt(t.units)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            {!recent.length ? none('No transfers yet.') : null}
           </div>
         </Panel>
         <Panel title="Transfer by Warehouse" icon={<Warehouse size={16} />}>
-          <ul className="space-y-4 pt-6">
-            {d.warehouses.map(w => {
-              const v = d.byWarehouse[w.code];
-              return (
-                <li key={w.code} className="flex items-center gap-2.5 text-[0.76rem]">
-                  <span className="min-w-0 flex-1 truncate">{w.name} ({w.code})</span>
-                  <span className="h-1.5 w-7 shrink-0 overflow-hidden rounded-full bg-track">
-                    <span className="block h-full rounded-full bg-brand" style={{width: `${Math.max(12, (v / whMax) * 100)}%`, opacity: 0.4 + (v / whMax) * 0.6}} />
-                  </span>
-                  <span className="w-8 text-right font-bold">{v}</span>
-                </li>
-              );
-            })}
-          </ul>
+          {a.byWarehouse.length ? (
+            <ul className="space-y-4 pt-6">
+              {a.byWarehouse.map(w => {
+                const v = whUnits(w);
+                return (
+                  <li key={w.warehouse.id} className="flex items-center gap-2.5 text-[0.76rem]" title={`${fmt(w.inUnits)} in · ${fmt(w.outUnits)} out`}>
+                    <span className="min-w-0 flex-1 truncate">
+                      {whText(w.warehouse)}
+                      {w.warehouse.code ? ` (${w.warehouse.code})` : ''}
+                    </span>
+                    <span className="h-1.5 w-7 shrink-0 overflow-hidden rounded-full bg-track">
+                      <span className="block h-full rounded-full bg-brand" style={{width: `${Math.max(12, (v / whMax) * 100)}%`, opacity: 0.4 + (v / whMax) * 0.6}} />
+                    </span>
+                    <span className="w-12 text-right font-bold">{fmt(v)}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            none('No transfers with other warehouses in this range.')
+          )}
         </Panel>
         <Panel title="Quick Actions" icon={<Zap size={16} />}>
           <div className="grid grid-cols-2 gap-2.5 pt-2">
             {[
               {label: 'Create Transfer', href: '/transfer/create', Icon: PlusCircle},
-              {label: 'Approval Queue', href: '/transfer/approvals', Icon: UserRound, badge: k.pending},
+              {label: 'Approval Queue', href: '/transfer/approvals', Icon: UserRound, badge: k.pendingApproval},
               {label: 'In Transit Tracking', href: '/transfer/in-transit', Icon: Truck},
               {label: 'Transfer Reports', href: '/transfer/completed', Icon: BarChart3},
-            ].map(a => (
-              <Link key={a.label} href={a.href} className="relative flex min-h-[92px] flex-col items-center justify-center gap-1.5 rounded-xl border border-line bg-surface px-1.5 py-3 text-center text-[0.74rem] leading-tight font-medium shadow-card transition hover:border-brand">
-                <a.Icon size={20} className="text-brand" />
-                {a.label}
-                {a.badge ? <span className="absolute -top-1.5 right-1.5 rounded-full bg-brand px-1.5 py-px text-[0.62rem] font-bold text-white">{a.badge}</span> : null}
+            ].map(q => (
+              <Link key={q.label} href={q.href} className="relative flex min-h-[92px] flex-col items-center justify-center gap-1.5 rounded-xl border border-line bg-surface px-1.5 py-3 text-center text-[0.74rem] leading-tight font-medium shadow-card transition hover:border-brand">
+                <q.Icon size={20} className="text-brand" />
+                {q.label}
+                {q.badge ? <span className="absolute -top-1.5 right-1.5 rounded-full bg-brand px-1.5 py-px text-[0.62rem] font-bold text-white">{q.badge}</span> : null}
               </Link>
             ))}
           </div>

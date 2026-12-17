@@ -1,14 +1,9 @@
 'use client';
 import Link from 'next/link';
 import {usePathname} from 'next/navigation';
-import {useState, type ReactNode} from 'react';
+import type {ReactNode} from 'react';
 import {STOCK_TABS} from '@/constants/nav';
-import {Modal} from '@/components/ui/Modal';
-import {Button} from '@/components/ui/primitives';
 import {cn, fmt} from '@/lib/hooks';
-import {warehouseRepository} from '@/repositories/warehouse.repository';
-import {toast} from '@/store';
-import type {StockRecord} from '@/types';
 
 /** Breadcrumb + title (+ code badge) + subtitle + action, as on the W4.0x screens. */
 export function StockHeader({crumb, title, badge, subtitle, action, noCrumb}: {crumb: string; title: string; badge?: string; subtitle: string; action?: ReactNode; noCrumb?: boolean}) {
@@ -100,67 +95,6 @@ export function SubTabs<K extends string>({tabs, value, onChange}: {tabs: readon
   );
 }
 
-/** Plan restock for a record below minimum (creates a restock PO). */
-export function RestockDialog({record, onClose, onDone}: {record: StockRecord | null; onClose: () => void; onDone: () => void}) {
-  const suggest = record ? Math.max(record.minimum * 2 - record.available, record.monthlyUse - record.available, record.minimum) : 0;
-  const [qty, setQty] = useState<number | ''>('');
-  const [busy, setBusy] = useState(false);
-  const value = qty === '' ? suggest : qty;
-  return (
-    <Modal open={!!record} onClose={onClose} label="Plan restock" className="max-w-md p-6">
-      {record ? (
-        <>
-          <p className="text-[1.15rem] font-semibold">Plan restock</p>
-          <p className="text-[0.88rem] text-ink-2">
-            {record.product} · {record.warehouse}
-          </p>
-          <div className="mt-4 grid grid-cols-3 gap-2 text-center text-[0.8rem]">
-            {(
-              [
-                ['Available', record.available],
-                ['Minimum', record.minimum],
-                ['Monthly use', record.monthlyUse],
-              ] as const
-            ).map(([k, n]) => (
-              <div key={k} className="rounded-lg bg-surface-2 p-2">
-                <p className="text-ink-3">{k}</p>
-                <p className="text-[1.1rem] font-bold">{fmt(n)}</p>
-              </div>
-            ))}
-          </div>
-          <label className="mt-4 block">
-            <span className="mb-1.5 block text-[0.86rem] font-semibold">Restock quantity (packs)</span>
-            <input type="number" min={1} value={value} onChange={e => setQty(e.target.value === '' ? '' : Math.max(0, Math.floor(Number(e.target.value))))} className="h-11 w-full rounded-xl border border-line bg-surface-2 px-3 text-[1.05rem] font-semibold outline-none focus:border-brand" />
-            <span className="mt-1 block text-[0.78rem] text-ink-3">Suggested {fmt(suggest)} — two times the minimum or one month of use, whichever is higher.</span>
-          </label>
-          <div className="mt-5 grid grid-cols-2 gap-3">
-            <Button variant="outline" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button
-              loading={busy}
-              onClick={async () => {
-                setBusy(true);
-                try {
-                  const p = await warehouseRepository.ledger.planRestock(record.id, value || 0);
-                  toast.success('Restock planned', `${p.po} · ${fmt(p.qty)} packs of ${record.product}`);
-                  setQty('');
-                  onDone();
-                } catch (e) {
-                  toast.error('Could not plan restock', (e as Error).message);
-                } finally {
-                  setBusy(false);
-                }
-              }}>
-              Create restock PO
-            </Button>
-          </div>
-        </>
-      ) : null}
-    </Modal>
-  );
-}
-
 /** Simple bordered card with a title row. */
 export function Panel({title, action, children, className}: {title?: ReactNode; action?: ReactNode; children: ReactNode; className?: string}) {
   return (
@@ -176,4 +110,6 @@ export function Panel({title, action, children, className}: {title?: ReactNode; 
   );
 }
 
-export const recordHref = (id: string) => `/in-stock/batch/${encodeURIComponent(id)}`;
+/** Batch traceability page (takes a batch id; a batch number also resolves). */
+export const recordHref = (batchId: string) => `/in-stock/batch/${encodeURIComponent(batchId)}`;
+export const productHref = (variantId: string) => `/in-stock/product/${encodeURIComponent(variantId)}`;

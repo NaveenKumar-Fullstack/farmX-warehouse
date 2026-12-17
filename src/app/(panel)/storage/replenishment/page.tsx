@@ -1,207 +1,169 @@
 'use client';
 import {useRouter, useSearchParams} from 'next/navigation';
 import {Suspense, useState} from 'react';
+import {Plus} from 'lucide-react';
+import {errorMessage} from '@/api/errors';
+import {useLoad} from '@/api/useOp';
+import {Block, PickWarehouse, label, nf, useDashScope} from '@/components/dashboard/useDash';
+import {useWrite} from '@/components/dashboard/useWrite';
 import {FieldModal, FlowField, fieldCls} from '@/components/gate/FieldModal';
-import {StorageHeader, outlineBtn, primaryBtn, storageCard} from '@/components/storage/StorageParts';
-import {EmptyState, ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, fmt, useResource} from '@/lib/hooks';
-import {storageRepository, type ReplenishView} from '@/repositories/storage.repository';
+import {MoveFlow} from '@/components/storage/MoveFlow';
+import {StorageHeader, primaryBtn, storageCard} from '@/components/storage/StorageParts';
+import {Pager} from '@/components/ui/ApiStates';
+import {PageSkeleton} from '@/components/ui/primitives';
+import {cn} from '@/lib/hooks';
+import {replenishmentRepository as R, type MoveTask} from '@/repositories/binTransfer.repository';
+import {gridBins, storageRepository} from '@/repositories/storage.repository';
+import {toast} from '@/store';
+import {useCan} from '@/store/shell';
 
-type Scan = {kind: 'source' | 'destination'; value: string; busy: boolean; err: string};
+type View = 'OPEN_ALL' | 'DONE' | 'CANCELLED';
 
-function Replenishment() {
+/** W8.10 "Replenishment Move" on replenishment/tasks (02.103–02.107): pick face ← reserve, RP-. */
+function ReplenishmentView() {
   const router = useRouter();
-  const id = useSearchParams().get('task') ?? undefined;
-  const res = useResource(() => storageRepository.replenishment(id), [id]);
-  const open = useResource(() => storageRepository.openReplenishments(), []);
-  const [ok, setOk] = useState<{source: boolean; destination: boolean}>({source: false, destination: false});
-  const [scan, setScan] = useState<Scan | null>(null);
-  const [review, setReview] = useState<{busy: boolean; err: string} | null>(null);
-  const [done, setDone] = useState<{movement: string; pickStock: number; reserveRemaining: number} | null>(null);
-  const v: ReplenishView | null | undefined = res.data;
-
-  const verify = async () => {
-    if (!scan || !v) return;
-    setScan({...scan, busy: true, err: ''});
+  const taskId = useSearchParams().get('task');
+  const {warehouseId} = useDashScope();
+  const can = useCan();
+  const [view, setView] = useState<View>('OPEN_ALL');
+  const [rows, setRows] = useState<MoveTask[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [more, setMore] = useState(false);
+  const [tick, setTick] = useState(0);
+  const [create, setCreate] = useState(false);
+  const list = useLoad(
+    async sig => {
+      const p = await R.list({warehouseId, status: view}, undefined, {signal: sig});
+      setRows(p.items);
+      setCursor(p.meta.nextCursor ?? null);
+      return p;
+    },
+    [warehouseId, view, tick],
+  );
+  const loadMore = async () => {
+    if (!cursor) return;
+    setMore(true);
     try {
-      if (scan.kind === 'source') await storageRepository.verifyReplenishSource(v.task.id, scan.value);
-      else await storageRepository.verifyReplenishDestination(v.task.id, scan.value);
-      const next = {...ok, [scan.kind]: true};
-      setOk(next);
-      setScan(null);
-      if (scan.kind === 'destination' && next.source) setReview({busy: false, err: ''});
+      const p = await R.list({warehouseId, status: view}, cursor);
+      setRows(r => [...r, ...p.items]);
+      setCursor(p.meta.nextCursor ?? null);
     } catch (e) {
-      setScan(s => (s ? {...s, busy: false, err: (e as Error).message} : s));
+      toast.error('Could not load more', errorMessage(e));
+    } finally {
+      setMore(false);
     }
   };
-  const confirm = async () => {
-    if (!v) return;
-    setReview({busy: true, err: ''});
-    try {
-      const r = await storageRepository.completeReplenishment(v.task.id);
-      setReview(null);
-      setDone(r);
-    } catch (e) {
-      setReview({busy: false, err: (e as Error).message});
-    }
-  };
-  const status = (b: boolean) => (b ? 'Verified' : 'Pending');
-  const after = v ? v.face.used + v.task.qty : 0;
-  const switchTask = (t: string) => {
-    setOk({source: false, destination: false});
-    router.replace(`/storage/replenishment?task=${encodeURIComponent(t)}`);
-  };
+  const selected = taskId ?? rows[0]?.id ?? null;
+  const detail = useLoad(sig => (selected ? R.get(selected, {signal: sig}) : Promise.resolve(null)), [selected, tick]);
+  const reload = () => setTick(t => t + 1);
 
   return (
     <div className="space-y-5">
-      <StorageHeader page="Replenishment Move" title="Replenishment Move" sub="Replenish the pick face from reserve stock." code="W8.10" />
-      {res.status === 'error' && v === undefined ? (
-        <ErrorState error={res.error} onRetry={res.retry} />
-      ) : v === undefined ? (
-        <PageSkeleton />
-      ) : v === null ? (
+      <StorageHeader
+        page="Replenishment Move"
+        title="Replenishment Move"
+        sub="Refill pick faces from reserve stock (FEFO source). Tasks are also raised when a pick face drops below its minimum."
+        code="W8.10"
+        action={
+          can('floor.move') && warehouseId ? (
+            <button onClick={() => setCreate(true)} className={primaryBtn}>
+              <Plus size={16} /> New replenishment
+            </button>
+          ) : null
+        }
+      />
+      <div className="grid gap-5 lg:grid-cols-[360px_minmax(0,1fr)] [&>*]:min-w-0">
         <section className={storageCard}>
-          <EmptyState title="No open replenishment tasks" body="Every pick face is above its minimum level." />
-          <div className="flex justify-center">
-            <button onClick={() => router.push('/storage')} className={outlineBtn}>
-              Back to grid
-            </button>
+          <div className="flex gap-1 rounded-lg bg-surface-2 p-1">
+            {(
+              [
+                ['OPEN_ALL', 'Open'],
+                ['DONE', 'Done'],
+                ['CANCELLED', 'Cancelled'],
+              ] as const
+            ).map(([v, t]) => (
+              <button key={v} onClick={() => setView(v)} aria-pressed={view === v} className={cn('h-9 flex-1 rounded-md text-[0.86rem] font-semibold', view === v ? 'bg-surface shadow-card' : 'text-ink-2')}>
+                {t}
+              </button>
+            ))}
           </div>
-        </section>
-      ) : (
-        <div className="rise space-y-5">
-          <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px] [&>*]:min-w-0">
-            <section className={storageCard}>
-              <div className="flex flex-wrap items-center gap-3">
-                <h2 className="min-w-0 flex-1 text-[1.2rem] font-semibold">Replenishment task {v.task.id}</h2>
-                {(open.data?.length ?? 0) > 1 ? (
-                  <select value={v.task.id} onChange={e => switchTask(e.target.value)} aria-label="Replenishment task" className="h-10 rounded-lg border border-line bg-surface px-3 text-[0.88rem]">
-                    {open.data!.map(t => (
-                      <option key={t.id}>{t.id}</option>
-                    ))}
-                  </select>
-                ) : null}
-              </div>
-              <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                <FlowField label="Product / batch">{`${v.task.product} · ${v.task.batch}`}</FlowField>
-                <FlowField label="Quantity">{`${fmt(v.task.qty)} units`}</FlowField>
-                <FlowField label="Source bin">{v.task.source}</FlowField>
-                <FlowField label="Destination bin">{v.task.destination}</FlowField>
-                <FlowField label="Source scan">
-                  <div className={cn(fieldCls, v.task.status === 'Completed' || ok.source ? 'text-green' : '')}>{v.task.status === 'Completed' ? 'Completed' : status(ok.source)}</div>
-                </FlowField>
-                <FlowField label="Destination scan">
-                  <div className={cn(fieldCls, v.task.status === 'Completed' || ok.destination ? 'text-green' : '')}>{v.task.status === 'Completed' ? 'Completed' : status(ok.destination)}</div>
-                </FlowField>
-              </div>
-              {v.task.status === 'Open' ? (
-                <div className="mt-6 flex flex-wrap gap-3">
-                  <button onClick={() => setScan({kind: 'source', value: v.task.source, busy: false, err: ''})} className={`${primaryBtn} min-w-[150px]`}>
-                    Scan source
-                  </button>
-                  <button onClick={() => setScan({kind: 'destination', value: v.task.destination, busy: false, err: ''})} disabled={!ok.source} title={ok.source ? undefined : 'Scan the source bin first'} className={`${primaryBtn} min-w-[180px]`}>
-                    Scan destination
-                  </button>
-                </div>
-              ) : (
-                <p className="mt-5 text-[0.92rem] text-green">This task is completed.</p>
-              )}
-            </section>
-            <section className={storageCard}>
-              <h2 className="text-[1.2rem] font-semibold">Min-max trigger</h2>
-              <dl className="mt-4 space-y-4">
-                {[
-                  ['Source available', `${fmt(v.batchAvailable)} units`],
-                  ['Move quantity', `${fmt(v.task.qty)} units`],
-                  ['Destination', `Pick face · ${v.face.used} / ${v.face.max}`],
-                  ['After movement', `${fmt(v.task.status === 'Open' ? after : v.face.used)} units`],
-                  ['Quality', 'Released stock only'],
-                ].map(([k, val]) => (
-                  <div key={k}>
-                    <dt className="text-[0.8rem] text-ink-2">{k}</dt>
-                    <dd className="text-[1rem] font-semibold">{val}</dd>
-                  </div>
+          <Block s={list} h="h-60" className="mt-3">
+            {() => (
+              <ul className="mt-3 divide-y divide-line">
+                {rows.map(t => (
+                  <li key={t.id}>
+                    <button onClick={() => router.replace(`/storage/replenishment?task=${t.id}`)} className={cn('w-full px-2 py-3 text-left', t.id === selected ? 'bg-orange-soft/40' : 'hover:bg-surface-2')}>
+                      <span className="flex items-center gap-2">
+                        <b className="font-mono text-[0.86rem]">{t.taskNo}</b>
+                        <span className="ml-auto text-[0.76rem] text-ink-2">{label(t.status)}</span>
+                      </span>
+                      <span className="block text-[0.84rem]">{t.product.name ?? '—'}</span>
+                      <span className="text-[0.78rem] text-ink-2">
+                        {t.sourceBin?.code ?? '—'} → {t.destBin?.code ?? '—'} · {nf(t.qty)}
+                      </span>
+                    </button>
+                  </li>
                 ))}
-              </dl>
-            </section>
-          </div>
-          <div className="flex flex-wrap justify-between gap-3">
-            <button onClick={() => router.push('/storage')} className={`${outlineBtn} min-w-[120px]`}>
-              Cancel
-            </button>
-            <button onClick={() => setReview({busy: false, err: ''})} disabled={!ok.source || !ok.destination || v.task.status !== 'Open'} className={`${primaryBtn} min-w-[210px]`}>
-              Review replenishment
-            </button>
-          </div>
+                {!rows.length ? <li className="py-8 text-center text-ink-3">{view === 'OPEN_ALL' ? 'No open replenishment tasks — every pick face is above its minimum.' : 'Nothing here.'}</li> : null}
+              </ul>
+            )}
+          </Block>
+          <Pager meta={{nextCursor: cursor}} page={1} limit={20} onLoadMore={loadMore} loading={more} rowsShown={rows.length} />
+        </section>
+        <div>
+          {selected ? (
+            <Block s={detail} h="h-80">
+              {t => (t ? <MoveFlow kind="REPLENISH" t={t} canMove={can('floor.move')} reload={reload} /> : null)}
+            </Block>
+          ) : (
+            <p className={cn(storageCard, 'py-12 text-center text-ink-3')}>Pick a task.</p>
+          )}
         </div>
-      )}
-
-      {v ? (
-        <>
-          <FieldModal
-            open={scan?.kind === 'source'}
-            title="Scan reserve source"
-            sub="Verify the source stock before replenishment."
-            primary="Verify source"
-            onPrimary={verify}
-            onClose={() => setScan(null)}
-            busy={scan?.busy}
-            error={scan?.err}
-            disabled={!scan?.value.trim()}>
-            <FlowField label="Expected source">{v.task.source}</FlowField>
-            <FlowField label="Scanned source">
-              <input value={scan?.value ?? ''} onChange={e => setScan(s => (s ? {...s, value: e.target.value, err: ''} : s))} placeholder="Scan or type the bin code" aria-label="Scanned source" className={fieldCls} />
-            </FlowField>
-            <FlowField label="Available batch stock">{`${fmt(v.batchAvailable)} units`}</FlowField>
-          </FieldModal>
-          <FieldModal
-            open={scan?.kind === 'destination'}
-            title="Scan pick destination"
-            sub="Validate pick-face compatibility and space."
-            primary="Review replenishment"
-            onPrimary={verify}
-            onClose={() => setScan(null)}
-            busy={scan?.busy}
-            error={scan?.err}
-            disabled={!scan?.value.trim()}>
-            <FlowField label="Destination">
-              <input value={scan?.value ?? ''} onChange={e => setScan(s => (s ? {...s, value: e.target.value, err: ''} : s))} placeholder="Scan or type the pick-face code" aria-label="Destination" className={fieldCls} />
-            </FlowField>
-            <FlowField label="Current stock">{`${fmt(v.face.used)} units`}</FlowField>
-            <FlowField label="After move">{`${fmt(after)} units · max ${fmt(v.face.max)}`}</FlowField>
-          </FieldModal>
-          <FieldModal open={!!review} title="Confirm replenishment" sub="Both source and destination scans are verified." primary="Confirm move" onPrimary={confirm} onClose={() => setReview(null)} busy={review?.busy} error={review?.err}>
-            <FlowField label="Source">{v.task.source}</FlowField>
-            <FlowField label="Destination">{v.task.destination}</FlowField>
-            <FlowField label="Move quantity">{`${fmt(v.task.qty)} units`}</FlowField>
-            <FlowField label="Source batch remaining">{`${fmt(Math.max(0, v.batchAvailable - v.task.qty))} units`}</FlowField>
-          </FieldModal>
-          <FieldModal
-            open={!!done}
-            title="Replenishment complete"
-            sub="Reserve and pick-face balances have been updated."
-            primary="Back to grid"
-            onPrimary={() => router.push('/storage')}
-            onClose={() => {
-              setDone(null);
-              setOk({source: false, destination: false});
-              res.retry();
-              open.retry();
-            }}>
-            <FlowField label="Movement">{done?.movement ?? ''}</FlowField>
-            <FlowField label="Pick stock">{done ? `${fmt(done.pickStock)} units` : ''}</FlowField>
-            <FlowField label="Reserve batch remaining">{done ? `${fmt(done.reserveRemaining)} units` : ''}</FlowField>
-          </FieldModal>
-        </>
-      ) : null}
+      </div>
+      {!warehouseId ? <PickWarehouse what="Creating replenishment tasks" /> : null}
+      {create && warehouseId ? <CreateReplenish warehouseId={warehouseId} onClose={() => setCreate(false)} onDone={id => (setCreate(false), reload(), router.replace(`/storage/replenishment?task=${id}`))} /> : null}
     </div>
+  );
+}
+
+function CreateReplenish({warehouseId, onClose, onDone}: {warehouseId: string; onClose: () => void; onDone: (id: string) => void}) {
+  const grid = useLoad(sig => storageRepository.grid({warehouseId}, {signal: sig}), [warehouseId]);
+  const [dest, setDest] = useState('');
+  const [qty, setQty] = useState('');
+  const write = useWrite();
+  const faces = grid.data ? gridBins(grid.data).filter(b => b.binType === 'PICK_FACE' || b.binType === 'PICK') : [];
+  const bins = faces.length ? faces : grid.data ? gridBins(grid.data) : [];
+  const save = async () => {
+    if (!dest) return;
+    const r = await write.run(key => R.create({warehouseId, destBinId: dest, ...(qty ? {qty: Number(qty)} : {})}, key));
+    if (r) {
+      toast.success(`${r.taskNo} created`, `${nf(r.qty)} from ${r.sourceBin?.code ?? 'reserve'} to ${r.destBin?.code ?? 'pick face'}`);
+      onDone(r.id);
+    }
+  };
+  return (
+    <FieldModal open title="New replenishment" sub="Source = FEFO reserve bin; quantity defaults to max − current. One open task per bin and SKU." primary="Create task" onPrimary={save} onClose={onClose} busy={write.busy} error={Object.values(write.fieldErrors).join(' · ')} disabled={!dest}>
+      <FlowField label="Pick face (destination)" required>
+        <select value={dest} onChange={e => setDest(e.target.value)} className={fieldCls} aria-label="Destination bin">
+          <option value="">{grid.status === 'loading' ? 'Loading bins…' : 'Select bin'}</option>
+          {bins.map(b => (
+            <option key={b.id} value={b.id}>
+              {b.code} · {b.zone.name} · {nf(b.usedUnits)}/{nf(b.maxUnits)}
+            </option>
+          ))}
+        </select>
+      </FlowField>
+      <FlowField label="Quantity (optional)">
+        <input value={qty} onChange={e => setQty(e.target.value.replace(/\D/g, ''))} inputMode="numeric" placeholder="max − current" aria-label="Quantity" className={fieldCls} />
+      </FlowField>
+    </FieldModal>
   );
 }
 
 export default function ReplenishmentPage() {
   return (
     <Suspense fallback={<PageSkeleton />}>
-      <Replenishment />
+      <ReplenishmentView />
     </Suspense>
   );
 }

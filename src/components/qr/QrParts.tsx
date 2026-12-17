@@ -140,4 +140,4 @@ export function QrDialog({open, onClose, icon: Icon, tone, title, children, acti
   );
 }
 
-export const QR_FOOTER = 'FarmX · W7 Warehouse QR Labeling · Sample data · Warehouse selection is a visual context; labels are kept in this browser session until the API is connected.';
+

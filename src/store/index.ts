@@ -2,7 +2,7 @@
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
 import {SETTINGS_KEY, type AccentId, type DensityId, type FontId, type FontSizeId} from '@/constants/theme';
-import type {RangeId} from '@/mocks/dashboards.mock';
+import type {RangeId} from '@/lib/dateRange';
 import type {User} from '@/types';
 
 /** Appearance preferences (Settings → Appearance). Applied by <SettingsApplier/>. */
@@ -22,16 +22,22 @@ export const useSettings = create<SettingsState>()(
   persist(set => ({...DEFAULTS, set: p => set(p), reset: () => set({...DEFAULTS})}), {name: SETTINGS_KEY, version: 1}),
 );
 
+/**
+ * Signed-in user for the UI, derived from GET /v1/wms/me (see store/shell.ts). Not persisted:
+ * after a reload the guard refreshes the session and loads /me again.
+ */
 interface AuthState {
   user: User | null;
+  /** Replace the UI user (Settings → profile edits). */
   login: (u: User) => void;
   logout: () => void;
 }
-export const useAuth = create<AuthState>()(
-  persist(set => ({user: null, login: user => set({user}), logout: () => set({user: null})}), {name: 'farmx.wms.auth', version: 1}),
-);
+export const useAuth = create<AuthState>(set => ({user: null, login: user => set({user}), logout: () => set({user: null})}));
 
-/** Warehouse filter in the top bar ('all' or a warehouse id) and the dashboard date range. */
+/**
+ * Warehouse in scope ('all' or a warehouse id from /me) and the dashboard date range. Persisted,
+ * so the choice survives reloads; store/shell.ts drops an id the user can no longer open.
+ */
 interface ScopeState {
   warehouse: string;
   range: RangeId;
@@ -39,9 +45,26 @@ interface ScopeState {
   setRange: (range: RangeId) => void;
 }
 export const useScope = create<ScopeState>()(
-  persist(set => ({warehouse: 'all', range: 'month', setWarehouse: warehouse => set({warehouse}), setRange: range => set({range})}), {name: 'farmx.wms.scope', version: 1}),
+  persist(set => ({warehouse: '', range: 'month', setWarehouse: warehouse => set({warehouse}), setRange: range => set({range})}), {
+    name: 'farmx.wms.scope',
+    version: 2,
+    // v1 held mock ids ('mother', …): start again from the user's default warehouse.
+    migrate: (old, version) => ({...(old as ScopeState), ...(version < 2 ? {warehouse: ''} : {})}),
+  }),
 );
 
+/** warehouseId for repositories: undefined = "All warehouses" (or not chosen yet). */
+export const currentWarehouseId = (): string | undefined => {
+  const w = useScope.getState().warehouse;
+  return w && w !== 'all' ? w : undefined;
+};
+/** `{warehouseId}` query fragment for scoped calls ({} for All warehouses). */
+export const scopeQuery = (): {warehouseId?: string} => {
+  const id = currentWarehouseId();
+  return id ? {warehouseId: id} : {};
+};
+
+/** @deprecated Mock read-state used by the mock search page. The bell uses the backend. */
 /** Read-state of notifications (ids marked read). */
 interface InboxState {
   read: string[];

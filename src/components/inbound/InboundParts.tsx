@@ -3,10 +3,30 @@ import Link from 'next/link';
 import {usePathname} from 'next/navigation';
 import type {ReactNode} from 'react';
 import {ArrowLeft, Check, ChevronLeft, ChevronRight} from 'lucide-react';
-import {MOCK_GATE_STEPS, MOCK_GATE_TABS} from '@/mocks/inbound.mock';
 import {cn, fmt} from '@/lib/hooks';
 import {useScope} from '@/store';
-import {MOCK_WAREHOUSES} from '@/constants/mockData';
+import {useWarehouses} from '@/store/shell';
+
+/** Gate entry journey (static navigation; the live step of an entry comes from its `stepBar`). */
+export const GATE_STEPS = [
+  {n: '01', label: 'Shipment', href: '/gate/entry'},
+  {n: '02', label: 'Arrival', href: '/gate/entry'},
+  {n: '03', label: 'Gross weight', href: '/gate/weighbridge'},
+  {n: '04', label: 'Documents', href: '/gate/documents'},
+  {n: '05', label: 'Gate pass', href: '/gate/pass'},
+  {n: '06', label: 'Receiving', href: '/receiving'},
+  {n: '07', label: 'Exit tare', href: '/gate/weighbridge'},
+  {n: '08', label: 'Outward pass', href: '/gate/pass'},
+] as const;
+
+export const GATE_TABS = [
+  {label: 'Gate overview', href: '/gate'},
+  {label: 'Shipments', href: '/inbound/expected'},
+  {label: 'Weighbridge', href: '/gate/weighbridge'},
+  {label: 'Dock slots', href: '/gate/dock'},
+  {label: 'Vendor ASN', href: '/gate/asn'},
+  {label: 'Security log', href: '/gate/security'},
+] as const;
 
 /** Shared form control look for the inbound screens (Figma: 44px, 10px radius). */
 export const inputCls =
@@ -50,7 +70,7 @@ export function GateTabs() {
   const pathname = usePathname();
   return (
     <nav aria-label="Gate sections" className="no-scrollbar -mx-1 flex gap-1 overflow-x-auto px-1">
-      {MOCK_GATE_TABS.map(t => {
+      {GATE_TABS.map(t => {
         const on = pathname === t.href;
         return (
           <Link
@@ -70,7 +90,7 @@ export function GateTabs() {
 export function GateSteps({current}: {current: number}) {
   return (
     <ol aria-label="Gate entry steps" className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8">
-      {MOCK_GATE_STEPS.map((s, i) => {
+      {GATE_STEPS.map((s, i) => {
         const done = i < current;
         const on = i === current;
         const cls = cn(
@@ -241,11 +261,11 @@ export function FlowSteps({steps, current}: {steps: readonly {label: string; hre
   );
 }
 
-/** "FarmX Warehouse · Mother WH – Eluru · Sample operational data" */
+/** "FarmX Warehouse · FarmX Bhopal Hub" (the selected warehouse from /wms/me). */
 export function SampleFooter({text}: {text?: string}) {
   const wh = useScope(s => s.warehouse);
-  const name = MOCK_WAREHOUSES.find(w => w.id === wh)?.short ?? 'All warehouses';
-  return <p className="pt-2 text-[0.78rem] text-ink-2">{text ?? `FarmX Warehouse · ${name} · Sample operational data`}</p>;
+  const name = useWarehouses().find(w => w.id === wh)?.name ?? 'All warehouses';
+  return <p className="pt-2 text-[0.78rem] text-ink-2">{text ?? `FarmX Warehouse · ${name}`}</p>;
 }
 
 /** Soft grey "cell pill" the Figma uses inside document / ASN tables. */

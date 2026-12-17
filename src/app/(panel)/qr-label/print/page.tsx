@@ -1,416 +1,346 @@
 'use client';
-import {useRouter} from 'next/navigation';
-import {useEffect, useRef, useState} from 'react';
-import QRCode from 'qrcode';
-import {AlertTriangle, ArrowLeft, Check, ChevronLeft, ChevronRight, Loader2, Minus, Plus, Printer, RefreshCw, Thermometer} from 'lucide-react';
-import {Crumbs, FlowSteps, Panel} from '@/components/inbound/InboundParts';
-import {FormModal} from '@/components/inbound/GateKit';
-import {RelatedActions} from '@/components/inbound/RecvKit';
-import {Button, ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, useResource} from '@/lib/hooks';
-import {printHtml} from '@/lib/pdf';
-import {inboundRepository, type PrintSettings} from '@/repositories/inbound.repository';
+import Link from 'next/link';
+import {useSearchParams} from 'next/navigation';
+import {Suspense, useEffect, useState} from 'react';
+import {AlertTriangle, Check, FileDown, Loader2, Printer, RefreshCw, Settings2} from 'lucide-react';
+import {saveFile} from '@/api/download';
+import {errorMessage, isApiError} from '@/api/errors';
+import {useLoad} from '@/api/useOp';
+import {Block, label, nf} from '@/components/dashboard/useDash';
+import {useWrite} from '@/components/dashboard/useWrite';
+import {FlowSteps} from '@/components/inbound/InboundParts';
+import {QrDialog, QrHeader, QrImg, QrSelect, qrBtn, qrCard, qrPrimary} from '@/components/qr/QrParts';
+import {ComingSoon} from '@/components/ui/ApiStates';
+import {Badge, PageSkeleton} from '@/components/ui/primitives';
+import {cn} from '@/lib/hooks';
+import {LEVELS, qrRepository as Q, type Consignment, type Level, type PrintFormat, type PrintJob, type PrintSettings} from '@/repositories/qr.repository';
 import {toast} from '@/store';
+import {useCan} from '@/store/shell';
 
-const STEPS = [
-  {label: 'QR Label Queue', href: '/qr-label'},
-  {label: 'Label Hierarchy', href: '/qr-label/generate'},
-  {label: 'Generate QR', href: '/qr-label/generate'},
-  {label: 'Print Preview'},
-  {label: 'Generated Labels'},
-  {label: 'Printed Details'},
-  {label: 'Completion'},
-] as const;
-const LEVELS = ['Carton', 'Pallet', 'Case', 'Unit'] as const;
-type Level = (typeof LEVELS)[number];
+const STEPS = [{label: '1. QR Label Queue', href: '/qr-label/queue'}, {label: 'Label Hierarchy'}, {label: 'Generate QR'}, {label: 'Print Preview'}, {label: 'Validate Labels'}, {label: 'Complete'}];
+const PRINT_TONE = {QUEUED: 'amber', PRINTING: 'blue', DONE: 'green', FAILED: 'red', CANCELLED: 'grey'} as const;
+const field = 'h-10 w-full rounded-lg border border-line bg-surface px-3 text-[0.86rem] outline-none focus:border-[#d9480f]';
 
-/** Deterministic 1D barcode look from a string (visual only; the QR carries the data). */
-function Barcode({code}: {code: string}) {
-  const bars: number[] = [];
-  for (const ch of code) {
-    const c = ch.charCodeAt(0);
-    bars.push((c % 3) + 1, ((c >> 2) % 2) + 1, ((c >> 3) % 3) + 1, ((c >> 1) % 2) + 1);
-  }
-  let x = 0;
-  const rects = bars.map((w, i) => {
-    const r = i % 2 === 0 ? <rect key={i} x={x} y={0} width={w} height={34} fill="currentColor" /> : null;
-    x += w;
-    return r;
-  });
+function PrintView() {
+  const sp = useSearchParams();
+  const receiptId = sp.get('receiptId');
+  const [tick, setTick] = useState(0);
+  const res = useLoad(sig => (receiptId ? Q.consignment(receiptId, {signal: sig}) : Promise.resolve(null)), [receiptId, tick]);
+  if (!receiptId) return <p className={cn(qrCard, 'p-8 text-center text-ink-3')}>Open a consignment from the QR Label Queue.</p>;
   return (
-    <svg viewBox={`0 0 ${x} 34`} preserveAspectRatio="none" className="h-9 w-full max-w-[200px] text-[#111318]" role="img" aria-label={`Barcode ${code}`}>
-      {rects}
-    </svg>
+    <div className="rise space-y-5">
+      <QrHeader icon={Printer} title="Print Preview" subtitle="Pick the label job, level, format and printer, then print and confirm.">
+        <span className={cn(qrBtn, 'cursor-default')} title="Printer online/offline status has no backend route yet">
+          Printer status <ComingSoon />
+        </span>
+      </QrHeader>
+      <FlowSteps steps={STEPS} current={3} />
+      <Block s={res} h="h-96">
+        {c => (c ? <Printing c={c} jobId0={sp.get('jobId')} reload={() => setTick(t => t + 1)} /> : null)}
+      </Block>
+    </div>
   );
 }
 
-type Job = {state: 'idle' | 'printing' | 'error' | 'done'; done: number; error?: string};
-
-/** Figma W7.04 "Print Preview". */
-export default function PrintPreviewPage() {
-  const router = useRouter();
-  const res = useResource(inboundRepository.printSetup);
-  const [s, setS] = useState<PrintSettings | null>(null);
-  const [level, setLevel] = useState<Level>('Carton');
-  const [n, setN] = useState(1);
-  const [svg, setSvg] = useState('');
-  const [job, setJob] = useState<Job>({state: 'idle', done: 0});
-  const [saving, setSaving] = useState(false);
-  const [checking, setChecking] = useState(false);
-  const [failure, setFailure] = useState(false);
-  const alive = useRef(true);
-  const d = res.data;
+function Printing({c, jobId0, reload}: {c: Consignment; jobId0: string | null; reload: () => void}) {
+  const can = useCan();
+  const manage = can('labels.manage');
+  const generated = c.jobs.filter(j => j.status === 'GENERATED');
+  const [jobId, setJobId] = useState(jobId0 && generated.some(j => j.id === jobId0) ? jobId0 : (generated[0]?.id ?? ''));
+  const [level, setLevel] = useState<Level | ''>('');
+  const [format, setFormat] = useState<PrintFormat>('PDF');
+  const [printerId, setPrinterId] = useState('');
+  const [copies, setCopies] = useState(1);
+  const [onlyUnsent, setOnlyUnsent] = useState(true);
+  const [grnBlock, setGrnBlock] = useState<string[] | null>(null);
+  const [pj, setPj] = useState<PrintJob | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const write = useWrite();
+  const report = useWrite();
+  const settings = useLoad(sig => Q.settings(c.warehouseId, {signal: sig}), [c.warehouseId]);
+  const s = settings.data;
   useEffect(() => {
-    alive.current = true;
-    return () => void (alive.current = false);
-  }, []);
-  useEffect(() => {
-    if (d && !s) setS(d.settings);
-  }, [d, s]);
-  const p = d?.preview;
-  const serial = p ? `FX-QR-${String(p.serialBase + n - 1).padStart(8, '0')}` : '';
-  useEffect(() => {
-    if (!p) return;
-    QRCode.toString(JSON.stringify({cn: d!.cn, sku: p.sku, batch: p.batch, exp: p.expiry, lvl: level, sn: serial}), {type: 'svg', margin: 0, errorCorrectionLevel: 'M'}).then(x => alive.current && setSvg(x));
-  }, [p, d, level, serial]);
+    if (!s) return;
+    setFormat(s.print.defaultFormat ?? 'PDF');
+    setPrinterId(s.print.defaultPrinterId ?? '');
+  }, [s]);
+  const job = generated.find(j => j.id === jobId);
+  const sample = useLoad(sig => (jobId ? Q.labels({jobId, ...(level ? {level} : {})}, undefined, {signal: sig}) : Promise.resolve(null)), [jobId, level]);
+  const first = sample.data?.items[0];
 
-  if (res.status === 'error') return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d || !s || !p) return <PageSkeleton />;
-  const total = p.total;
-  const copies = s.range === 'All Labels' ? s.copies : 1;
-  const set = <K extends keyof PrintSettings>(k: K, v: PrintSettings[K]) => setS(x => (x ? {...x, [k]: v} : x));
-  const pct = Math.round((job.done / copies) * 100);
-
-  const run = async (from: number) => {
-    setJob({state: 'printing', done: from - 1});
-    for (let i = from; i <= copies; i++) {
-      try {
-        await inboundRepository.printLabel(s.printer, i);
-        if (!alive.current) return;
-        setJob({state: 'printing', done: i});
-      } catch (e) {
-        if (!alive.current) return;
-        setJob({state: 'error', done: i - 1, error: (e as Error).message});
-        return;
-      }
+  const create = async () => {
+    if (!job) return;
+    setGrnBlock(null);
+    const r = await write.run(key => Q.createPrint({warehouseId: c.warehouseId, labelJobId: job.id, ...(level ? {level} : {}), onlyUnsent, format, ...(printerId ? {printerId} : {}), copies}, key), {
+      reload,
+      onError: e => {
+        if (isApiError(e) && e.code === 'GRN_NOT_POSTED') {
+          const d = e.details as {cnNos?: string[]} | undefined;
+          setGrnBlock(d?.cnNos ?? [c.cnNo]);
+          return true;
+        }
+        return false;
+      },
+    });
+    if (r) {
+      setPj(r);
+      toast.success(`${r.printNo} created`, `${nf(r.total)} labels ready`);
     }
-    setJob({state: 'done', done: copies});
-    toast.success('Labels printed', `${copies} labels on ${d.printers.find(x => x.id === s.printer)?.label}`);
   };
-  const browserPrint = () => {
-    const ok = printHtml(
-      `${d.cn} labels`,
-      `<div class="lbl"><div class="qr">${svg}</div><div><b>FarmX WAREHOUSE</b><br>CN ${d.cn}<br>${p.product} · ${p.sku}<br>Batch ${p.batch} · EXP ${p.expiry}<br>${level} · ${serial}</div></div>`,
-      '.lbl{display:flex;gap:12px;border:1px dashed #9ca3af;border-radius:6px;padding:10px;font-size:11px;line-height:1.4;width:380px}.qr{width:96px;height:96px}.qr svg{width:100%;height:100%}',
+  const getFile = async () => {
+    if (!pj) return;
+    try {
+      saveFile(await Q.printFile(pj.id, pj.format === 'ZPL' ? 'zpl' : 'pdf', pj.printed), `${pj.printNo}.${pj.format === 'ZPL' ? 'zpl' : 'pdf'}`);
+      setConfirmOpen(true);
+    } catch (e) {
+      toast.error('Could not get the print file', errorMessage(e));
+    }
+  };
+  const confirmPrinted = async (ok: boolean) => {
+    if (!pj) return;
+    const body = ok ? {sent: pj.total, printed: pj.total} : {sent: pj.total, printed: pj.printed, error: 'Printer reported a failure'};
+    const r = await report.run(key => Q.printProgress(pj.id, body, key), {success: ok ? 'Marked as printed' : 'Marked as failed', reload});
+    if (r) {
+      setPj(r);
+      setConfirmOpen(false);
+      reload();
+    }
+  };
+  const retry = async () => {
+    if (!pj) return;
+    const r = await write.run(key => Q.retryPrint(pj.id, key), {success: 'Print job queued again', reload});
+    if (r) setPj(r);
+  };
+
+  if (!generated.length)
+    return (
+      <div className={cn(qrCard, 'p-8 text-center')}>
+        <p className="text-ink-2">No generated label jobs for {c.cnNo} yet.</p>
+        <Link href={`/qr-label/generate?receiptId=${c.receiptId}`} className={cn(qrPrimary, 'mt-4')}>
+          Go to Generate
+        </Link>
+      </div>
     );
-    if (!ok) toast.error('Pop-up blocked', 'Allow pop-ups to open the print dialog.');
-  };
-  const field = 'h-10 w-full rounded-lg border border-line bg-surface px-3 text-[0.86rem] outline-none focus:border-brand';
 
   return (
-    <div className="rise space-y-5">
-      <RelatedActions actions={[{label: 'Printer failure / retry', onClick: () => setFailure(true)}]} />
-      <Crumbs items={[{label: 'Warehouse', href: '/inbound'}, {label: 'QR Labels', href: '/qr-label'}, {label: 'Print Preview (W7.04)'}]} />
-      <div className="flex items-center gap-3">
-        <span className="brand-gradient grid size-10 place-items-center rounded-xl text-white">
-          <Printer size={20} />
-        </span>
-        <div>
-          <h1 className="text-[1.6rem] leading-tight font-semibold tracking-tight">Print Preview</h1>
-          <p className="text-[0.9rem] text-ink-2">Review label layout, select printer and print QR labels.</p>
-        </div>
-      </div>
-      <FlowSteps steps={STEPS} current={job.state === 'done' ? 5 : 3} />
-
-      <div className="grid gap-5 xl:grid-cols-[1.45fr_1fr] xl:items-start">
-        <Panel>
-          <div className="mb-4 flex flex-wrap items-center gap-3">
-            <h2 className="flex-1 text-[1.1rem] font-semibold">Label Preview</h2>
-            <label className="flex items-center gap-2 text-[0.8rem] text-ink-2">
-              Label Type:
-              <select value={level} onChange={e => setLevel(e.target.value as Level)} className="h-9 rounded-lg border border-line bg-surface px-2 text-[0.86rem] text-ink outline-none">
-                {LEVELS.map(l => (
-                  <option key={l}>{l}</option>
-                ))}
-              </select>
-            </label>
-            <div className="flex h-9 items-center gap-1 rounded-lg border border-line px-1 text-[0.8rem]">
-              <button disabled={n === 1} onClick={() => setN(x => x - 1)} aria-label="Previous label" className="grid size-7 place-items-center rounded disabled:opacity-30">
-                <ChevronLeft size={15} />
-              </button>
-              <span className="px-1">
-                {n} of {total}
-              </span>
-              <button disabled={n === total} onClick={() => setN(x => x + 1)} aria-label="Next label" className="grid size-7 place-items-center rounded disabled:opacity-30">
-                <ChevronRight size={15} />
-              </button>
-            </div>
-          </div>
-
-          <div className="mx-auto max-w-[512px] rounded-2xl border-2 border-line bg-white p-5 text-[#111318] shadow-card sm:p-6">
-            <div className="flex items-center gap-2 border-b-2 border-[#111318] pb-3">
-              <b className="text-[1.05rem]">
-                Farm <span className="text-[#f05a1a]">X</span>
-              </b>
-              <span className="flex-1 text-[0.7rem] text-[#4b5260]">WAREHOUSE</span>
-              <span className="font-mono text-[0.84rem]">CN: {d.cn}</span>
-            </div>
-            <div className="mt-4 grid gap-4 sm:grid-cols-[1fr_200px]">
-              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[0.84rem]">
-                {[
-                  ['Product', p.product],
-                  ['SKU', p.sku],
-                  ['Batch', p.batch],
-                  ['Expiry', p.expiry],
-                  ['Pack Level', level === 'Carton' ? p.pack : level],
-                  ['Qty', `${n} / ${total}`],
-                ].map(([k, v]) => (
-                  <div key={k} className="contents">
-                    <dt className="text-[#4b5260]">{k}</dt>
-                    <dd className="text-right font-semibold">: {v}</dd>
-                  </div>
-                ))}
-              </dl>
-              <div className="flex flex-col items-center rounded-xl border border-[#e5e7eb] bg-[#f8fafc] p-3">
-                {s.qr ? <div className="size-[120px] [&_svg]:size-full" dangerouslySetInnerHTML={{__html: svg}} role="img" aria-label="QR code" /> : <p className="grid size-[120px] place-items-center text-[0.76rem] text-[#6b7280]">QR off</p>}
-                <p className="mt-2 font-mono text-[0.72rem]">{serial}</p>
-              </div>
-            </div>
-            <div className="mt-4 flex items-end gap-3 border-t border-[#e5e7eb] pt-3">
-              {s.barcode ? (
-                <div className="min-w-0 flex-1">
-                  <Barcode code={`${p.gtin}${p.batch}`} />
-                  <p className="font-mono text-[0.62rem] text-[#4b5260]">
-                    (01) {p.gtin} (10) {p.batch}
+    <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1fr_1.1fr] xl:items-start [&>*]:min-w-0">
+      <section className={cn(qrCard, 'p-4 sm:p-5')}>
+        <h2 className="text-[1.05rem] font-semibold">Label preview</h2>
+        <p className="text-[0.8rem] text-ink-2">The first label of the selection, as stored. The print file is rendered by the server.</p>
+        <Block s={sample} h="h-40" className="mt-4">
+          {() =>
+            first ? (
+              <div className="flex gap-4 rounded-xl border border-dashed border-line-strong p-4">
+                <QrImg value={first.code} className="size-28 shrink-0" />
+                <div className="min-w-0 text-[0.84rem] leading-relaxed">
+                  <p className="font-semibold">FarmX WAREHOUSE</p>
+                  <p>CN {c.cnNo}</p>
+                  <p>
+                    {first.name ?? '—'} · {first.sku ?? ''}
                   </p>
-                </div>
-              ) : (
-                <span className="flex-1" />
-              )}
-              <p className="flex items-center gap-1 text-[0.74rem] text-[#4b5260]">
-                <Thermometer size={13} /> {p.storage}
-              </p>
-            </div>
-            {s.logo ? <p className="mt-2 text-right text-[0.66rem] text-[#6b7280]">FarmX Agri Commerce Pvt. Ltd.</p> : null}
-          </div>
-
-          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {LEVELS.map(l => (
-              <button key={l} onClick={() => setLevel(l)} aria-pressed={level === l} className={cn('flex h-14 flex-col items-center justify-center rounded-xl border text-[0.84rem] font-semibold transition', level === l ? 'border-brand bg-orange-soft/50 text-brand shadow-[0_0_0_1px_var(--brand)]' : 'border-line hover:border-line-strong')}>
-                <Printer size={15} className="mb-0.5" /> {l}
-              </button>
-            ))}
-          </div>
-        </Panel>
-
-        <div className="space-y-5">
-          <Panel className="space-y-3.5">
-            <h2 className="flex items-center gap-2 text-[1.1rem] font-semibold">
-              <Printer size={18} className="text-brand" /> Printer &amp; Print Settings
-            </h2>
-            <div>
-              <label htmlFor="pr" className="mb-1.5 block text-[0.84rem] font-semibold">
-                Select Printer
-              </label>
-              <div className="flex gap-2">
-                <select id="pr" value={s.printer} onChange={e => set('printer', e.target.value)} disabled={job.state === 'printing'} className={field}>
-                  {d.printers.map(x => (
-                    <option key={x.id} value={x.id}>
-                      {x.label}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  onClick={async () => {
-                    setChecking(true);
-                    await new Promise(r => setTimeout(r, 500));
-                    setChecking(false);
-                    toast.info('Printer online', d.printers.find(x => x.id === s.printer)?.label);
-                  }}
-                  aria-label="Refresh printer status"
-                  className="grid size-10 shrink-0 place-items-center rounded-full border border-line hover:border-brand">
-                  <RefreshCw size={15} className={checking ? 'animate-spin' : ''} />
-                </button>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="sz" className="mb-1.5 block text-[0.84rem] font-semibold">
-                  Label Size
-                </label>
-                <select id="sz" value={s.size} onChange={e => set('size', e.target.value)} className={field}>
-                  {d.options.sizes.map(x => (
-                    <option key={x}>{x}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="ql" className="mb-1.5 block text-[0.84rem] font-semibold">
-                  Print Quality
-                </label>
-                <select id="ql" value={s.quality} onChange={e => set('quality', e.target.value)} className={field}>
-                  {d.options.qualities.map(x => (
-                    <option key={x}>{x}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <p className="mb-1.5 text-[0.84rem] font-semibold">Number of Copies</p>
-                <div className="flex h-10 items-center rounded-lg border border-line">
-                  <button onClick={() => set('copies', Math.max(1, s.copies - 1))} aria-label="Fewer copies" className="grid h-full w-9 place-items-center text-ink-2">
-                    <Minus size={14} />
-                  </button>
-                  <input
-                    value={s.copies}
-                    onChange={e => set('copies', Math.min(total, Math.max(1, Number(e.target.value.replace(/\D/g, '')) || 1)))}
-                    aria-label="Copies"
-                    inputMode="numeric"
-                    className="h-full min-w-0 flex-1 border-x border-line bg-transparent text-center text-[0.9rem] outline-none"
-                  />
-                  <button onClick={() => set('copies', Math.min(total, s.copies + 1))} aria-label="More copies" className="grid h-full w-9 place-items-center text-ink-2">
-                    <Plus size={14} />
-                  </button>
+                  <p>
+                    Batch {first.batchNo ?? '—'}
+                    {s?.print.content?.batchExpiry !== false && first.expiryDate ? ` · EXP ${first.expiryDate}` : ''}
+                  </p>
+                  <p className="font-mono text-[0.78rem]">
+                    {label(first.level)} · {first.code}
+                  </p>
+                  {first.gs1 ? <p className="font-mono text-[0.74rem] text-ink-2">{first.gs1}</p> : null}
                 </div>
               </div>
-              <div>
-                <label htmlFor="rg" className="mb-1.5 block text-[0.84rem] font-semibold">
-                  Print Range
-                </label>
-                <select id="rg" value={s.range} onChange={e => set('range', e.target.value)} className={field}>
-                  {d.options.ranges.map(x => (
-                    <option key={x} value={x}>
-                      {x === 'All Labels' ? `All Labels (1 – ${s.copies})` : x}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2 text-[0.82rem]">
-              {(
-                [
-                  ['qr', 'Print QR Code'],
-                  ['barcode', 'Print Barcode'],
-                  ['batchOnly', 'Print Batch & Expiry Only'],
-                  ['logo', 'Include Company Logo'],
-                ] as const
-              ).map(([k, l]) => (
-                <label key={k} className="flex cursor-pointer items-center gap-2">
-                  <input type="checkbox" checked={s[k]} onChange={e => set(k, e.target.checked)} className="size-4 accent-[var(--brand)]" /> {l}
-                </label>
-              ))}
-            </div>
-          </Panel>
+            ) : (
+              <p className="py-8 text-center text-ink-3">No labels at this level.</p>
+            )
+          }
+        </Block>
+        {sample.data?.meta.total !== undefined ? <p className="mt-3 text-[0.84rem] text-ink-2">{nf(sample.data.meta.total)} labels in this selection.</p> : null}
+      </section>
 
-          <Panel>
-            <div className="flex items-center gap-2">
-              <h2 className="flex-1 text-[1.1rem] font-semibold">Printing Status</h2>
-              <span className={cn('rounded-full px-2.5 py-0.5 text-[0.76rem] font-semibold', job.state === 'error' ? 'bg-red-soft text-red' : job.state === 'idle' ? 'bg-surface-2 text-ink-2' : 'bg-green-soft text-green')}>
-                {job.state === 'printing' ? 'Printing…' : job.state === 'error' ? 'Stopped' : job.state === 'done' ? 'Completed' : 'Ready'}
-              </span>
-            </div>
-            <div className="mt-3 flex justify-between text-[0.88rem]">
-              <span>
-                Printing labels ({job.done} of {copies})
-              </span>
-              <b>{pct}%</b>
-            </div>
-            <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-track">
-              <div className="brand-gradient h-full rounded-full transition-[width] duration-300" style={{width: `${pct}%`}} />
-            </div>
-            <ul className="mt-3 space-y-1.5 text-[0.82rem]">
-              <li className="flex justify-between">
-                <span className="flex items-center gap-1.5 text-green">
-                  <Check size={14} /> Labels prepared
-                </span>
-                <span>{copies} labels</span>
-              </li>
-              <li className="flex justify-between">
-                <span className={cn('flex items-center gap-1.5', job.done ? 'text-green' : 'text-ink-3')}>
-                  <Check size={14} /> Sent to printer
-                </span>
-                <span>{job.done} labels</span>
-              </li>
-              {job.state === 'printing' ? (
-                <li className="flex justify-between text-brand">
-                  <span className="flex items-center gap-1.5">
-                    <Loader2 size={14} className="animate-spin" /> Printing in progress...
-                  </span>
-                  <span className="text-ink">
-                    Label {Math.min(job.done + 1, copies)} of {copies}
-                  </span>
-                </li>
-              ) : null}
-            </ul>
-            {job.state === 'error' ? (
-              <div role="alert" className="mt-4 flex items-start gap-2 rounded-xl border border-red/30 bg-red-soft/70 p-3">
-                <AlertTriangle size={17} className="mt-0.5 shrink-0 text-red" />
-                <div className="min-w-0 flex-1">
-                  <b className="text-[0.9rem] text-red">Printer Error: {job.error}</b>
-                  <p className="text-[0.8rem] text-red/90">Please load labels in the printer and retry.</p>
-                </div>
-                <button onClick={() => run(job.done + 1)} className="inline-flex h-8 items-center gap-1 rounded-lg border border-red/40 bg-surface px-2.5 text-[0.8rem] font-semibold text-red">
-                  <RefreshCw size={13} /> Retry
-                </button>
-              </div>
-            ) : null}
-            <button onClick={browserPrint} className="mt-3 text-[0.8rem] font-semibold text-brand hover:underline">
-              Open browser print dialog
+      <section className={cn(qrCard, 'space-y-4 p-4 sm:p-5')}>
+        <div className="flex items-center gap-2">
+          <h2 className="flex-1 text-[1.05rem] font-semibold">Print settings</h2>
+          {manage && s ? (
+            <button onClick={() => setSettingsOpen(true)} className={cn(qrBtn, 'h-8 px-3 text-[0.82rem]')}>
+              <Settings2 size={14} /> Warehouse defaults
             </button>
-          </Panel>
+          ) : null}
         </div>
-      </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="text-[0.82rem] text-ink-2">
+            Label job
+            <QrSelect label="Label job" value={jobId} onChange={setJobId} options={generated.map(j => ({value: j.id, label: `${j.jobNo} · line ${j.lineNo} · ${nf(j.labelCount)}`}))} className="mt-1 w-full" />
+          </label>
+          <label className="text-[0.82rem] text-ink-2">
+            Level
+            <QrSelect label="Level" value={level} onChange={v => setLevel(v as Level | '')} options={[{value: '', label: 'All levels'}, ...LEVELS.filter(l => job?.counts[l]).map(l => ({value: l, label: `${label(l)} (${nf(job?.counts[l])})`}))]} className="mt-1 w-full" />
+          </label>
+          <label className="text-[0.82rem] text-ink-2">
+            Format
+            <QrSelect label="Format" value={format} onChange={v => setFormat(v as PrintFormat)} options={['PDF', 'ZPL']} className="mt-1 w-full" />
+          </label>
+          <label className="text-[0.82rem] text-ink-2">
+            Printer
+            <QrSelect label="Printer" value={printerId} onChange={setPrinterId} options={[{value: '', label: s?.print.printers?.length ? 'Default' : 'Browser print (no printers set)'}, ...(s?.print.printers ?? []).map(p => ({value: p.id, label: `${p.name} (${p.format})`}))]} className="mt-1 w-full" />
+          </label>
+          <label className="text-[0.82rem] text-ink-2">
+            Copies (1–5)
+            <input value={copies} onChange={e => setCopies(Math.min(5, Math.max(1, Number(e.target.value.replace(/\D/g, '')) || 1)))} inputMode="numeric" className={cn(field, 'mt-1')} />
+          </label>
+          <label className="flex items-center gap-2 self-end pb-2 text-[0.86rem]">
+            <input type="checkbox" checked={onlyUnsent} onChange={e => setOnlyUnsent(e.target.checked)} className="size-4 accent-[#d9480f]" /> Only labels not yet sent
+          </label>
+        </div>
+        {Object.keys(write.fieldErrors).length ? <p className="text-[0.84rem] text-red">{Object.values(write.fieldErrors).join(' · ')}</p> : null}
 
-      <div className="flex flex-wrap items-center gap-3">
-        <Button variant="outline" onClick={() => router.push('/qr-label/generate')}>
-          <ArrowLeft size={16} /> Back to Generate QR
-        </Button>
-        <span className="flex-1" />
-        <Button variant="outline" onClick={() => router.push('/qr-label')}>
-          Cancel
-        </Button>
-        <Button
-          variant="outline"
-          loading={saving}
-          onClick={async () => {
-            setSaving(true);
-            try {
-              await inboundRepository.saveSettings(s);
-              toast.success('Print settings saved');
-            } catch (e) {
-              toast.error('Could not save', (e as Error).message);
-            } finally {
-              setSaving(false);
-            }
-          }}>
-          Save Settings
-        </Button>
-        {job.state === 'done' ? (
-          <Button onClick={() => router.push('/qr-label/complete')}>
-            Continue <ChevronRight size={16} />
-          </Button>
-        ) : (
-          <Button loading={job.state === 'printing'} onClick={() => run(1)}>
-            <Printer size={16} /> Print Labels
-          </Button>
-        )}
-      </div>
-      <FormModal
-        open={failure}
-        onClose={() => setFailure(false)}
-        title="QR print failure"
-        desc="Printer job did not complete. Keep labels pending validation."
-        fields={[
-          {label: 'Print job', value: 'PR-0087 · GRN-261126-0087'},
-          {label: 'Printer', value: `${d.printers.find(x => x.id === s.printer)?.label.replace(/\s*\(.*\)$/, '') ?? 'Printer'} · ${job.state === 'error' ? 'paper out' : 'disconnected'}`},
-          {label: 'Result', value: job.state === 'error' ? `Print failed at label ${job.done + 1} of ${copies} · retry after loading labels` : 'Print failed · retry after reconnect'},
-        ]}
-        primary="Retry print"
-        onPrimary={() => {
-          setFailure(false);
-          void run(job.state === 'error' ? job.done + 1 : 1);
-        }}
-      />
-      <p className="text-[0.78rem] font-medium text-ink-2">FarmX · W7 Warehouse QR Labeling prototype · Illustrative data · Warehouse selection is a visual context; no live stock or backend operations.</p>
+        {grnBlock ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-red/30 bg-red-soft/70 px-4 py-3 text-[0.88rem]">
+            <AlertTriangle size={18} className="text-red" />
+            <p className="min-w-0 flex-1">
+              <b className="text-red">Post the GRN first.</b> This warehouse prints labels only after the GRN is posted ({grnBlock.join(', ')}).
+            </p>
+            <Link href={`/inbound/grn-queue?q=${encodeURIComponent(grnBlock[0] ?? c.cnNo)}`} className="rounded-lg border border-red/40 px-3 py-1 text-[0.84rem] font-semibold text-red hover:bg-red-soft">
+              Open GRN
+            </Link>
+          </div>
+        ) : null}
+
+        {pj ? (
+          <div className="rounded-xl bg-surface-2 p-3 text-[0.86rem]">
+            <p className="flex items-center gap-2 font-semibold">
+              {pj.printNo} <Badge tone={PRINT_TONE[pj.status]}>{label(pj.status)}</Badge>
+            </p>
+            <p className="mt-1 text-ink-2">
+              {pj.progressLabel} · sent {nf(pj.sent)} · printed {nf(pj.printed)} of {nf(pj.total)}
+            </p>
+            {pj.error ? <p className="mt-1 text-red">{pj.error}</p> : null}
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap gap-2.5">
+          {manage && (!pj || pj.status === 'DONE') ? (
+            <button onClick={create} disabled={write.busy || !job} className={qrPrimary}>
+              {write.busy ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />} Create print job
+            </button>
+          ) : null}
+          {manage && pj && (pj.status === 'QUEUED' || pj.status === 'PRINTING') ? (
+            <button onClick={getFile} className={qrPrimary}>
+              <FileDown size={15} /> Download {pj.format} &amp; print
+            </button>
+          ) : null}
+          {manage && pj?.status === 'FAILED' ? (
+            <button onClick={retry} disabled={write.busy} className={qrPrimary}>
+              <RefreshCw size={15} /> Retry print
+            </button>
+          ) : null}
+          {pj?.status === 'DONE' ? (
+            <Link href={`/qr-label/labels?receiptId=${c.receiptId}`} className={qrBtn}>
+              <Check size={15} /> Validate labels
+            </Link>
+          ) : null}
+          <Link href={`/qr-label/printed?receiptId=${c.receiptId}`} className={qrBtn}>
+            Print log
+          </Link>
+        </div>
+        {!manage ? <p className="text-[0.82rem] text-ink-3">You can view labels here; printing needs the labels.manage permission in this warehouse.</p> : null}
+      </section>
+
+      <QrDialog
+        open={confirmOpen}
+        onClose={() => setConfirmOpen(false)}
+        icon={Printer}
+        tone="orange"
+        title="Did the labels print?"
+        actions={
+          <>
+            <button onClick={() => confirmPrinted(false)} disabled={report.busy} className={qrBtn}>
+              No, it failed
+            </button>
+            <button onClick={() => confirmPrinted(true)} disabled={report.busy} className={qrPrimary}>
+              Yes, all printed
+            </button>
+          </>
+        }>
+        Print the downloaded file, then confirm so the labels are marked as printed ({nf(pj?.total ?? null)} labels).
+      </QrDialog>
+
+      {settingsOpen && s ? <SettingsDialog warehouseId={c.warehouseId} s={s} onClose={() => setSettingsOpen(false)} onSaved={() => (setSettingsOpen(false), settings.retry())} /> : null}
     </div>
+  );
+}
+
+function SettingsDialog({warehouseId, s, onClose, onSaved}: {warehouseId: string; s: PrintSettings; onClose: () => void; onSaved: () => void}) {
+  const [p, setP] = useState(s.print);
+  const [verify, setVerify] = useState(s.verifyRequired);
+  const write = useWrite();
+  const save = async () => {
+    const r = await write.run(key => Q.saveSettings(warehouseId, {print: p, verifyRequired: verify}, key), {success: 'Print settings saved'});
+    if (r) onSaved();
+  };
+  const num = (k: 'widthMm' | 'heightMm') => (
+    <label className="text-[0.82rem] text-ink-2">
+      {k === 'widthMm' ? 'Width (mm)' : 'Height (mm)'}
+      <input value={p[k] ?? ''} onChange={e => setP({...p, [k]: Number(e.target.value.replace(/\D/g, '')) || undefined})} inputMode="numeric" className={cn(field, 'mt-1')} />
+      {write.fieldErrors[`print.${k}`] ? <span className="text-red">{write.fieldErrors[`print.${k}`]}</span> : null}
+    </label>
+  );
+  return (
+    <QrDialog
+      open
+      onClose={onClose}
+      icon={Settings2}
+      tone="orange"
+      title="Label print defaults (this warehouse)"
+      actions={
+        <>
+          <button onClick={onClose} className={qrBtn}>
+            Cancel
+          </button>
+          <button onClick={save} disabled={write.busy} className={qrPrimary}>
+            Save
+          </button>
+        </>
+      }>
+      <div className="grid grid-cols-2 gap-3">
+        {num('widthMm')}
+        {num('heightMm')}
+        <label className="text-[0.82rem] text-ink-2">
+          DPI
+          <QrSelect label="DPI" value={String(p.dpi ?? 203)} onChange={v => setP({...p, dpi: Number(v) as 203 | 300})} options={['203', '300']} className="mt-1 w-full" />
+        </label>
+        <label className="text-[0.82rem] text-ink-2">
+          Default format
+          <QrSelect label="Default format" value={p.defaultFormat ?? 'PDF'} onChange={v => setP({...p, defaultFormat: v as PrintFormat})} options={['PDF', 'ZPL']} className="mt-1 w-full" />
+        </label>
+      </div>
+      <div className="mt-3 space-y-1.5 text-[0.86rem] text-ink">
+        {(
+          [
+            ['batchExpiry', 'Batch & expiry on label'],
+            ['coldTag', 'Cold-chain tag'],
+            ['vendorGrnRef', 'Vendor / GRN reference'],
+          ] as const
+        ).map(([k, t]) => (
+          <label key={k} className="flex items-center gap-2">
+            <input type="checkbox" checked={p.content?.[k] ?? false} onChange={e => setP({...p, content: {...p.content, [k]: e.target.checked}})} className="size-4 accent-[#d9480f]" /> {t}
+          </label>
+        ))}
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={p.printAfterGrn ?? false} onChange={e => setP({...p, printAfterGrn: e.target.checked})} className="size-4 accent-[#d9480f]" /> Print only after GRN is posted
+        </label>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={verify} onChange={e => setVerify(e.target.checked)} className="size-4 accent-[#d9480f]" /> Scan-verify every label before completion
+        </label>
+      </div>
+    </QrDialog>
+  );
+}
+
+/** Figma W7.04 "Print Preview" on labels/print-jobs (+ print-settings). The browser prints the file and reports progress. */
+export default function PrintPreviewPage() {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <PrintView />
+    </Suspense>
   );
 }

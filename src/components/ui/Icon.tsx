@@ -57,7 +57,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 
-/** Mock data references icons by name, so the API can send the same strings. */
+/** Icons are referenced by name, so data can carry the same strings. */
 export const ICONS: Record<string, LucideIcon> = {
   truck: Truck,
   truck2: Truck,

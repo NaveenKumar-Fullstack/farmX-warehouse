@@ -1,28 +1,74 @@
 'use client';
-import {useMemo, useRef, useState, type ReactNode} from 'react';
+import {useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {
   AlarmClock, ArrowLeft, ArrowLeftRight, ArrowRight, BadgeCheck, Building2, CalendarDays, Camera, CheckCircle2, ChevronDown, CircleAlert, CirclePlus, Clock3, Copy, Eye, FileText, FileUp, GripVertical,
-  IdCard, Info, MapPin, Package, Phone, RectangleEllipsis, RotateCcw, ScanLine, ScanText, ShieldCheck, Store, Trash2, Truck, User, X,
+  Info, Loader2, MapPin, Package, Phone, RectangleEllipsis, RotateCcw, ScanLine, ScanText, Search, ShieldCheck, Store, Trash2, Truck, User, X,
 } from 'lucide-react';
+import {errorMessage} from '@/api/errors';
+import {useLoad} from '@/api/useOp';
+import {useWrite} from '@/components/dashboard/useWrite';
+import {ApiErrorState, ComingSoon, PageSkeleton} from '@/components/ui/ApiStates';
 import {Button} from '@/components/ui/primitives';
 import {Modal} from '@/components/ui/Modal';
 import {cn, fmt} from '@/lib/hooks';
-import {normalizePlate, warehouseRepository} from '@/repositories/warehouse.repository';
-import {toast} from '@/store';
-import type {GateDoc, GateDraft, GateItem, GateShipment} from '@/types';
+import {
+  gateShipmentsRepository as repo,
+  type DocInput,
+  type DocType,
+  type GateBay,
+  type GateLookups,
+  type GateProduct,
+  type GatePurchaseOrder,
+  type Purpose,
+  type Shipment,
+  type ShipmentFields,
+  type ShipmentPreview,
+  type VehicleType,
+} from '@/repositories/gate-shipments.repository';
+import {toast, useScope} from '@/store';
 import {SectionHead} from './GateParts';
 
-type Options = Awaited<ReturnType<typeof warehouseRepository.gate.formOptions>>;
 type Errors = Partial<Record<string, string>>;
 
-const MAX_MB = 25;
 const ACCEPT = '.pdf,.jpg,.jpeg,.png,.tif,.tiff';
 const STEPS = ['Basic Details', 'Items & Docs', 'Review'] as const;
+const PLATE = /^[A-Za-z0-9 -]{4,16}$/;
+const MOBILE = /^[6-9]\d{9}$/;
 
-const totals = (items: GateItem[]) => ({units: items.reduce((t, i) => t + (i.qty || 0), 0), kg: items.reduce((t, i) => t + (i.qty || 0) * i.unitKg, 0)});
+/** One product line of the form. */
+type Line = {variantId: string; sku: string | null; name: string | null; packLabel: string | null; unitWeightKg: number | null; qty: number};
+/** A document picked in the wizard: uploaded at once, its receipt goes with the create call. */
+type Doc = {key: string; docType: DocType; fileName: string; sizeKb: number; receipt: string | null; url: string; uploading: boolean};
+type Draft = {
+  purpose: Purpose;
+  restockRequestId: string | null;
+  vendorId: string | null;
+  vendorName: string | null;
+  poLabel: string | null;
+  vendorPoNo: string;
+  transportType: VehicleType | '';
+  sourceLocation: string;
+  date: string;
+  time: string;
+  vehicle: string;
+  driver: string;
+  phone: string;
+  dockDoorId: string;
+  notes: string;
+  lines: Line[];
+  docs: Doc[];
+};
+
+const two = (n: number) => String(n).padStart(2, '0');
+const localDate = (d: Date) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+const localTime = (d: Date) => `${two(d.getHours())}:${two(d.getMinutes())}`;
 const mt = (kg: number) => (kg / 1000).toFixed(2);
 const kb = (n: number) => (n >= 1024 ? `${(n / 1024).toFixed(1)}MB` : `${n} KB`);
-const fmtPhone = (p: string) => (p.length === 10 ? `+91 ${p.slice(0, 5)} ${p.slice(5)}` : p);
+const fmtPhone = (p: string) => (p.length === 10 ? `+91 ${p.slice(0, 5)} ${p.slice(5)}` : p || '—');
+const toIso = (date: string, time: string) => {
+  const d = new Date(`${date}T${time || '00:00'}`);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString();
+};
 const fmtWhen = (date: string, time: string) => {
   const d = new Date(`${date}T${time || '00:00'}`);
   return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('en-IN', {day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -35,13 +81,29 @@ const etaHint = (date: string, time: string) => {
   if (mins < 24 * 60) return `ETA in ${Math.round(mins / 60)} h`;
   return `ETA in ${Math.round(mins / 1440)} days`;
 };
-/** Guess the mandatory slot from a file name. */
-const guessSlot = (name: string, docs: GateDoc[], slots: Options['docSlots']) => {
-  const n = name.toLowerCase();
-  const hit = n.includes('rc') ? 'rc' : n.includes('permit') ? 'permit' : n.includes('ins') ? 'insurance' : n.includes('eway') || n.includes('e-way') || n.includes('ewb') ? 'eway' : '';
-  if (hit) return hit;
-  return slots.find(s => !docs.some(d => d.slot === s.slot))?.slot ?? 'other';
-};
+
+function draftOf(s?: Shipment): Draft {
+  const eta = s ? new Date(s.etaAt) : new Date(Date.now() + 2 * 3600_000);
+  return {
+    purpose: (s?.purpose as Purpose | undefined) ?? 'INBOUND_CONSIGNMENT',
+    restockRequestId: s?.restockRequestId ?? null,
+    vendorId: s?.vendor.id ?? null,
+    vendorName: s?.vendor.name ?? null,
+    poLabel: s ? (s.poNo ?? s.restockRequestNo) : null,
+    vendorPoNo: s?.vendorPoNo ?? '',
+    transportType: (s?.transportType as VehicleType | undefined) ?? '',
+    sourceLocation: s?.sourceLocation ?? '',
+    date: localDate(eta),
+    time: localTime(eta),
+    vehicle: s?.plannedVehicleRegNo ?? '',
+    driver: s?.plannedDriver.name ?? '',
+    phone: (s?.plannedDriver.mobile ?? '').replace(/\D/g, '').slice(-10),
+    dockDoorId: s?.bay.dockDoorId ?? '',
+    notes: s?.notes ?? '',
+    lines: (s?.lines ?? []).map(l => ({variantId: l.variantId, sku: l.sku, name: l.name, packLabel: l.packLabel, unitWeightKg: l.unitWeightKg, qty: l.expectedQty})),
+    docs: [],
+  };
+}
 
 function Field({label, required, icon, error, hint, children, invalidKey, className}: {label: string; required?: boolean; icon?: ReactNode; error?: string; hint?: ReactNode; children: ReactNode; invalidKey?: string; className?: string}) {
   return (
@@ -64,13 +126,15 @@ function Field({label, required, icon, error, hint, children, invalidKey, classN
   );
 }
 
-function Select({value, onChange, options}: {value: string; onChange: (v: string) => void; options: readonly string[]}) {
+function Select({value, onChange, options, placeholder = 'Select…'}: {value: string; onChange: (v: string) => void; options: readonly {value: string; label: string}[]; placeholder?: string}) {
   return (
     <>
       <select value={value} onChange={e => onChange(e.target.value)}>
-        {value === '' ? <option value="">Select…</option> : null}
+        <option value="">{placeholder}</option>
         {options.map(o => (
-          <option key={o}>{o}</option>
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
         ))}
       </select>
       <ChevronDown size={17} className="pointer-events-none shrink-0 text-ink-2" />
@@ -104,109 +168,172 @@ function Stepper({step, onJump}: {step: number; onJump: (i: number) => void}) {
   );
 }
 
-/** Document preview (images from this device show the real file). */
-function DocPreview({doc, url, onClose}: {doc: GateDoc | null; url?: string; onClose: () => void}) {
+/** Preview of a file picked on this device (images show the real file). */
+function DocPreview({doc, onClose}: {doc: Doc | null; onClose: () => void}) {
   return (
     <Modal open={!!doc} onClose={onClose} label="Document preview" className="max-w-lg">
       {doc ? (
         <div className="p-5">
           <div className="mb-4 flex items-center gap-3">
             <FileText size={18} className="text-brand" />
-            <p className="min-w-0 flex-1 truncate font-semibold">{doc.name}</p>
+            <p className="min-w-0 flex-1 truncate font-semibold">{doc.fileName}</p>
             <button onClick={onClose} aria-label="Close" className="grid size-8 place-items-center rounded-lg hover:bg-muted">
               <X size={17} />
             </button>
           </div>
-          {url && /\.(png|jpe?g)$/i.test(doc.name) ? (
+          {/\.(png|jpe?g)$/i.test(doc.fileName) ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={url} alt={doc.name} className="max-h-[60vh] w-full rounded-xl object-contain" />
+            <img src={doc.url} alt={doc.fileName} className="max-h-[60vh] w-full rounded-xl object-contain" />
           ) : (
-            <div className="rounded-xl border border-line bg-surface-2 p-6">
-              <div className="mx-auto max-w-xs space-y-2.5 rounded-lg bg-surface p-5 shadow-card">
-                <div className="h-3 w-1/2 rounded bg-brand/70" />
-                {[90, 75, 82, 60, 88, 70].map((w, i) => (
-                  <div key={i} className="h-2 rounded bg-line-strong" style={{width: `${w}%`}} />
-                ))}
-                <div className="mt-4 flex justify-between">
-                  <div className="size-10 rounded bg-muted" />
-                  <BadgeCheck size={26} className="text-green" />
-                </div>
-              </div>
-              <p className="mt-4 text-center text-[0.82rem] text-ink-3">{kb(doc.sizeKb)} · OCR verified · {url ? 'uploaded from this device' : 'stored copy'}</p>
-            </div>
+            <iframe src={doc.url} title={doc.fileName} className="h-[60vh] w-full rounded-xl border border-line" />
           )}
+          <p className="mt-3 text-center text-[0.82rem] text-ink-3">{kb(doc.sizeKb)} · uploaded from this device · verified at the gate</p>
         </div>
       ) : null}
     </Modal>
   );
 }
 
-export function ShipmentWizard({open, onClose, options, initial, next, onSaved}: {open: boolean; onClose: () => void; options: Options; initial?: GateShipment; next: {id: string; po: string}; onSaved: (s: GateShipment, created: boolean) => void}) {
-  const start = (): GateDraft => (initial ? structuredClone(initial) : structuredClone(options.draft));
-  const [d, setD] = useState<GateDraft>(start);
+/** W5.02–W5.04 create / edit an inbound shipment (POST / PATCH gate/shipments, preview on the review step). */
+export function ShipmentWizard({open, onClose, initial, onSaved}: {open: boolean; onClose: () => void; initial?: Shipment; onSaved: (s: Shipment, created: boolean) => void}) {
+  const warehouseId = useScope(s => s.warehouse);
+  const wh = warehouseId && warehouseId !== 'all' ? warehouseId : '';
+  const opts = useLoad(async sig => {
+    if (!wh || !open) return null;
+    const [lookups, bays, pos] = await Promise.all([repo.lookups(wh, {signal: sig}), repo.bays(wh, {signal: sig}), repo.purchaseOrders(wh, {}, {signal: sig})]);
+    return {lookups, bays, pos};
+  }, [wh, open]);
+
+  return (
+    <Modal open={open} onClose={onClose} label={initial ? `Edit ${initial.shipmentNo}` : 'Create shipment'} className="flex max-w-[1010px] flex-col">
+      {!wh ? (
+        <div className="p-8 text-center">
+          <p className="font-semibold">Select a warehouse</p>
+          <p className="mt-1 text-[0.88rem] text-ink-2">Pick the receiving warehouse in the switcher above to create a shipment.</p>
+        </div>
+      ) : opts.status === 'error' && !opts.data ? (
+        <ApiErrorState error={opts.error} onRetry={opts.retry} className="m-5" />
+      ) : !opts.data ? (
+        <div className="p-6">
+          <PageSkeleton />
+        </div>
+      ) : (
+        <WizardBody key={initial?.id ?? 'new'} wh={wh} lookups={opts.data.lookups} bays={opts.data.bays} pos={opts.data.pos} initial={initial} onClose={onClose} onSaved={onSaved} />
+      )}
+    </Modal>
+  );
+}
+
+function WizardBody({wh, lookups, bays, pos, initial, onClose, onSaved}: {wh: string; lookups: GateLookups; bays: GateBay[]; pos: GatePurchaseOrder[]; initial?: Shipment; onClose: () => void; onSaved: (s: Shipment, created: boolean) => void}) {
+  const [d, setD] = useState<Draft>(() => draftOf(initial));
   const [step, setStep] = useState(0);
   const [errors, setErrors] = useState<Errors>({});
-  const [saving, setSaving] = useState(false);
-  const [anpr, setAnpr] = useState(false);
   const [drag, setDrag] = useState(false);
-  const [adding, setAdding] = useState(false);
-  const [preview, setPreview] = useState<GateDoc | null>(null);
-  const urls = useRef(new Map<string, string>());
+  const [preview, setPreview] = useState<Doc | null>(null);
+  const [review, setReview] = useState<{status: 'idle' | 'loading' | 'done' | 'error'; data?: ShipmentPreview; error?: unknown}>({status: 'idle'});
+  const [search, setSearch] = useState('');
+  const [found, setFound] = useState<GateProduct[]>([]);
+  const [searching, setSearching] = useState(false);
+  const w = useWrite();
   const fileRef = useRef<HTMLInputElement>(null);
   const camRef = useRef<HTMLInputElement>(null);
   const slotRef = useRef<HTMLInputElement>(null);
-  const slotTarget = useRef<string>('');
+  const slotTarget = useRef<DocType>('OTHER');
   const bodyRef = useRef<HTMLDivElement>(null);
+  const editing = !!initial;
 
-  const set = <K extends keyof GateDraft>(k: K, v: GateDraft[K]) => {
+  const set = <K extends keyof Draft>(k: K, v: Draft[K]) => {
     setD(p => ({...p, [k]: v}));
     if (errors[k as string]) setErrors(e => ({...e, [k]: undefined}));
   };
-  const t = useMemo(() => totals(d.items), [d.items]);
-  const missing = options.docSlots.filter(s => !d.docs.some(x => x.slot === s.slot));
-  const shipId = initial?.id ?? next.id;
-  const po = initial?.po ?? next.po;
-  const rec = options.recipients.find(r => r.name === d.recipient);
+  const fe = (k: string) => errors[k] ?? w.fieldErrors[k] ?? w.fieldErrors[`body.${k}`];
+  const required = useMemo(() => (lookups.requiredDocs[d.purpose] ?? []) as DocType[], [lookups, d.purpose]);
+  const docLabel = (t: DocType) => lookups.docTypes.find(x => x.value === t)?.label ?? t;
+  const missing = required.filter(t => !d.docs.some(x => x.docType === t && x.receipt));
+  const units = d.lines.reduce((t, l) => t + (l.qty || 0), 0);
+  const kg = d.lines.every(l => l.unitWeightKg !== null) ? d.lines.reduce((t, l) => t + (l.qty || 0) * (l.unitWeightKg ?? 0), 0) : null;
+  const uploading = d.docs.some(x => x.uploading);
+  const typeLabel = lookups.vehicleTypes.find(t => t.value === d.transportType)?.label ?? '—';
+  const purposeLabel = lookups.purposes.find(t => t.value === d.purpose)?.label ?? d.purpose;
+  const bayCode = bays.find(b => b.id === d.dockDoorId)?.code ?? review.data?.suggestedBay?.code ?? null;
 
-  const addFiles = (files: FileList | File[], forceSlot?: string) => {
-    const list = Array.from(files);
-    let docs = [...d.docs];
-    for (const f of list) {
-      if (!new RegExp(`(${ACCEPT.replace(/\./g, '\\.').replace(/,/g, '|')})$`, 'i').test(f.name)) {
-        toast.error('Unsupported file', `${f.name} — use PDF, JPEG, PNG or TIFF.`);
+  // product search (q ≥ 2 characters)
+  useEffect(() => {
+    const text = search.trim();
+    if (text.length < 2) return setFound([]);
+    const ctrl = new AbortController();
+    const t = setTimeout(() => {
+      setSearching(true);
+      repo
+        .products(wh, text, {signal: ctrl.signal})
+        .then(r => !ctrl.signal.aborted && setFound(r))
+        .catch(() => undefined)
+        .finally(() => !ctrl.signal.aborted && setSearching(false));
+    }, 300);
+    return () => (clearTimeout(t), ctrl.abort());
+  }, [search, wh]);
+
+  const pickPo = (id: string) => {
+    const po = pos.find(p => p.id === id);
+    if (!po) return setD(p => ({...p, restockRequestId: null, poLabel: null, vendorId: null, vendorName: null}));
+    setD(p => ({
+      ...p,
+      restockRequestId: po.id,
+      poLabel: po.poNo ?? po.requestNo,
+      vendorId: po.vendor?.id ?? null,
+      vendorName: po.vendor?.name ?? null,
+      lines: p.lines.length
+        ? p.lines
+        : po.lines.filter(l => l.remainingQty > 0).map(l => ({variantId: l.variantId, sku: l.sku, name: l.name, packLabel: l.packLabel, unitWeightKg: null, qty: l.remainingQty})),
+    }));
+    setErrors(e => ({...e, vendorId: undefined, restockRequestId: undefined}));
+  };
+
+  const addFiles = (files: FileList | File[], forceType?: DocType) => {
+    for (const f of Array.from(files)) {
+      if (!lookups.upload.types.includes(f.type) && !/\.(pdf|jpe?g|png|tiff?)$/i.test(f.name)) {
+        toast.error('Unsupported file', `${f.name}: use PDF, JPEG, PNG or TIFF.`);
         continue;
       }
-      if (f.size > MAX_MB * 1024 * 1024) {
-        toast.error('File too large', `${f.name} is over ${MAX_MB}MB.`);
+      if (f.size > lookups.upload.maxBytes) {
+        toast.error('File too large', `${f.name} is over ${Math.round(lookups.upload.maxBytes / 1048576)} MB.`);
         continue;
       }
-      const slot = forceSlot ?? guessSlot(f.name, docs, options.docSlots);
-      const id = `up-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      urls.current.set(id, URL.createObjectURL(f));
-      const doc: GateDoc = {id, slot, name: f.name, sizeKb: Math.max(1, Math.round(f.size / 1024)), verified: true};
-      docs = slot === 'other' ? [...docs, doc] : [...docs.filter(x => x.slot !== slot), doc];
-      toast.success('Document attached', `${f.name} → ${options.docSlots.find(s => s.slot === slot)?.label ?? 'Other'}`);
+      const docType: DocType = forceType ?? required.find(t => !d.docs.some(x => x.docType === t)) ?? 'OTHER';
+      const key = `up-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const doc: Doc = {key, docType, fileName: f.name, sizeKb: Math.max(1, Math.round(f.size / 1024)), receipt: null, url: URL.createObjectURL(f), uploading: true};
+      setD(p => ({...p, docs: docType === 'OTHER' ? [...p.docs, doc] : [...p.docs.filter(x => x.docType !== docType), doc]}));
+      repo
+        .upload(f)
+        .then(r => {
+          setD(p => ({...p, docs: p.docs.map(x => (x.key === key ? {...x, receipt: r.receipt, uploading: false} : x))}));
+          toast.success('Document uploaded', `${f.name} → ${docLabel(docType)}`);
+        })
+        .catch(e => {
+          setD(p => ({...p, docs: p.docs.filter(x => x.key !== key)}));
+          toast.error('Upload failed', errorMessage(e));
+        });
     }
-    set('docs', docs);
+    setErrors(e => ({...e, docs: undefined}));
   };
 
   const validate = (s: number) => {
     const e: Errors = {};
     if (s === 0) {
-      if (!d.recipient) e.recipient = 'Pick the recipient or facility';
-      if (!d.transport) e.transport = 'Pick a transport type';
-      if (!d.source) e.source = 'Pick the source location';
+      if (!d.transportType) e.transportType = 'Pick a transport type';
       if (!d.date) e.date = 'Enter the arrival date';
       if (!d.time) e.time = 'Enter the arrival time';
-      if (!/^[A-Z]{2}-\d{1,2}-[A-Z]{0,3}-?\d{1,4}$/.test(normalizePlate(d.vehicle)) || normalizePlate(d.vehicle).replace(/-/g, '').length < 8) e.vehicle = 'Enter a valid plate, e.g. AP 37 BC 2210';
-      if (d.driver.trim().length < 3) e.driver = 'Enter the driver’s full name';
-      if (!/^[6-9]\d{9}$/.test(d.phone)) e.phone = 'Enter a 10-digit mobile number';
+      if (d.vehicle && !PLATE.test(d.vehicle.trim())) e.vehicle = 'Enter a valid plate, e.g. AP 37 BC 2210';
+      if (d.driver && d.driver.trim().length < 2) e.driver = 'Enter the driver’s full name';
+      if (d.phone && !MOBILE.test(d.phone)) e.phone = 'Enter a 10-digit mobile number';
     }
     if (s === 1) {
-      if (!d.purpose) e.purpose = 'Pick the purpose';
-      if (!d.items.length) e.items = 'Add at least one product';
-      else if (d.items.some(i => !i.qty || i.qty < 1)) e.items = 'Every product needs a quantity above 0';
-      if (missing.length) e.docs = `Attach: ${missing.map(m => m.label).join(', ')}`;
+      if (d.purpose === 'INBOUND_CONSIGNMENT' && !d.vendorId) e.restockRequestId = 'An inbound consignment needs a vendor: pick its purchase order';
+      if (d.purpose !== 'DISPATCH_TRIP') {
+        if (!d.lines.length) e.items = 'Add at least one product';
+        else if (d.lines.some(l => !l.qty || l.qty < 1)) e.items = 'Every product needs a quantity above 0';
+      }
+      if (uploading) e.docs = 'Wait for the uploads to finish';
     }
     setErrors(e);
     const first = Object.keys(e)[0];
@@ -217,44 +344,95 @@ export function ShipmentWizard({open, onClose, options, initial, next, onSaved}:
     return !first;
   };
 
+  const fields = (): ShipmentFields & {etaAt: string; transportType: VehicleType} => ({
+    purpose: d.purpose,
+    vendorId: d.vendorId,
+    restockRequestId: d.restockRequestId,
+    vendorPoNo: d.vendorPoNo.trim() || null,
+    sourceLocation: d.sourceLocation.trim() || null,
+    transportType: (d.transportType || 'TRUCK') as VehicleType,
+    etaAt: toIso(d.date, d.time),
+    plannedVehicleRegNo: d.vehicle.trim().toUpperCase() || null,
+    plannedDriverName: d.driver.trim() || null,
+    plannedDriverMobile: d.phone || null,
+    dockDoorId: d.dockDoorId || null,
+    notes: d.notes.trim() || null,
+  });
+  const linesIn = () => d.lines.map(l => ({variantId: l.variantId, expectedQty: l.qty}));
+  const docsIn = (): DocInput[] => d.docs.filter(x => x.receipt).map(x => ({docType: x.docType, receipt: x.receipt}));
+
+  const runPreview = async () => {
+    setReview({status: 'loading'});
+    try {
+      const data = await repo.preview({warehouseId: wh, ...fields(), lines: linesIn(), documents: editing ? undefined : docsIn()});
+      setReview({status: 'done', data});
+    } catch (error) {
+      setReview({status: 'error', error});
+    }
+  };
+
   const goto = (i: number) => {
     setStep(i);
     bodyRef.current?.scrollTo({top: 0, behavior: 'smooth'});
+    if (i === 2) void runPreview();
   };
   const nextStep = () => validate(step) && goto(step + 1);
   const reset = () => {
-    setD(start());
+    setD(draftOf(initial));
     setErrors({});
+    setReview({status: 'idle'});
     goto(0);
     toast.info('Form reset');
   };
   const save = async () => {
     if (!validate(0) || !validate(1)) return;
-    setSaving(true);
-    try {
-      const saved = await warehouseRepository.gate.saveShipment({...d, vehicle: d.vehicle.toUpperCase().trim(), driver: d.driver.trim()});
-      onSaved(saved, !initial);
-    } catch (err) {
-      toast.error('Could not save', (err as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  };
-  const readAnpr = async () => {
-    setAnpr(true);
-    try {
-      set('vehicle', await warehouseRepository.gate.anpr());
-      toast.success('Plate read by ANPR camera', 'Gate 1 · lane A');
-    } finally {
-      setAnpr(false);
-    }
+    const saved = initial
+      ? await w.run(key => repo.update(initial.id, initial.version, {...fields(), lines: d.purpose === 'DISPATCH_TRIP' ? undefined : linesIn()}, key), {success: `${initial.shipmentNo} updated`})
+      : await w.run(key => repo.create({warehouseId: wh, ...fields(), lines: linesIn(), documents: docsIn()}, key), {success: 'Shipment created'});
+    if (saved) onSaved(saved, !initial);
   };
 
-  const catalogueLeft = options.catalogue.filter(c => !d.items.some(i => i.sku === c.sku));
-  const docLabel = (slot: string) => options.docSlots.find(s => s.slot === slot)?.label ?? 'Supporting document';
+  const slotRow = (t: DocType, compact: boolean) => {
+    const doc = d.docs.find(x => x.docType === t);
+    if (compact)
+      return (
+        <li key={t} className={cn('flex h-12 items-center gap-2.5 rounded-xl px-3', doc ? 'bg-surface-2' : 'border border-dashed border-line-strong')}>
+          {t === 'EWAY_BILL' ? <ScanText size={16} className="text-brand" /> : t === 'RC_BOOK' ? <FileText size={16} className="text-brand" /> : <ShieldCheck size={16} className="text-brand" />}
+          <span className={cn('min-w-0 flex-1 truncate font-mono text-[0.78rem] font-semibold', !doc && 'text-ink-3')}>{doc?.fileName ?? `${docLabel(t)} — missing`}</span>
+          {doc?.uploading ? <Loader2 size={16} className="shrink-0 animate-spin text-ink-3" /> : doc ? <CheckCircle2 size={17} className="shrink-0 text-green" /> : <CircleAlert size={16} className="shrink-0 text-amber" />}
+        </li>
+      );
+    return (
+      <li key={t} className={cn('flex flex-wrap items-center gap-3 rounded-xl px-3 py-2.5', doc ? 'bg-surface-2' : 'bg-red-soft/60')}>
+        <FileText size={17} className={doc ? 'text-brand' : 'text-red'} />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-2 font-mono text-[0.8rem] font-semibold">
+            <span className="truncate">{doc ? `${doc.fileName} (${kb(doc.sizeKb)})` : `${docLabel(t)} not attached`}</span>
+            {doc?.uploading ? <Loader2 size={15} className="shrink-0 animate-spin text-ink-3" /> : doc ? <CheckCircle2 size={16} className="shrink-0 text-green" /> : null}
+          </span>
+          <span className="text-[0.74rem] text-ink-3">{docLabel(t)}</span>
+        </span>
+        <button
+          onClick={() => {
+            slotTarget.current = t;
+            slotRef.current?.click();
+          }}
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-surface px-3 text-[0.84rem] font-semibold text-brand shadow-card">
+          <FileUp size={15} /> {doc ? 'Replace' : 'Browse Files'}
+        </button>
+        <button disabled={!doc} onClick={() => setPreview(doc ?? null)} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-surface px-3 text-[0.84rem] font-medium text-ink-2 shadow-card disabled:opacity-40">
+          <Eye size={15} /> Preview
+        </button>
+      </li>
+    );
+  };
+
+  const issuesOf = (s: 'BASIC' | 'ITEMS' | 'REVIEW') => review.data?.issues.filter(i => i.step === s) ?? [];
+  const pv = review.data;
+  const reviewLines = pv?.lines ?? [];
 
   return (
-    <Modal open={open} onClose={onClose} label={initial ? `Edit ${initial.id}` : 'Create shipment'} className="flex max-w-[1010px] flex-col" dismissable={!saving && !preview}>
+    <>
       <div className="flex items-center gap-3 px-4 pt-4 sm:px-6 sm:pt-6">
         <div className="min-w-0 flex-1">
           <Stepper step={step} onJump={goto} />
@@ -270,124 +448,110 @@ export function ShipmentWizard({open, onClose, options, initial, next, onSaved}:
             <section className="rounded-2xl border border-line p-4 sm:p-5">
               <SectionHead icon={<Store size={19} />} title="Vendor & Shipment Details" sub="Origin verification and purchase order linkages" tag="Mandatory Section" />
               <div className="grid gap-4 md:grid-cols-2">
-                <Field label="Recipient / facility" required icon={<Building2 size={17} />} error={errors.recipient} invalidKey="recipient">
+                <Field label="Purchase order" icon={<Building2 size={17} />} error={fe('restockRequestId')} invalidKey="restockRequestId" hint={d.vendorName ? `Vendor: ${d.vendorName}` : undefined}>
                   <Select
-                    value={d.recipient}
-                    onChange={v => {
-                      const r = options.recipients.find(x => x.name === v);
-                      setD(p => ({...p, recipient: v, farmId: r?.farmId ?? p.farmId}));
-                    }}
-                    options={options.recipients.map(r => r.name)}
+                    value={d.restockRequestId ?? ''}
+                    onChange={pickPo}
+                    placeholder={pos.length ? 'No purchase order' : 'No open purchase orders'}
+                    options={pos.map(p => ({value: p.id, label: `${p.poNo ?? p.requestNo} · ${p.vendor?.name ?? 'No vendor'} · ${fmt(p.remainingQty)} open`}))}
                   />
                 </Field>
-                <label className="block">
-                  <span className="mb-1.5 block text-[0.86rem] font-semibold">Farm ID</span>
-                  <span className="field !border-transparent !bg-blue-soft">
-                    <IdCard size={17} className="shrink-0 text-ink-2" />
-                    <input value={d.farmId} readOnly aria-readonly className="cursor-default" />
-                    <span className="text-[0.72rem] text-ink-3">Auto</span>
-                  </span>
-                </label>
-                <Field label="Transport Type" required icon={<Truck size={17} />} error={errors.transport} invalidKey="transport">
-                  <Select value={d.transport} onChange={v => set('transport', v)} options={options.transport} />
+                <Field label="Vendor PO / invoice ref." icon={<FileText size={17} />} error={fe('vendorPoNo')} invalidKey="vendorPoNo">
+                  <input value={d.vendorPoNo} onChange={e => set('vendorPoNo', e.target.value)} maxLength={40} placeholder="Optional" />
                 </Field>
-                <Field label="Source Location" required icon={<MapPin size={17} />} error={errors.source} invalidKey="source">
-                  <Select value={d.source} onChange={v => set('source', v)} options={options.sources} />
+                <Field label="Transport Type" required icon={<Truck size={17} />} error={fe('transportType')} invalidKey="transportType">
+                  <Select value={d.transportType} onChange={v => set('transportType', v as VehicleType)} options={lookups.vehicleTypes} />
                 </Field>
-                <Field label="Expected Arrival Date" required icon={<CalendarDays size={17} />} error={errors.date} invalidKey="date">
+                <Field label="Source Location" icon={<MapPin size={17} />} error={fe('sourceLocation')} invalidKey="sourceLocation">
+                  <input value={d.sourceLocation} onChange={e => set('sourceLocation', e.target.value)} maxLength={160} placeholder="e.g. Vendor warehouse, Hyderabad" />
+                </Field>
+                <Field label="Expected Arrival Date" required icon={<CalendarDays size={17} />} error={fe('date') ?? fe('etaAt')} invalidKey="date">
                   <input type="date" value={d.date} onChange={e => set('date', e.target.value)} />
                 </Field>
-                <Field label="Expected Arrival Time" required icon={<Clock3 size={17} />} error={errors.time} invalidKey="time">
+                <Field label="Expected Arrival Time" required icon={<Clock3 size={17} />} error={fe('time')} invalidKey="time">
                   <input type="time" value={d.time} onChange={e => set('time', e.target.value)} />
                 </Field>
               </div>
             </section>
 
             <section className="rounded-2xl border border-line p-4 sm:p-5">
-              <SectionHead icon={<Truck size={19} />} title="Transport & Driver Details" sub="Gate entry authentication and automated plate recognition" tag="Fast-Track Weigh" tagTone="blue" />
+              <SectionHead icon={<Truck size={19} />} title="Transport & Driver Details" sub="Planned vehicle and driver (confirmed again at gate entry)" tag="Fast-Track Weigh" tagTone="blue" />
               <div className="grid gap-4 md:grid-cols-3">
                 <Field
                   label="Vehicle License No."
-                  required
                   icon={<RectangleEllipsis size={17} />}
-                  error={errors.vehicle}
+                  error={fe('vehicle') ?? fe('plannedVehicleRegNo')}
                   invalidKey="vehicle"
                   hint={
-                    <button type="button" onClick={readAnpr} disabled={anpr} className="inline-flex items-center gap-1 hover:text-brand">
-                      <ScanLine size={12} className={cn(anpr && 'animate-pulse text-brand')} /> {anpr ? 'Reading…' : 'ANPR Sync'}
-                    </button>
+                    <span className="inline-flex items-center gap-1">
+                      <ScanLine size={12} /> ANPR <ComingSoon className="!px-1.5 !py-0 !text-[0.62rem]" />
+                    </span>
                   }>
-                  <input value={d.vehicle} onChange={e => set('vehicle', e.target.value.toUpperCase())} placeholder="AP 37 BC 2210" maxLength={14} className="uppercase" />
+                  <input value={d.vehicle} onChange={e => set('vehicle', e.target.value.toUpperCase())} placeholder="AP 37 BC 2210" maxLength={16} className="uppercase" />
                 </Field>
-                <Field label="Driver Full Name" required icon={<User size={17} />} error={errors.driver} invalidKey="driver">
-                  <input value={d.driver} onChange={e => set('driver', e.target.value)} placeholder="Full name as on licence" />
+                <Field label="Driver Full Name" icon={<User size={17} />} error={fe('driver') ?? fe('plannedDriverName')} invalidKey="driver">
+                  <input value={d.driver} onChange={e => set('driver', e.target.value)} placeholder="Full name as on licence" maxLength={120} />
                 </Field>
-                <Field label="Driver Mobile Contact" required icon={<Phone size={17} />} error={errors.phone} invalidKey="phone">
+                <Field label="Driver Mobile Contact" icon={<Phone size={17} />} error={fe('phone') ?? fe('plannedDriverMobile')} invalidKey="phone">
                   <input value={d.phone} onChange={e => set('phone', e.target.value.replace(/\D/g, '').slice(0, 10))} inputMode="numeric" placeholder="10-digit mobile" />
                 </Field>
               </div>
             </section>
 
-            <section>
-              <div className="mb-3 flex flex-wrap items-center gap-3">
-                <span className="grid size-8 place-items-center rounded-full bg-brand text-[0.78rem] font-bold text-white">03</span>
-                <h3 className="flex-1 text-[1.15rem] font-semibold tracking-tight">Documents</h3>
-                <span className={cn('text-[0.8rem] font-semibold', missing.length ? 'text-amber' : 'text-brand')}>
-                  {d.docs.filter(x => x.slot !== 'other').length}/{options.docSlots.length} Attached via Auto-Scan
-                </span>
-              </div>
-              <div className="grid gap-3 md:grid-cols-[240px_1fr]">
-                <ul className="space-y-2.5">
-                  {options.docSlots.map(s => {
-                    const doc = d.docs.find(x => x.slot === s.slot);
-                    return (
-                      <li key={s.slot} className={cn('flex h-12 items-center gap-2.5 rounded-xl px-3', doc ? 'bg-surface-2' : 'border border-dashed border-line-strong')}>
-                        {s.slot === 'eway' ? <ScanText size={16} className="text-brand" /> : s.slot === 'rc' ? <FileText size={16} className="text-brand" /> : <ShieldCheck size={16} className="text-brand" />}
-                        <span className={cn('min-w-0 flex-1 truncate font-mono text-[0.78rem] font-semibold', !doc && 'text-ink-3')}>{doc?.name ?? `${s.label} — missing`}</span>
-                        {doc ? <CheckCircle2 size={17} className="shrink-0 text-green" /> : <CircleAlert size={16} className="shrink-0 text-amber" />}
-                      </li>
-                    );
-                  })}
-                  {d.docs
-                    .filter(x => x.slot === 'other')
-                    .map(x => (
-                      <li key={x.id} className="flex h-12 items-center gap-2.5 rounded-xl bg-surface-2 px-3">
-                        <FileText size={16} className="text-ink-2" />
-                        <span className="min-w-0 flex-1 truncate font-mono text-[0.78rem] font-semibold">{x.name}</span>
-                        <button onClick={() => set('docs', d.docs.filter(y => y.id !== x.id))} aria-label={`Remove ${x.name}`} className="text-ink-3 hover:text-red">
-                          <X size={15} />
-                        </button>
-                      </li>
-                    ))}
-                </ul>
-                <div
-                  onDragOver={e => (e.preventDefault(), setDrag(true))}
-                  onDragLeave={() => setDrag(false)}
-                  onDrop={e => {
-                    e.preventDefault();
-                    setDrag(false);
-                    addFiles(e.dataTransfer.files);
-                  }}
-                  className={cn('flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-8 text-center transition', drag ? 'border-brand bg-brand-soft' : 'border-transparent bg-surface-2')}>
-                  <span className="relative grid size-14 place-items-center overflow-hidden rounded-full bg-surface text-brand shadow-card">
-                    <ScanText size={26} />
-                    {drag ? <span className="scan-sweep absolute inset-0 bg-gradient-to-r from-transparent via-brand/25 to-transparent" /> : null}
+            {editing ? (
+              <p className="rounded-xl bg-surface-2 px-4 py-3 text-[0.88rem] text-ink-2">Documents of a saved shipment are attached from its shipment page.</p>
+            ) : (
+              <section>
+                <div className="mb-3 flex flex-wrap items-center gap-3">
+                  <span className="grid size-8 place-items-center rounded-full bg-brand text-[0.78rem] font-bold text-white">03</span>
+                  <h3 className="flex-1 text-[1.15rem] font-semibold tracking-tight">Documents</h3>
+                  <span className={cn('text-[0.8rem] font-semibold', missing.length ? 'text-amber' : 'text-brand')}>
+                    {required.length - missing.length}/{required.length} required attached
                   </span>
-                  <p className="mt-3 text-[1.05rem] font-semibold">Drag & Drop Documents</p>
-                  <p className="mt-1 text-[0.8rem] text-ink-2">Supports (PDF, JPEG, TIFF up to {MAX_MB}MB each).</p>
-                  <div className="mt-4 flex flex-wrap justify-center gap-3">
-                    <button onClick={() => fileRef.current?.click()} className="inline-flex h-10 items-center gap-2 rounded-lg bg-surface px-4 text-[0.86rem] font-semibold text-brand shadow-card hover:shadow-pop">
-                      <FileUp size={16} /> Browse Files
-                    </button>
-                    <button onClick={() => camRef.current?.click()} className="brand-gradient inline-flex h-10 items-center gap-2 rounded-lg px-4 text-[0.86rem] font-semibold text-white">
-                      <Camera size={16} /> Camera
-                    </button>
-                  </div>
-                  <input ref={fileRef} type="file" multiple accept={ACCEPT} hidden onChange={e => (e.target.files && addFiles(e.target.files), (e.target.value = ''))} />
-                  <input ref={camRef} type="file" accept="image/*" capture="environment" hidden onChange={e => (e.target.files && addFiles(e.target.files), (e.target.value = ''))} />
                 </div>
-              </div>
-            </section>
+                <div className="grid gap-3 md:grid-cols-[240px_1fr]">
+                  <ul className="space-y-2.5">
+                    {required.map(t => slotRow(t, true))}
+                    {d.docs
+                      .filter(x => !required.includes(x.docType))
+                      .map(x => (
+                        <li key={x.key} className="flex h-12 items-center gap-2.5 rounded-xl bg-surface-2 px-3">
+                          <FileText size={16} className="text-ink-2" />
+                          <span className="min-w-0 flex-1 truncate font-mono text-[0.78rem] font-semibold">{x.fileName}</span>
+                          <button onClick={() => set('docs', d.docs.filter(y => y.key !== x.key))} aria-label={`Remove ${x.fileName}`} className="text-ink-3 hover:text-red">
+                            <X size={15} />
+                          </button>
+                        </li>
+                      ))}
+                  </ul>
+                  <div
+                    onDragOver={e => (e.preventDefault(), setDrag(true))}
+                    onDragLeave={() => setDrag(false)}
+                    onDrop={e => {
+                      e.preventDefault();
+                      setDrag(false);
+                      addFiles(e.dataTransfer.files);
+                    }}
+                    className={cn('flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-8 text-center transition', drag ? 'border-brand bg-brand-soft' : 'border-transparent bg-surface-2')}>
+                    <span className="relative grid size-14 place-items-center overflow-hidden rounded-full bg-surface text-brand shadow-card">
+                      <ScanText size={26} />
+                    </span>
+                    <p className="mt-3 text-[1.05rem] font-semibold">Drag & Drop Documents</p>
+                    <p className="mt-1 text-[0.8rem] text-ink-2">PDF, JPEG, PNG or TIFF up to {Math.round(lookups.upload.maxBytes / 1048576)}MB each. Each file fills the next missing required slot.</p>
+                    <div className="mt-4 flex flex-wrap justify-center gap-3">
+                      <button onClick={() => fileRef.current?.click()} className="inline-flex h-10 items-center gap-2 rounded-lg bg-surface px-4 text-[0.86rem] font-semibold text-brand shadow-card hover:shadow-pop">
+                        <FileUp size={16} /> Browse Files
+                      </button>
+                      <button onClick={() => camRef.current?.click()} className="brand-gradient inline-flex h-10 items-center gap-2 rounded-lg px-4 text-[0.86rem] font-semibold text-white">
+                        <Camera size={16} /> Camera
+                      </button>
+                    </div>
+                    <input ref={fileRef} type="file" multiple accept={ACCEPT} hidden onChange={e => (e.target.files && addFiles(e.target.files), (e.target.value = ''))} />
+                    <input ref={camRef} type="file" accept="image/*" capture="environment" hidden onChange={e => (e.target.files && addFiles(e.target.files), (e.target.value = ''))} />
+                  </div>
+                </div>
+              </section>
+            )}
           </div>
         ) : null}
 
@@ -402,162 +566,179 @@ export function ShipmentWizard({open, onClose, options, initial, next, onSaved}:
                 tag={
                   <>
                     <Info size={13} /> Allocated Bay:
-                    <select value={d.bay} onChange={e => set('bay', e.target.value)} aria-label="Allocated bay" className="bg-transparent font-semibold outline-none">
-                      {options.bays.map(b => (
-                        <option key={b}>{b}</option>
+                    <select value={d.dockDoorId} onChange={e => set('dockDoorId', e.target.value)} aria-label="Allocated bay" className="bg-transparent font-semibold outline-none">
+                      <option value="">Auto (first free)</option>
+                      {bays.map(b => (
+                        <option key={b.id} value={b.id}>
+                          {b.code}
+                          {b.status === 'BUSY' ? ' · busy now' : ''}
+                        </option>
                       ))}
                     </select>
                   </>
                 }
               />
-              <Field label="Purpose" required icon={<ArrowLeftRight size={17} />} error={errors.purpose} invalidKey="purpose" className="mb-5">
-                <Select value={d.purpose} onChange={v => set('purpose', v)} options={options.purposes} />
-              </Field>
-
-              <div className="thin-scroll overflow-x-auto" data-field="items">
-                <table className="w-full min-w-[640px] text-left text-[0.9rem]">
-                  <thead className="bg-blue-soft text-[0.74rem] font-semibold tracking-wider text-ink-2 uppercase">
-                    <tr>
-                      <th className="rounded-l-xl px-4 py-3.5">Product Details</th>
-                      <th className="px-4 py-3.5">SKU Code</th>
-                      <th className="px-4 py-3.5">Expected Qty</th>
-                      <th className="px-4 py-3.5">Total Pack</th>
-                      <th className="rounded-r-xl px-4 py-3.5 text-center">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line">
-                    {d.items.map((it, idx) => (
-                      <tr key={it.sku} className="rise">
-                        <td className="px-4 py-4">
-                          <span className="flex items-center gap-3">
-                            <GripVertical size={16} className="shrink-0 text-ink-3" />
-                            <span>
-                              <span className="block font-semibold">{it.name}</span>
-                              <span className="text-[0.8rem] text-ink-2">{it.desc}</span>
-                            </span>
-                          </span>
-                        </td>
-                        <td className="px-4 py-4">
-                          <span className="rounded-md bg-blue-soft px-2 py-0.5 font-mono text-[0.8rem] font-semibold">{it.sku}</span>
-                        </td>
-                        <td className="px-4 py-4">
-                          <input
-                            type="number"
-                            min={1}
-                            value={it.qty || ''}
-                            onChange={e => set('items', d.items.map((x, j) => (j === idx ? {...x, qty: Math.max(0, Math.floor(Number(e.target.value)))} : x)))}
-                            aria-label={`${it.name} quantity`}
-                            className={cn('h-10 w-24 rounded-lg border bg-surface px-2 text-[1.1rem] font-semibold outline-none focus:border-brand', !it.qty ? 'border-red' : 'border-transparent hover:border-line')}
-                          />
-                        </td>
-                        <td className="px-4 py-4 font-medium">{it.pack}</td>
-                        <td className="px-4 py-4 text-center">
-                          <button onClick={() => set('items', d.items.filter((_, j) => j !== idx))} aria-label={`Remove ${it.name}`} className="grid size-9 place-items-center rounded-lg text-ink-2 hover:bg-red-soft hover:text-red">
-                            <Trash2 size={17} />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="mb-5 grid gap-4 md:grid-cols-2">
+                <Field label="Purpose" required icon={<ArrowLeftRight size={17} />} error={fe('purpose')} invalidKey="purpose">
+                  <Select value={d.purpose} onChange={v => v && set('purpose', v as Purpose)} options={lookups.purposes} />
+                </Field>
+                <Field label="Notes" icon={<FileText size={17} />} error={fe('notes')} invalidKey="notes">
+                  <input value={d.notes} onChange={e => set('notes', e.target.value)} maxLength={500} placeholder="Optional" />
+                </Field>
               </div>
-              {errors.items ? (
-                <p className="mt-2 flex items-center gap-1 text-[0.8rem] font-medium text-red">
-                  <CircleAlert size={13} /> {errors.items}
+              {fe('restockRequestId') ? (
+                <p className="mb-3 flex items-center gap-1 text-[0.8rem] font-medium text-red" data-field="restockRequestId">
+                  <CircleAlert size={13} /> {fe('restockRequestId')}
                 </p>
               ) : null}
-              <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-line pt-4">
-                {adding && catalogueLeft.length ? (
-                  <span className="field !h-10 !w-auto">
-                    <select
-                      autoFocus
-                      defaultValue=""
-                      onChange={e => {
-                        const c = options.catalogue.find(x => x.sku === e.target.value);
-                        if (c) set('items', [...d.items, {...c}]);
-                        setAdding(false);
-                      }}
-                      onBlur={() => setAdding(false)}
-                      aria-label="Product to add">
-                      <option value="" disabled>
-                        Pick a product…
-                      </option>
-                      {catalogueLeft.map(c => (
-                        <option key={c.sku} value={c.sku}>
-                          {c.name} · {c.sku}
-                        </option>
-                      ))}
-                    </select>
-                  </span>
-                ) : (
-                  <button
-                    onClick={() => (catalogueLeft.length ? setAdding(true) : toast.info('All catalogue products added'))}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-orange-soft px-3 text-[0.88rem] font-semibold text-brand hover:brightness-95">
-                    <CirclePlus size={17} /> Add Another Product
-                  </button>
-                )}
-                <p className="ml-auto text-[0.88rem] text-ink-2">
-                  Total Units: <b className="text-[1.05rem] text-ink">{fmt(t.units)} packages</b> <span className="mx-2">•</span> Estimated Weight: <b className="text-[1.05rem] text-ink">{mt(t.kg)} MT</b>
-                </p>
-              </div>
-            </section>
 
-            <section data-field="docs">
-              <SectionHead
-                icon={<BadgeCheck size={19} />}
-                title="Mandatory Compliance Documents"
-                sub="Gate entry permits are conditionally generated upon file verification"
-                tagTone={missing.length ? 'red' : 'green'}
-                tag={
-                  missing.length ? (
-                    `${options.docSlots.length - missing.length} of ${options.docSlots.length} attached`
-                  ) : (
-                    <>
-                      <CheckCircle2 size={14} /> Ready ({options.docSlots.length} of {options.docSlots.length} mandatory files attached)
-                    </>
-                  )
-                }
-              />
-              <ul className="space-y-2.5">
-                {options.docSlots.map(s => {
-                  const doc = d.docs.find(x => x.slot === s.slot);
-                  return (
-                    <li key={s.slot} className={cn('flex flex-wrap items-center gap-3 rounded-xl px-3 py-2.5', doc ? 'bg-surface-2' : 'bg-red-soft/60')}>
-                      <FileText size={17} className={doc ? 'text-brand' : 'text-red'} />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-2 font-mono text-[0.8rem] font-semibold">
-                          <span className="truncate">{doc ? `${doc.name} (${kb(doc.sizeKb)})` : `${s.label} not attached`}</span>
-                          {doc ? <CheckCircle2 size={16} className="shrink-0 text-green" /> : null}
-                        </span>
-                        <span className="text-[0.74rem] text-ink-3">{s.label}</span>
+              {d.purpose === 'DISPATCH_TRIP' ? (
+                <p className="rounded-xl bg-surface-2 px-4 py-3 text-[0.88rem] text-ink-2">An outbound dispatch trip truck carries no expected products.</p>
+              ) : (
+                <>
+                  <div className="thin-scroll overflow-x-auto" data-field="items">
+                    <table className="w-full min-w-[640px] text-left text-[0.9rem]">
+                      <thead className="bg-blue-soft text-[0.74rem] font-semibold tracking-wider text-ink-2 uppercase">
+                        <tr>
+                          <th className="rounded-l-xl px-4 py-3.5">Product Details</th>
+                          <th className="px-4 py-3.5">SKU Code</th>
+                          <th className="px-4 py-3.5">Expected Qty</th>
+                          <th className="px-4 py-3.5">Pack</th>
+                          <th className="rounded-r-xl px-4 py-3.5 text-center">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line">
+                        {d.lines.map((it, idx) => (
+                          <tr key={it.variantId} className="rise">
+                            <td className="px-4 py-4">
+                              <span className="flex items-center gap-3">
+                                <GripVertical size={16} className="shrink-0 text-ink-3" />
+                                <span className="block font-semibold">{it.name ?? '—'}</span>
+                              </span>
+                            </td>
+                            <td className="px-4 py-4">
+                              <span className="rounded-md bg-blue-soft px-2 py-0.5 font-mono text-[0.8rem] font-semibold">{it.sku ?? '—'}</span>
+                            </td>
+                            <td className="px-4 py-4">
+                              <input
+                                type="number"
+                                min={1}
+                                value={it.qty || ''}
+                                onChange={e => set('lines', d.lines.map((x, j) => (j === idx ? {...x, qty: Math.max(0, Math.floor(Number(e.target.value)))} : x)))}
+                                aria-label={`${it.name ?? it.sku ?? 'Product'} quantity`}
+                                className={cn('h-10 w-24 rounded-lg border bg-surface px-2 text-[1.1rem] font-semibold outline-none focus:border-brand', !it.qty ? 'border-red' : 'border-transparent hover:border-line')}
+                              />
+                            </td>
+                            <td className="px-4 py-4 font-medium">{it.packLabel ?? '—'}</td>
+                            <td className="px-4 py-4 text-center">
+                              <button onClick={() => set('lines', d.lines.filter((_, j) => j !== idx))} aria-label={`Remove ${it.name ?? 'product'}`} className="grid size-9 place-items-center rounded-lg text-ink-2 hover:bg-red-soft hover:text-red">
+                                <Trash2 size={17} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                        {!d.lines.length ? (
+                          <tr>
+                            <td colSpan={5} className="px-4 py-8 text-center text-ink-2">
+                              No products yet. Search below{d.restockRequestId ? '' : ' or pick a purchase order to prefill its open lines'}.
+                            </td>
+                          </tr>
+                        ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+                  {fe('items') ?? fe('lines') ? (
+                    <p className="mt-2 flex items-center gap-1 text-[0.8rem] font-medium text-red">
+                      <CircleAlert size={13} /> {fe('items') ?? fe('lines')}
+                    </p>
+                  ) : null}
+                  <div className="mt-4 flex flex-wrap items-start gap-3 border-t border-line pt-4">
+                    <div className="relative w-full sm:w-80">
+                      <span className="field !h-10">
+                        <CirclePlus size={17} className="shrink-0 text-brand" />
+                        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Add product: name or SKU (2+ letters)" aria-label="Search products" />
+                        {searching ? <Loader2 size={15} className="shrink-0 animate-spin text-ink-3" /> : <Search size={15} className="shrink-0 text-ink-3" />}
                       </span>
-                      <button
-                        onClick={() => {
-                          slotTarget.current = s.slot;
-                          slotRef.current?.click();
-                        }}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-surface px-3 text-[0.84rem] font-semibold text-brand shadow-card">
-                        <FileUp size={15} /> {doc ? 'Replace' : 'Browse Files'}
-                      </button>
-                      <button disabled={!doc} onClick={() => setPreview(doc ?? null)} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-surface px-3 text-[0.84rem] font-medium text-ink-2 shadow-card disabled:opacity-40">
-                        <Eye size={15} /> Preview
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-              {errors.docs ? (
-                <p className="mt-2 flex items-center gap-1 text-[0.8rem] font-medium text-red">
-                  <CircleAlert size={13} /> {errors.docs}
-                </p>
-              ) : null}
-              <input ref={slotRef} type="file" accept={ACCEPT} hidden onChange={e => (e.target.files && addFiles(e.target.files, slotTarget.current), (e.target.value = ''))} />
+                      {found.length ? (
+                        <ul className="absolute z-10 mt-1 max-h-64 w-full overflow-y-auto rounded-xl border border-line bg-surface p-1 shadow-pop">
+                          {found.map(p => {
+                            const on = d.lines.some(l => l.variantId === p.variantId);
+                            return (
+                              <li key={p.variantId}>
+                                <button
+                                  disabled={on}
+                                  onClick={() => {
+                                    set('lines', [...d.lines, {variantId: p.variantId, sku: p.sku, name: p.name, packLabel: p.packLabel, unitWeightKg: p.unitWeightKg, qty: 1}]);
+                                    setSearch('');
+                                  }}
+                                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[0.86rem] hover:bg-muted disabled:opacity-40">
+                                  <span className="min-w-0 flex-1 truncate font-semibold">{p.name ?? p.sku}</span>
+                                  <span className="font-mono text-[0.76rem] text-ink-3">{p.sku}</span>
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : null}
+                    </div>
+                    <p className="ml-auto text-[0.88rem] text-ink-2">
+                      Total Units: <b className="text-[1.05rem] text-ink">{fmt(units)} packages</b> <span className="mx-2">•</span> Estimated Weight: <b className="text-[1.05rem] text-ink">{kg === null ? '—' : `${mt(kg)} MT`}</b>
+                    </p>
+                  </div>
+                </>
+              )}
             </section>
+
+            {editing ? null : (
+              <section data-field="docs">
+                <SectionHead
+                  icon={<BadgeCheck size={19} />}
+                  title="Mandatory Compliance Documents"
+                  sub="Required for this purpose; verified at the gate before the entry is approved"
+                  tagTone={missing.length ? 'red' : 'green'}
+                  tag={
+                    missing.length ? (
+                      `${required.length - missing.length} of ${required.length} attached`
+                    ) : (
+                      <>
+                        <CheckCircle2 size={14} /> Ready ({required.length} of {required.length} required files attached)
+                      </>
+                    )
+                  }
+                />
+                <ul className="space-y-2.5">{required.map(t => slotRow(t, false))}</ul>
+                {missing.length ? <p className="mt-2 text-[0.8rem] text-ink-2">Missing documents can still be attached later; the gate blocks entry until they are verified.</p> : null}
+                {errors.docs ? (
+                  <p className="mt-2 flex items-center gap-1 text-[0.8rem] font-medium text-red">
+                    <CircleAlert size={13} /> {errors.docs}
+                  </p>
+                ) : null}
+                <input ref={slotRef} type="file" accept={ACCEPT} hidden onChange={e => (e.target.files && addFiles(e.target.files, slotTarget.current), (e.target.value = ''))} />
+              </section>
+            )}
           </div>
         ) : null}
 
         {step === 2 ? (
           <div key="s2" className="rise space-y-5">
+            {review.status === 'loading' ? <PageSkeleton /> : null}
+            {review.status === 'error' ? <ApiErrorState error={review.error} onRetry={runPreview} title="Couldn’t check the shipment" /> : null}
+            {pv && !pv.valid ? (
+              <div className="rounded-xl border border-red/30 bg-red-soft/60 px-4 py-3 text-[0.86rem]">
+                <p className="font-semibold text-red">Fix these before saving</p>
+                <ul className="mt-1 list-disc pl-5">
+                  {(['BASIC', 'ITEMS', 'REVIEW'] as const).flatMap(s =>
+                    issuesOf(s).map(i => (
+                      <li key={`${i.path}${i.message}`}>
+                        <button onClick={() => goto(s === 'BASIC' ? 0 : 1)} className="hover:underline">
+                          {i.path.replace(/^body\./, '')}: {i.message}
+                        </button>
+                      </li>
+                    )),
+                  )}
+                </ul>
+              </div>
+            ) : null}
             <div className="grid gap-5 lg:grid-cols-2">
               <section className="rounded-2xl border border-line p-4 sm:p-5">
                 <div className="mb-5 flex items-center gap-3">
@@ -565,21 +746,25 @@ export function ShipmentWizard({open, onClose, options, initial, next, onSaved}:
                     <Truck size={18} />
                   </span>
                   <h3 className="flex-1 text-[1.1rem] font-semibold">Shipment Information</h3>
-                  <span className="rounded-md bg-orange-soft px-2 py-0.5 font-mono text-[0.78rem] font-bold text-brand">{shipId}</span>
+                  <span className="rounded-md bg-orange-soft px-2 py-0.5 font-mono text-[0.78rem] font-bold text-brand">{initial?.shipmentNo ?? 'New · number on save'}</span>
                 </div>
                 <dl className="grid gap-x-5 gap-y-5 sm:grid-cols-2">
-                  <Info2 label="Recipient / Facility" value={d.recipient} sub={`Farm ID: ${d.farmId}${rec ? ` • ${rec.location}` : ''}`} />
+                  <Info2 label="Vendor" value={pv?.vendor?.name ?? d.vendorName ?? '—'} sub={d.sourceLocation || undefined} />
                   <Info2
                     label="Purchase Order Number"
                     value={
-                      <span className="inline-flex items-center gap-1.5">
-                        {po}
-                        <button onClick={() => (navigator.clipboard?.writeText(po), toast.success('PO number copied'))} aria-label="Copy PO number" className="text-ink-3 hover:text-brand">
-                          <Copy size={14} />
-                        </button>
-                      </span>
+                      d.poLabel ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          {d.poLabel}
+                          <button onClick={() => (navigator.clipboard?.writeText(d.poLabel ?? ''), toast.success('PO number copied'))} aria-label="Copy PO number" className="text-ink-3 hover:text-brand">
+                            <Copy size={14} />
+                          </button>
+                        </span>
+                      ) : (
+                        (d.vendorPoNo || '—')
+                      )
                     }
-                    sub={d.purpose.toLowerCase()}
+                    sub={purposeLabel}
                   />
                   <Info2
                     label="Expected Arrival Window"
@@ -594,14 +779,17 @@ export function ShipmentWizard({open, onClose, options, initial, next, onSaved}:
                     label="Vehicle Type & Registration"
                     value={
                       <span className="flex flex-wrap items-center gap-2">
-                        <span className="rounded bg-muted px-1.5 py-0.5 text-[0.74rem] font-semibold">{d.transport.split(' (')[0]}</span>
-                        {d.vehicle}
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-[0.74rem] font-semibold">{typeLabel}</span>
+                        {d.vehicle || '—'}
                       </span>
                     }
-                    sub="Tare weight captured at weighbridge"
                   />
-                  <Info2 label="Authorized Driver" value={d.driver} sub={`Mobile: ${fmtPhone(d.phone)}`} />
-                  <Info2 label="Assigned Intake Location" value={`Weighbridge Terminal · ${d.bay}`} sub={options.intake} />
+                  <Info2 label="Authorized Driver" value={d.driver || '—'} sub={`Mobile: ${fmtPhone(d.phone)}`} />
+                  <Info2
+                    label="Assigned Intake Location"
+                    value={bayCode ? `Bay ${bayCode}` : '—'}
+                    sub={!d.dockDoorId && pv?.suggestedBay ? `Suggested: ${new Date(pv.suggestedBay.slotStart).toLocaleTimeString('en-IN', {hour: '2-digit', minute: '2-digit'})}–${new Date(pv.suggestedBay.slotEnd).toLocaleTimeString('en-IN', {hour: '2-digit', minute: '2-digit'})}` : undefined}
+                  />
                 </dl>
               </section>
               <section className="rounded-2xl border border-line p-4 sm:p-5">
@@ -609,30 +797,39 @@ export function ShipmentWizard({open, onClose, options, initial, next, onSaved}:
                   <span className="grid size-9 place-items-center rounded-lg bg-orange-soft text-brand">
                     <BadgeCheck size={18} />
                   </span>
-                  <h3 className="flex-1 text-[1.1rem] font-semibold">Documents Verification</h3>
-                  <span className="rounded-md bg-red px-2 py-0.5 text-[0.76rem] font-bold text-white">
-                    {d.docs.length}/{d.docs.length} Ready
-                  </span>
+                  <h3 className="flex-1 text-[1.1rem] font-semibold">Documents</h3>
+                  <span className={cn('rounded-md px-2 py-0.5 text-[0.76rem] font-bold text-white', pv && pv.documents.missing.length === 0 ? 'bg-green' : 'bg-red')}>{pv?.documents.label ?? '—'}</span>
                 </div>
-                <p className="mb-4 text-[0.86rem] text-ink-2">Statutory and transport compliance documents successfully processed via OCR and validated.</p>
-                <ul className="space-y-2.5">
-                  {d.docs.map(x => (
-                    <li key={x.id} className="flex items-center gap-3 rounded-xl bg-green-soft px-3 py-2.5">
-                      <span className="grid size-7 place-items-center rounded-full bg-surface text-green">
-                        <CheckCircle2 size={16} />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block font-semibold">{docLabel(x.slot)}</span>
-                        <span className="block truncate text-[0.78rem] text-ink-2">
-                          {x.name} • {kb(x.sizeKb)}
+                <p className="mb-4 flex flex-wrap items-center gap-2 text-[0.86rem] text-ink-2">
+                  Verified by the gate at entry. Processed via OCR <ComingSoon />
+                </p>
+                {editing ? (
+                  <p className="text-[0.86rem] text-ink-2">Attach documents from the shipment page.</p>
+                ) : (
+                  <ul className="space-y-2.5">
+                    {d.docs.map(x => (
+                      <li key={x.key} className="flex items-center gap-3 rounded-xl bg-surface-2 px-3 py-2.5">
+                        <span className="grid size-7 place-items-center rounded-full bg-surface text-green">
+                          <FileText size={16} />
                         </span>
-                      </span>
-                      <button onClick={() => setPreview(x)} aria-label={`Preview ${x.name}`} className="text-ink-2 hover:text-ink">
-                        <Eye size={17} />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                        <span className="min-w-0 flex-1">
+                          <span className="block font-semibold">{docLabel(x.docType)}</span>
+                          <span className="block truncate text-[0.78rem] text-ink-2">
+                            {x.fileName} • {kb(x.sizeKb)} • Pending verification
+                          </span>
+                        </span>
+                        <button onClick={() => setPreview(x)} aria-label={`Preview ${x.fileName}`} className="text-ink-2 hover:text-ink">
+                          <Eye size={17} />
+                        </button>
+                      </li>
+                    ))}
+                    {pv?.documents.missing.map(t => (
+                      <li key={t} className="flex items-center gap-3 rounded-xl bg-red-soft/60 px-3 py-2.5 text-[0.86rem]">
+                        <CircleAlert size={16} className="text-red" /> {docLabel(t)} missing
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </section>
             </div>
             <section className="rounded-2xl border border-line p-4 sm:p-5">
@@ -642,10 +839,10 @@ export function ShipmentWizard({open, onClose, options, initial, next, onSaved}:
                 </span>
                 <div className="flex-1">
                   <h3 className="text-[1.1rem] font-semibold">Products Manifest</h3>
-                  <p className="text-[0.84rem] text-ink-2">Line items registered in electronic shipping notice</p>
+                  <p className="text-[0.84rem] text-ink-2">Line items expected on the vehicle</p>
                 </div>
                 <span className="rounded-md bg-muted px-2 py-1 text-[0.8rem] font-medium">
-                  {d.items.length} Product Line{d.items.length === 1 ? '' : 's'}
+                  {reviewLines.length} Product Line{reviewLines.length === 1 ? '' : 's'}
                 </span>
               </div>
               <div className="thin-scroll overflow-x-auto">
@@ -660,16 +857,22 @@ export function ShipmentWizard({open, onClose, options, initial, next, onSaved}:
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
-                    {d.items.map(it => (
-                      <tr key={it.sku}>
-                        <td className="px-4 py-4 font-medium">{it.name}</td>
+                    {reviewLines.map(it => (
+                      <tr key={it.lineNo}>
+                        <td className="px-4 py-4 font-medium">{it.name ?? '—'}</td>
                         <td className="px-4 py-4">
-                          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.8rem] font-semibold">{it.sku}</span>
+                          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.8rem] font-semibold">{it.sku ?? '—'}</span>
                         </td>
-                        <td className="px-4 py-4 text-[1.1rem] font-semibold">{fmt(it.qty)}</td>
-                        <td className="px-4 py-4 text-ink-2">{it.pack}</td>
+                        <td className="px-4 py-4 text-[1.1rem] font-semibold">{fmt(it.expectedQty)}</td>
+                        <td className="px-4 py-4 text-ink-2">{it.packLabel ?? '—'}</td>
                         <td className="px-4 py-4">
-                          <b>{fmt(it.qty * it.unitKg)} kg</b> <span className="text-[0.8rem] text-ink-3">({mt(it.qty * it.unitKg)} MT)</span>
+                          {it.declaredNetKg === null ? (
+                            '—'
+                          ) : (
+                            <>
+                              <b>{fmt(it.declaredNetKg)} kg</b> <span className="text-[0.8rem] text-ink-3">({mt(it.declaredNetKg)} MT)</span>
+                            </>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -681,7 +884,7 @@ export function ShipmentWizard({open, onClose, options, initial, next, onSaved}:
                   <CirclePlus size={17} /> Add Another Product
                 </button>
                 <p className="ml-auto text-[0.88rem] text-ink-2">
-                  Total Units: <b className="text-[1.05rem] text-ink">{fmt(t.units)} packages</b> <span className="mx-2">•</span> Estimated Weight: <b className="text-[1.05rem] text-ink">{mt(t.kg)} MT</b>
+                  Total Units: <b className="text-[1.05rem] text-ink">{fmt(pv?.totals.totalUnits ?? units)} packages</b> <span className="mx-2">•</span> Estimated Weight: <b className="text-[1.05rem] text-ink">{pv?.totals.estimatedWeightMt ?? '—'}</b>
                 </p>
               </div>
             </section>
@@ -704,13 +907,13 @@ export function ShipmentWizard({open, onClose, options, initial, next, onSaved}:
             Next <ArrowRight size={18} />
           </Button>
         ) : (
-          <Button size="lg" onClick={save} loading={saving} className="min-w-36">
+          <Button size="lg" onClick={save} loading={w.busy} disabled={uploading || review.status === 'loading' || (pv ? !pv.valid : false)} className="min-w-36">
             {initial ? 'Save changes' : 'Save'}
           </Button>
         )}
       </div>
-      <DocPreview doc={preview} url={preview ? urls.current.get(preview.id) : undefined} onClose={() => setPreview(null)} />
-    </Modal>
+      <DocPreview doc={preview} onClose={() => setPreview(null)} />
+    </>
   );
 }
 

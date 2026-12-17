@@ -3,9 +3,12 @@ import Link from 'next/link';
 import {usePathname, useRouter} from 'next/navigation';
 import {useState} from 'react';
 import {ChevronDown, LogOut, X} from 'lucide-react';
-import {SIDEBAR, SIDEBAR_SECONDARY, type NavItem} from '@/constants/nav';
+import {SIDEBAR, SIDEBAR_SECONDARY, visibleNav, type NavAccess, type NavItem} from '@/constants/nav';
 import {cn} from '@/lib/hooks';
+import {errorMessage} from '@/api/errors';
+import {authRepository} from '@/repositories/auth.repository';
 import {toast, useAuth, useSettings} from '@/store';
+import {moduleOn, useCan, useMe} from '@/store/shell';
 import {Icon} from '../ui/Icon';
 import {LogoMark} from '../illustrations';
 
@@ -63,17 +66,29 @@ export function Sidebar({mobileOpen, onClose, desktopHidden}: {mobileOpen: boole
   const pathname = usePathname();
   const router = useRouter();
   const collapsed = useSettings(s => s.sidebarCollapsed);
-  const {user, logout} = useAuth();
+  const user = useAuth(s => s.user);
   const [menu, setMenu] = useState(false);
+  const can = useCan();
+  const me = useMe();
+  // D9: only modules / pages the user's keys and the /me module flags allow.
+  const allowed = (a: NavAccess | undefined) => (!a?.perm || can(a.perm)) && moduleOn(me, a?.module);
+  const primary = visibleNav(SIDEBAR, allowed);
+  const secondary = visibleNav(SIDEBAR_SECONDARY, allowed);
 
   // The most specific module wins, so /dashboard/orders lights Order Fulfilment only.
-  const all = [...SIDEBAR, ...SIDEBAR_SECONDARY];
+  const all = [...primary, ...secondary];
   const score = (it: NavItem) => Math.max(-1, ...[it.href, ...(it.match ?? []), ...(it.children ?? []).flatMap(c => [c.href, ...(c.match ?? [])])].filter(m => hit(pathname, m)).map(m => m.length));
   const best = all.reduce<{label: string; s: number}>((b, it) => (score(it) > b.s ? {label: it.label, s: score(it)} : b), {label: '', s: -1}).label;
 
-  const signOut = () => {
-    logout();
-    toast.info('Signed out');
+  const signOut = async (everywhere = false) => {
+    setMenu(false);
+    try {
+      await (everywhere ? authRepository.logoutAll() : authRepository.logout());
+      toast.info(everywhere ? 'Signed out on every device' : 'Signed out');
+    } catch (e) {
+      // The local session is cleared either way; the server session ends at its idle limit.
+      toast.info('Signed out', errorMessage(e));
+    }
     router.replace('/login');
   };
 
@@ -97,10 +112,10 @@ export function Sidebar({mobileOpen, onClose, desktopHidden}: {mobileOpen: boole
           ) : null}
         </div>
         <nav aria-label="Main" className="thin-scroll relative z-10 flex-1 space-y-2 overflow-y-auto px-2.5 pb-3">
-          {SIDEBAR.map(it => (
+          {primary.map(it => (
             <ModuleRow key={it.label} item={it} active={best === it.label} collapsed={c} onNavigate={close} />
           ))}
-          {SIDEBAR_SECONDARY.map(it => (
+          {secondary.map(it => (
             <ModuleRow key={it.label} item={it} active={best === it.label} collapsed={c} onNavigate={close} />
           ))}
         </nav>
@@ -108,12 +123,12 @@ export function Sidebar({mobileOpen, onClose, desktopHidden}: {mobileOpen: boole
           <div aria-hidden className="pointer-events-none absolute -bottom-16 -left-16 size-56 rounded-full opacity-70 blur-[2px]" style={{background: 'radial-gradient(circle, var(--side-blob) 0%, transparent 68%)'}} />
           <div className="relative">
             <button onClick={() => setMenu(m => !m)} className={cn('flex w-full items-center gap-3 rounded-xl p-2.5 text-left text-side-user-ink shadow-[0_6px_18px_-10px_rgba(91,63,200,.55)]', c && 'justify-center p-1.5')} style={{background: 'var(--side-user)'}} aria-expanded={menu} aria-label="Account menu">
-              <span className="grid size-9 shrink-0 place-items-center rounded-full bg-white text-[0.9rem] font-bold text-[#111318]">{user?.initials ?? 'A'}</span>
+              <span className="grid size-9 shrink-0 place-items-center rounded-full bg-white text-[0.9rem] font-bold text-[#111318]">{user?.initials ?? ''}</span>
               {!c ? (
                 <>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[0.9rem] font-semibold">{user?.name ?? 'Aisha'}</span>
-                    <span className="block truncate text-[0.74rem] opacity-75">{user?.role ?? 'Warehouse Manager'}</span>
+                    <span className="block truncate text-[0.9rem] font-semibold">{user?.name ?? ''}</span>
+                    <span className="block truncate text-[0.74rem] opacity-75">{user?.role ?? ''}</span>
                   </span>
                   <ChevronDown size={16} className={cn('opacity-70 transition', menu && 'rotate-180')} />
                 </>
@@ -133,13 +148,16 @@ export function Sidebar({mobileOpen, onClose, desktopHidden}: {mobileOpen: boole
                 <Link href="/help" onClick={() => (setMenu(false), close?.())} className="block rounded-lg px-3 py-2 text-[0.85rem] hover:bg-muted">
                   Help & support
                 </Link>
-                <button onClick={signOut} className="block w-full rounded-lg px-3 py-2 text-left text-[0.85rem] text-red hover:bg-red-soft">
+                <button onClick={() => void signOut(true)} className="block w-full rounded-lg px-3 py-2 text-left text-[0.85rem] hover:bg-muted">
+                  Sign out of all devices
+                </button>
+                <button onClick={() => void signOut()} className="block w-full rounded-lg px-3 py-2 text-left text-[0.85rem] text-red hover:bg-red-soft">
                   Sign out
                 </button>
               </div>
             ) : null}
           </div>
-          <button onClick={signOut} className={cn('relative mt-3 flex items-center gap-2 px-2 text-[0.86rem] text-side-ink hover:text-brand', c && 'mx-auto px-0')}>
+          <button onClick={() => void signOut()} className={cn('relative mt-3 flex items-center gap-2 px-2 text-[0.86rem] text-side-ink hover:text-brand', c && 'mx-auto px-0')}>
             <LogOut size={16} /> {!c ? 'Sign Out' : null}
           </button>
         </div>

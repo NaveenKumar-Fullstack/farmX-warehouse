@@ -1,34 +1,25 @@
 'use client';
 import Link from 'next/link';
-import {useState, type ReactNode} from 'react';
-import {
-  Archive,
-  ArrowRight,
-  ArrowUp,
-  BarChart3,
-  Box,
-  CalendarDays,
-  CircleCheck,
-  Clock,
-  Copy,
-  CreditCard,
-  Diamond,
-  FilePlus2,
-  PackageCheck,
-  RefreshCw,
-  ShieldCheck,
-  ShoppingCart,
-  Users,
-  Wallet,
-} from 'lucide-react';
-import {Modal, ModalClose} from '@/components/ui/Modal';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, useResource} from '@/lib/hooks';
-import {vendorDashboardRepository, type VendorDashboard, type VendorTxn, type VendorTxnStatus} from '@/repositories/vendor-dashboard.repository';
-import {toast} from '@/store';
+import {type ReactNode} from 'react';
+import {Archive, ArrowUp, BarChart3, Box, CalendarDays, CircleCheck, Clock, Layers, PackageCheck, RefreshCw, ShieldCheck, Users, Wallet} from 'lucide-react';
+import {ProductName, VendorName} from '@/components/vendor/VendorFlow';
+import {useDashScope} from '@/components/dashboard/useDash';
+import {ApiErrorState, ComingSoon} from '@/components/ui/ApiStates';
+import {PageSkeleton} from '@/components/ui/primitives';
+import {useLoad} from '@/api/useOp';
+import {cn} from '@/lib/hooks';
+import {vendorDashboardRepository as repo, type OwnershipKpis, type Scorecard, type TitleEvent, type TopVendor} from '@/repositories/vendor-dashboard.repository';
 
-const inr = (n: number) => `₹${n.toLocaleString('en-IN')}`;
-const cr = (n: number) => `₹ ${n.toFixed(2)} Cr`;
+/** ₹ from a rupee decimal string, compact (Cr / L). */
+const money = (v: string | number | null | undefined) => {
+  if (v === null || v === undefined || v === '') return '—';
+  const n = Number(v);
+  if (Math.abs(n) >= 1e7) return `₹ ${(n / 1e7).toFixed(2)} Cr`;
+  if (Math.abs(n) >= 1e5) return `₹ ${(n / 1e5).toFixed(2)} L`;
+  return `₹ ${n.toLocaleString('en-IN', {maximumFractionDigits: 0})}`;
+};
+const nf = (n: number | null | undefined) => (n === null || n === undefined ? '—' : n.toLocaleString('en-IN'));
+const pct = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `${n.toLocaleString('en-IN', {maximumFractionDigits: 1})}%`);
 
 /* ------------------------------------------------------------------ layout bits */
 
@@ -46,7 +37,7 @@ function Card({title, action, children, className}: {title?: ReactNode; action?:
   );
 }
 
-function Kpi({label, value, icon, tile, delta}: {label: string; value: string; icon: ReactNode; tile: string; delta?: number}) {
+function Kpi({label, value, icon, tile, delta}: {label: string; value: ReactNode; icon: ReactNode; tile: string; delta?: number}) {
   return (
     <div className="flex min-w-0 items-center gap-3 rounded-[18px] border border-line bg-surface px-3.5 py-5 shadow-card">
       <span className={cn('grid size-11 shrink-0 place-items-center rounded-xl', tile)}>{icon}</span>
@@ -178,109 +169,6 @@ function Hero() {
 
 /* ------------------------------------------------------------------ charts */
 
-const SOR_BAR = '#fdac6b';
-const PURCHASE_BAR = '#c58af9';
-const LINE = '#f97316';
-
-function SupplyTrend({t}: {t: VendorDashboard['trend']}) {
-  const W = 320;
-  const H = 150;
-  const x0 = 26;
-  const top = 8;
-  const base = 124;
-  const y = (v: number) => base - (v / 100) * (base - top);
-  const slot = (W - x0) / t.months.length;
-  const cx = (i: number) => x0 + slot * i + slot / 2;
-  const line = t.consumption.map((v, i) => `${i ? 'L' : 'M'}${cx(i)},${y(v)}`).join(' ');
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Monthly SOR and purchase supply with consumption trend, June to November">
-      {[0, 25, 50, 75, 100].map(v => (
-        <g key={v}>
-          <line x1={x0} x2={W} y1={y(v)} y2={y(v)} className="stroke-line" strokeWidth={1} />
-          <text x={x0 - 6} y={y(v) + 3} textAnchor="end" className="fill-ink-3" fontSize={8.5}>
-            {v}
-          </text>
-        </g>
-      ))}
-      {t.months.map((m, i) => {
-        const s = t.sor[i]!;
-        const p = t.purchase[i]!;
-        return (
-          <g key={m}>
-            <rect x={cx(i) - 8} y={y(s)} width={16} height={base - y(s)} fill={SOR_BAR} />
-            <rect x={cx(i) - 8} y={y(s + p)} width={16} height={y(s) - y(s + p)} rx={1.5} fill={PURCHASE_BAR} />
-            <text x={cx(i)} y={H - 8} textAnchor="middle" className="fill-ink-2" fontSize={9}>
-              {m}
-            </text>
-          </g>
-        );
-      })}
-      <path d={line} fill="none" stroke={LINE} strokeWidth={1.8} />
-      {t.consumption.map((v, i) => (
-        <circle key={i} cx={cx(i)} cy={y(v)} r={3.2} fill="#fff" stroke={LINE} strokeWidth={1.8} />
-      ))}
-    </svg>
-  );
-}
-
-/** Smooth path through points (cubic Bézier with horizontal tangents). */
-function smooth(pts: [number, number][]) {
-  return pts
-    .map(([x, y], i) => {
-      if (!i) return `M${x},${y}`;
-      const [px, py] = pts[i - 1]!;
-      const mx = (px + x) / 2;
-      return `C${mx},${py} ${mx},${y} ${x},${y}`;
-    })
-    .join(' ');
-}
-
-function PurchaseVsSor({d}: {d: VendorDashboard['purchaseVsSor']}) {
-  const W = 360;
-  const H = 170;
-  const x0 = 36;
-  const top = 10;
-  const base = 144;
-  const max = 4;
-  const y = (v: number) => base - (v / max) * (base - top);
-  const step = (W - x0 - 14) / (d.months.length - 1);
-  const x = (i: number) => x0 + 8 + step * i;
-  const pPts = d.purchase.map((v, i) => [x(i), y(v)] as [number, number]);
-  const sPts = d.sor.map((v, i) => [x(i), y(v)] as [number, number]);
-  const area = (pts: [number, number][]) => `${smooth(pts)} L${pts.at(-1)![0]},${base} L${pts[0]![0]},${base} Z`;
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Purchase versus SOR stock value per month, June to November">
-      <defs>
-        <linearGradient id="vsPur" x1="0" x2="0" y1="0" y2="1">
-          <stop offset="0" stopColor="#a855f7" stopOpacity="0.35" />
-          <stop offset="1" stopColor="#a855f7" stopOpacity="0.04" />
-        </linearGradient>
-        <linearGradient id="vsSor" x1="0" x2="0" y1="0" y2="1">
-          <stop offset="0" stopColor="#fb923c" stopOpacity="0.3" />
-          <stop offset="1" stopColor="#fb923c" stopOpacity="0.03" />
-        </linearGradient>
-      </defs>
-      {[0, 1, 2, 3, 4].map(v => (
-        <g key={v}>
-          <line x1={x0} x2={W} y1={y(v)} y2={y(v)} className="stroke-line" strokeWidth={1} />
-          <text x={x0 - 6} y={y(v) + 3} textAnchor="end" className="fill-ink-3" fontSize={8.5}>
-            {v ? `₹${v} Cr` : '0'}
-          </text>
-        </g>
-      ))}
-      <path d={area(pPts)} fill="url(#vsPur)" />
-      <path d={area(sPts)} fill="url(#vsSor)" />
-      <path d={smooth(pPts)} fill="none" stroke="#a855f7" strokeWidth={2} />
-      <path d={smooth(sPts)} fill="none" stroke="#f97316" strokeWidth={2} />
-      {d.months.map((m, i) => (
-        <text key={m} x={x(i)} y={H - 8} textAnchor="middle" className="fill-ink-2" fontSize={9}>
-          {m}
-        </text>
-      ))}
-    </svg>
-  );
-}
-
 function Donut({parts, colors, size, stroke, children, label}: {parts: {pct: number}[]; colors: string[]; size: number; stroke: number; children: ReactNode; label: string}) {
   const r = 50 - stroke / 2 - 1;
   const c = 2 * Math.PI * r;
@@ -303,6 +191,17 @@ function Donut({parts, colors, size, stroke, children, label}: {parts: {pct: num
 }
 
 /* ------------------------------------------------------------------ panels */
+const LINE = '#f97316';
+
+/** No panel route returns this yet (Future). */
+function Soon({text}: {text: string}) {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-center">
+      <ComingSoon />
+      <p className="max-w-[260px] text-[0.74rem] text-ink-2">{text}</p>
+    </div>
+  );
+}
 
 const PERF_ICON = [
   {Icon: CircleCheck, tile: 'bg-green-soft text-green'},
@@ -311,171 +210,116 @@ const PERF_ICON = [
   {Icon: Clock, tile: 'bg-purple-soft text-purple'},
 ];
 
-function VendorPerformance({p}: {p: VendorDashboard['performance']}) {
+function VendorPerformance({s}: {s: Scorecard}) {
+  const rows = [
+    {label: 'On time in full', value: pct(s.otifPct), target: `target ${s.targets.otifPct}%`},
+    {label: 'Acceptance (QC)', value: pct(s.acceptancePct), target: `rejection ≤ ${s.targets.rejectionPct}%`},
+    {label: 'Receipt variance', value: pct(s.receiptVariancePct), target: `target ≤ ${s.targets.receiptVariancePct}%`},
+    {label: 'Shelf-life quality', value: pct(s.expiryQualityPct), target: `target ${s.targets.expiryQualityPct}%`},
+  ];
   return (
-    <div className="flex flex-1 items-center gap-4">
-      <Donut parts={[{pct: p.onTimeSupply}]} colors={[LINE]} size={112} stroke={11} label={`On-time supply ${p.onTimeSupply}%`}>
-        <p className="text-[1.35rem] leading-none font-bold">{p.onTimeSupply}%</p>
-        <p className="mt-1 text-[0.62rem] whitespace-nowrap text-ink-2">On-time Supply</p>
-      </Donut>
-      <ul className="min-w-0 flex-1 space-y-3.5">
-        {p.metrics.map((m, i) => {
-          const {Icon, tile} = PERF_ICON[i % PERF_ICON.length]!;
+    <>
+      <ul className="space-y-3">
+        {rows.map((r, i) => {
+          const P = PERF_ICON[i]!;
           return (
-            <li key={m.key} className="flex items-center gap-2 text-[0.74rem]">
-              <span className={cn('grid size-5 shrink-0 place-items-center rounded-full', tile)}>
-                <Icon size={11} strokeWidth={2.4} />
+            <li key={r.label} className="flex items-center gap-3">
+              <span className={cn('grid size-9 shrink-0 place-items-center rounded-lg', P.tile)}>
+                <P.Icon size={16} />
               </span>
-              <span className="min-w-0 flex-1 leading-tight">{m.label}</span>
-              <span className="font-bold">{m.pct}%</span>
+              <div className="min-w-0 flex-1">
+                <p className="text-[0.76rem] text-ink-2">{r.label}</p>
+                <p className="text-[0.66rem] text-ink-3">{r.target}</p>
+              </div>
+              <b className="text-[0.95rem]">{r.value}</b>
             </li>
           );
         })}
       </ul>
-    </div>
+      <p className="mt-3 border-t border-line pt-3 text-[0.74rem] text-ink-2">
+        {nf(s.receivings)} receipts · rating <b className="text-ink">{s.rating.band ? `${s.rating.band} (${s.rating.score})` : '—'}</b> · {nf(s.claims.active)} open claims, {nf(s.claims.overdueResponses)} overdue vendor responses
+      </p>
+    </>
   );
 }
 
-const SETTLE_COLORS = ['#22c55e', '#f97316', '#ef4444'];
+const SPLIT = [
+  {key: 'SOR', label: 'SOR (consignment)', color: LINE},
+  {key: 'FARMX', label: 'Purchase (FarmX-owned)', color: '#a855f7'},
+  {key: 'JIT', label: 'Vendor-title (JIT)', color: '#38bdf8'},
+] as const;
 
-function SettlementStatus({s}: {s: VendorDashboard['settlement']}) {
+function PurchaseVsSor({k}: {k: OwnershipKpis}) {
   return (
-    <div className="flex flex-1 items-center gap-3">
-      <Donut parts={s.parts} colors={SETTLE_COLORS} size={100} stroke={10} label="Settlement status: settled, pending and overdue">
-        <p className="text-[0.86rem] leading-none font-bold whitespace-nowrap">₹{s.pendingCr.toFixed(2)} Cr</p>
-        <p className="mt-1 text-[0.62rem] text-ink-2">Pending</p>
+    <div className="flex flex-wrap items-center gap-5">
+      <Donut parts={SPLIT.map(p => ({pct: k[p.key].pctOfTotal}))} colors={SPLIT.map(p => p.color)} size={150} stroke={16} label={SPLIT.map(p => `${p.label} ${k[p.key].pctOfTotal}%`).join(', ')}>
+        <p className="text-[0.66rem] text-ink-3">{k.unit}</p>
+        <p className="text-[0.95rem] font-bold">{nf(k.SOR.onHand + k.FARMX.onHand + k.JIT.onHand)}</p>
       </Donut>
-      <ul className="min-w-0 flex-1 space-y-3.5">
-        {s.parts.map((p, i) => (
-          <li key={p.key} className="flex items-start gap-1.5 text-[0.74rem]">
-            <span className="mt-1.5">
-              <Dot color={SETTLE_COLORS[i]!} />
-            </span>
-            <span className="min-w-0 flex-1 leading-tight">{p.label}</span>
-            <span className="text-right leading-tight">
-              <span className="block font-bold whitespace-nowrap">₹{p.valueCr.toFixed(2)} Cr</span>
-              <span className="text-[0.66rem] text-ink-3">({p.pct}%)</span>
-            </span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-const CAT_COLORS = ['#f97316', '#a855f7', '#3b82f6', '#22c55e', '#ec4899', '#d1d5db'];
-
-function ProcurementByCategory({c}: {c: VendorDashboard['categories']}) {
-  return (
-    <div className="flex flex-1 items-center gap-4">
-      <Donut parts={c.parts} colors={CAT_COLORS} size={116} stroke={12} label="Procurement split by category">
-        <p className="text-[0.92rem] leading-none font-bold whitespace-nowrap">₹{c.totalCr.toFixed(2)} Cr</p>
-        <p className="mt-1 text-[0.62rem] text-ink-2">Total</p>
-      </Donut>
-      <ul className="min-w-0 flex-1 space-y-2.5">
-        {c.parts.map((p, i) => (
-          <li key={p.label} className="flex items-center gap-2 text-[0.74rem]">
-            <Dot color={CAT_COLORS[i]!} />
+      <ul className="min-w-0 flex-1 space-y-2.5 text-[0.76rem]">
+        {SPLIT.map(p => (
+          <li key={p.key} className="flex items-center gap-2">
+            <Dot color={p.color} />
             <span className="min-w-0 flex-1 truncate">{p.label}</span>
-            <span className="font-bold">{p.pct}%</span>
+            <b className="whitespace-nowrap">{money(k[p.key].value)}</b>
+            <span className="w-12 text-right text-ink-3">{pct(k[p.key].pctOfTotal)}</span>
           </li>
         ))}
+        <li className="pt-1 text-[0.68rem] text-ink-3">Valued at {k.valueBasis.toLowerCase().replace(/_/g, ' ')}</li>
       </ul>
     </div>
   );
 }
 
-const TONE: Record<string, string> = {orange: 'bg-orange-soft text-orange', blue: 'bg-blue-soft text-blue', green: 'bg-green-soft text-green'};
-
-function TopVendors({v}: {v: VendorDashboard['topVendors']}) {
+function TopVendors({v}: {v: TopVendor[]}) {
+  if (!v.length) return <p className="py-6 text-center text-[0.8rem] text-ink-2">No receipts in this period.</p>;
   return (
     <ul className="divide-y divide-line">
-      {v.map(t => (
-        <li key={t.code} className="flex items-center gap-2.5 py-3 first:pt-1 last:pb-0">
-          <span className={cn('grid size-9 shrink-0 place-items-center rounded-full text-[0.62rem] font-bold', TONE[t.tone])}>{t.code}</span>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-[0.78rem] font-bold" title={t.name}>
-              {t.name}
-            </p>
-            <p className="truncate text-[0.68rem] text-ink-3" title={t.category}>
-              {t.category}
-            </p>
-          </div>
-          <div className="shrink-0 text-right">
-            <p className="text-[0.78rem] font-bold whitespace-nowrap">{cr(t.valueCr)}</p>
-            <p className="inline-flex items-center text-[0.68rem] font-semibold text-green">
-              <ArrowUp size={10} strokeWidth={2.6} />+{t.delta}%
-            </p>
-          </div>
+      {v.map((t, i) => (
+        <li key={t.vendor.id} className="flex items-center gap-2.5 py-3 first:pt-1 last:pb-0">
+          <span className={cn('grid size-9 shrink-0 place-items-center rounded-full text-[0.7rem] font-bold', ['bg-orange-soft text-orange', 'bg-blue-soft text-blue', 'bg-green-soft text-green'][i % 3])}>{i + 1}</span>
+          <p className="min-w-0 flex-1 truncate text-[0.78rem] font-bold" title={t.vendor.name ?? ''}>
+            {t.vendor.name ?? '—'}
+          </p>
+          <p className="shrink-0 text-[0.78rem] font-bold whitespace-nowrap">{nf(t.receivings)} receipts</p>
         </li>
       ))}
     </ul>
   );
 }
 
-const STATUS_CHIP: Record<VendorTxnStatus, {chip: string; dot: string}> = {
-  Received: {chip: 'bg-green-soft text-green', dot: 'bg-green'},
-  'In Use': {chip: 'bg-blue-soft text-blue', dot: 'bg-blue'},
-  'GRN Completed': {chip: 'bg-green-soft text-green', dot: 'bg-green'},
-  'Settlement Due': {chip: 'bg-amber-soft text-[#b45309] dark:text-amber', dot: 'bg-amber'},
-};
-
-function StatusChip({s}: {s: VendorTxnStatus}) {
-  const c = STATUS_CHIP[s];
-  return (
-    <span className={cn('inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[0.68rem] font-semibold whitespace-nowrap', c.chip)}>
-      <span className={cn('size-1.5 rounded-full', c.dot)} />
-      {s}
-    </span>
-  );
-}
-
-function TypeChip({t}: {t: VendorTxn['type']}) {
-  return t === 'SOR' ? (
-    <span className="inline-flex items-center gap-1 rounded-md bg-orange-soft px-2 py-0.5 text-[0.68rem] font-semibold text-orange">
-      <Diamond size={9} strokeWidth={2.6} /> SOR
-    </span>
-  ) : (
-    <span className="inline-flex rounded-md bg-purple-soft px-2 py-0.5 text-[0.68rem] font-semibold text-purple">Purchase</span>
-  );
-}
-
-function Transactions({rows, onOpen}: {rows: VendorTxn[]; onOpen: (t: VendorTxn) => void}) {
+function TitleEvents({rows}: {rows: TitleEvent[]}) {
+  if (!rows.length) return <p className="py-6 text-center text-[0.8rem] text-ink-2">No title events yet.</p>;
   return (
     <div className="thin-scroll overflow-x-auto">
-      <table className="w-full min-w-[600px] border-collapse text-left">
-        <thead className="text-[0.66rem] font-semibold tracking-wide text-ink-2 uppercase">
-          <tr className="border-b border-line">
-            <th className="py-2.5 pr-2">PO / Ref No</th>
-            <th className="px-2 py-2.5">Vendor</th>
-            <th className="px-2 py-2.5">Type</th>
-            <th className="px-2 py-2.5">Materials</th>
-            <th className="px-2 py-2.5">Value</th>
-            <th className="py-2.5 pl-2">Status</th>
+      <table className="w-full min-w-[760px] text-left text-[0.78rem]">
+        <thead>
+          <tr className="text-[0.7rem] text-ink-3">
+            {['When', 'Event', 'Reference', 'Vendor', 'Product', 'Qty', 'Unit price'].map(h => (
+              <th key={h} className="px-2 py-2 font-semibold">
+                {h}
+              </th>
+            ))}
           </tr>
         </thead>
-        <tbody className="text-[0.76rem]">
-          {rows.map(t => (
-            <tr
-              key={t.ref}
-              tabIndex={0}
-              onClick={() => onOpen(t)}
-              onKeyDown={e => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onOpen(t))}
-              aria-label={`Open ${t.ref} details`}
-              className="cursor-pointer border-b border-line outline-none last:border-0 hover:bg-muted/60 focus-visible:bg-muted/60">
-              <td className="py-3.5 pr-2 font-bold whitespace-nowrap">{t.ref}</td>
-              <td className="px-2 py-3.5 whitespace-nowrap">{t.vendor}</td>
-              <td className="px-2 py-3.5">
-                <TypeChip t={t.type} />
+        <tbody className="divide-y divide-line">
+          {rows.slice(0, 8).map(t => (
+            <tr key={t.id}>
+              <td className="px-2 py-2.5 whitespace-nowrap">{new Date(t.occurredAt).toLocaleString('en-IN', {day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'})}</td>
+              <td className="px-2 py-2.5">
+                <span className={cn('rounded-full px-2 py-0.5 text-[0.68rem] font-semibold', t.kind === 'TRANSFER' ? 'bg-blue-soft text-blue' : t.kind === 'LOSS' ? 'bg-red-soft text-red' : 'bg-amber-soft text-[#b45309]')}>
+                  {t.kind === 'TRANSFER' ? 'Title transfer' : t.kind === 'LOSS' ? 'Loss' : 'Reversal'}
+                </span>
               </td>
-              <td className="px-2 py-3.5 leading-tight">
-                <span className="block whitespace-nowrap">{t.material}</span>
-                <span className="text-[0.7rem] whitespace-nowrap text-ink-3">({t.qty})</span>
+              <td className="px-2 py-2.5 whitespace-nowrap">{t.refNo ?? '—'}</td>
+              <td className="px-2 py-2.5">
+                <VendorName id={t.vendorId} />
               </td>
-              <td className="px-2 py-3.5 font-bold whitespace-nowrap">{inr(t.value)}</td>
-              <td className="py-3.5 pl-2">
-                <StatusChip s={t.status} />
+              <td className="px-2 py-2.5">
+                <ProductName id={t.variantId} />
               </td>
+              <td className="px-2 py-2.5">{nf(t.qty)}</td>
+              <td className="px-2 py-2.5 whitespace-nowrap">{t.unitPrice === null ? '—' : `₹${t.unitPrice.toLocaleString('en-IN')}`}</td>
             </tr>
           ))}
         </tbody>
@@ -484,141 +328,72 @@ function Transactions({rows, onOpen}: {rows: VendorTxn[]; onOpen: (t: VendorTxn)
   );
 }
 
-function TxnModal({t, onClose}: {t: VendorTxn | null; onClose: () => void}) {
-  const copy = async () => {
-    if (!t) return;
-    try {
-      await navigator.clipboard.writeText(t.ref);
-      toast.success('Reference copied', t.ref);
-    } catch {
-      toast.error('Could not copy', 'Clipboard access is blocked in this browser.');
-    }
-  };
-  return (
-    <Modal open={!!t} onClose={onClose} label={t ? `${t.ref} details` : 'Transaction details'} className="sm:max-w-md">
-      {t ? (
-        <div className="p-6">
-          <div className="flex items-start gap-3">
-            <div className="min-w-0 flex-1">
-              <p className="text-[0.72rem] text-ink-3">Vendor transaction</p>
-              <h2 className="text-[1.15rem] font-bold">{t.ref}</h2>
-            </div>
-            <ModalClose onClick={onClose} />
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <TypeChip t={t.type} />
-            <StatusChip s={t.status} />
-          </div>
-          <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-3.5 text-[0.8rem]">
-            {[
-              ['Vendor', t.vendor],
-              ['Value', inr(t.value)],
-              ['Material', t.material],
-              ['Quantity', t.qty],
-              ['Date', t.date],
-              ['Warehouse', t.warehouse],
-            ].map(([k, v]) => (
-              <div key={k} className="min-w-0">
-                <dt className="text-[0.7rem] text-ink-3">{k}</dt>
-                <dd className="font-semibold">{v}</dd>
-              </div>
-            ))}
-          </dl>
-          <div className="mt-6 flex flex-wrap justify-end gap-2.5">
-            <button onClick={copy} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3.5 text-[0.8rem] font-semibold hover:border-brand">
-              <Copy size={14} /> Copy Ref
-            </button>
-            <Link href={t.type === 'SOR' ? '/vendors/settlement' : '/vendors/payables'} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand px-4 text-[0.8rem] font-semibold text-white hover:brightness-105">
-              {t.type === 'SOR' ? 'Open Settlement' : 'Open Payables'} <ArrowRight size={14} />
-            </Link>
-          </div>
-        </div>
-      ) : null}
-    </Modal>
-  );
-}
-
+/** "Create PO" and "Process Settlement" are not warehouse actions (D2). */
 const QUICK = [
-  {label: 'Create PO', href: '/in-stock/restock/request', Icon: FilePlus2},
   {label: 'Record Supply', href: '/inbound/expected', Icon: PackageCheck},
-  {label: 'Process Settlement', href: '/vendors/settlement', Icon: CreditCard},
   {label: 'Manage SOR', href: '/vendors/ownership', Icon: Box},
+  {label: 'Consignment Ageing', href: '/vendors/ageing', Icon: Layers},
   {label: 'Vendor Scorecard', href: '/vendors/portal', Icon: BarChart3},
   {label: 'Payment Schedule', href: '/vendors/payables', Icon: CalendarDays},
 ];
 
+function State<T>({res, children}: {res: {status: string; data?: T; error?: unknown; retry: () => void}; children: (d: T) => ReactNode}) {
+  if (res.status === 'error') return <ApiErrorState error={res.error} onRetry={res.retry} />;
+  if (res.data === undefined) return <PageSkeleton />;
+  return <>{children(res.data)}</>;
+}
+
 /* ------------------------------------------------------------------ page */
 
 export default function VendorSettlementPage() {
-  const res = useResource(() => vendorDashboardRepository.dashboard());
-  const [open, setOpen] = useState<VendorTxn | null>(null);
-  const d = res.data;
-  if (res.status === 'error' && !d) return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d) return <PageSkeleton />;
-  const k = d.kpis;
+  const {warehouseId, period} = useDashScope();
+  const range = {warehouseId, from: period.from, to: period.to};
+  const kpis = useLoad(sig => repo.ownershipKpis(warehouseId, {signal: sig}), [warehouseId]);
+  const top = useLoad(sig => repo.topVendors(range, {signal: sig}), [warehouseId, period.from, period.to]);
+  const score = useLoad(sig => repo.scorecard(range, {signal: sig}), [warehouseId, period.from, period.to]);
+  const titles = useLoad(sig => repo.recentTitleEvents(warehouseId, {signal: sig}), [warehouseId]);
+  const k = kpis.data;
 
   return (
     <div className="rise space-y-5">
       <Hero />
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-        <Kpi label="Total Vendors" value={String(k.totalVendors)} delta={k.totalVendorsDelta} tile="bg-orange-soft text-brand" icon={<Users size={19} />} />
-        <Kpi label="Active Supply" value={String(k.activeSupply)} delta={k.activeSupplyDelta} tile="bg-orange-soft text-brand" icon={<ShoppingCart size={19} />} />
-        <Kpi label="SOR Stock Value" value={cr(k.sorStockCr)} tile="bg-purple-soft text-purple" icon={<Archive size={19} />} />
-        <Kpi label="Purchase Stock Value" value={cr(k.purchaseStockCr)} tile="bg-amber-soft text-amber" icon={<Box size={19} />} />
-        <Kpi label="Pending Settlement" value={cr(k.pendingSettlementCr)} tile="bg-red-soft text-red" icon={<Wallet size={19} />} />
-      </div>
+      {kpis.status === 'error' ? (
+        <ApiErrorState error={kpis.error} onRetry={kpis.retry} />
+      ) : (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+          <Kpi label="SOR Vendors" value={nf(k?.SOR.vendorCount)} tile="bg-orange-soft text-brand" icon={<Users size={19} />} />
+          <Kpi label="SOR Stock Value" value={money(k?.SOR.value)} tile="bg-purple-soft text-purple" icon={<Archive size={19} />} />
+          <Kpi label="Purchase Stock Value" value={money(k?.FARMX.value)} tile="bg-amber-soft text-amber" icon={<Box size={19} />} />
+          <Kpi label="Title Pending" value={money(k?.titlePending.value)} tile="bg-blue-soft text-blue" icon={<ShieldCheck size={19} />} />
+          <Kpi label="Pending Settlement" value={<ComingSoon />} tile="bg-red-soft text-red" icon={<Wallet size={19} />} />
+        </div>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-[1.4fr_1.3fr_1.15fr]">
-        <Card
-          title="Supply & Consumption Trend"
-          action={
-            <div className="flex shrink-0 flex-col gap-1 text-[0.7rem] text-ink-2">
-              <span className="flex items-center gap-1.5 whitespace-nowrap">
-                <Dot color={LINE} /> SOR (Consignment)
-              </span>
-              <span className="flex items-center gap-1.5 whitespace-nowrap">
-                <Dot color="#a855f7" /> Purchase
-              </span>
-            </div>
-          }>
-          <div className="mt-auto">
-            <SupplyTrend t={d.trend} />
-          </div>
+        <Card title="Supply & Consumption Trend">
+          <Soon text="No panel route returns the SOR / purchase supply trend yet." />
         </Card>
         <Card title="Vendor Performance">
-          <VendorPerformance p={d.performance} />
+          <State res={score}>{s => <VendorPerformance s={s} />}</State>
         </Card>
         <Card title="Settlement Status" className="lg:col-span-2 xl:col-span-1">
-          <SettlementStatus s={d.settlement} />
+          <Soon text="Visible after settlement read access is enabled." />
         </Card>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-[1.2fr_1.45fr_1.15fr]">
         <Card title="Procurement by Category">
-          <ProcurementByCategory c={d.categories} />
+          <Soon text="Procurement by category has no panel route yet." />
         </Card>
-        <Card
-          title="Purchase vs SOR (Value)"
-          action={
-            <div className="flex shrink-0 gap-3 text-[0.7rem] text-ink-2">
-              <span className="flex items-center gap-1.5">
-                <Dot color="#a855f7" /> Purchase
-              </span>
-              <span className="flex items-center gap-1.5">
-                <Dot color={LINE} /> SOR
-              </span>
-            </div>
-          }>
-          <div className="mt-auto">
-            <PurchaseVsSor d={d.purchaseVsSor} />
-          </div>
+        <Card title="Purchase vs SOR (Value)">
+          <State res={kpis}>{d => <PurchaseVsSor k={d} />}</State>
         </Card>
         <Card
           className="lg:col-span-2 xl:col-span-1"
           title={
             <>
-              Top Vendors <span className="block text-[0.7rem] font-normal text-ink-3">(By Supply Value)</span>
+              Top Vendors <span className="block text-[0.7rem] font-normal text-ink-3">(By receipts in the period)</span>
             </>
           }
           action={
@@ -626,19 +401,19 @@ export default function VendorSettlementPage() {
               View All →
             </Link>
           }>
-          <TopVendors v={d.topVendors} />
+          <State res={top}>{v => <TopVendors v={v} />}</State>
         </Card>
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[2.6fr_1fr]">
         <Card
-          title="Recent Vendor Transactions"
+          title="Recent Title Events"
           action={
-            <Link href="/vendors/payables" className="shrink-0 text-[0.76rem] font-semibold whitespace-nowrap text-brand hover:underline">
-              View All Transactions →
+            <Link href="/vendors/ownership" className="shrink-0 text-[0.76rem] font-semibold whitespace-nowrap text-brand hover:underline">
+              View All →
             </Link>
           }>
-          <Transactions rows={d.transactions} onOpen={setOpen} />
+          <State res={titles}>{p => <TitleEvents rows={p.items} />}</State>
         </Card>
         <Card title="Quick Actions">
           <div className="grid flex-1 grid-cols-3 content-center gap-2.5 pt-2">
@@ -654,8 +429,6 @@ export default function VendorSettlementPage() {
           </div>
         </Card>
       </div>
-
-      <TxnModal t={open} onClose={() => setOpen(null)} />
     </div>
   );
 }

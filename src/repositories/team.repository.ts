@@ -1,169 +1,144 @@
-/** Team & Tasks (Figma 237 – 241): staff, task board, attendance, approvals, incentives. */
-import {isMockMode} from '@/constants/api';
-import * as M from '@/mocks/team.mock';
-import {clone, get, mock, mockDb, post, wait} from './http';
+/**
+ * Module 13 Team & Tasks (Prompt 13). Warehouse-scoped staff routes under /v1/admin/warehouses/:id
+ * (team W2.06, roles, calendar & shifts W2.09) plus the D-78 team-work routes, which live in
+ * `command.repository` (shared with Prompt 01's Action Center and Assign Team Task wizard) and are
+ * re-exported here. Writes send an Idempotency-Key; version-checked writes send expectedVersion.
+ */
+import {op, opPath} from '@/api/op';
+import {uploadFile} from '@/api/upload';
+import {commandRepository} from './command.repository';
 
-const BASE = '/team';
-const {db, save} = mockDb('team', () => ({
-  kpis: clone(M.MOCK_TEAM_KPIS),
-  dash: clone(M.MOCK_DASH_KPIS),
-  pending: clone(M.MOCK_PENDING),
-  pendingCount: M.MOCK_PENDING_COUNT,
-  staff: clone(M.MOCK_STAFF),
-  tasks: clone(M.MOCK_TASKS),
-  attendance: clone(M.MOCK_ATTENDANCE),
-  records: clone(M.MOCK_RECORDS),
-  scheme: clone(M.MOCK_INCENTIVE_SCHEME),
-  seq: 200,
-}));
+export type {ApprovalRow, InboxStatus, InboxSubject, MyStats, MyTask, MyTasks, TeamSummary, TeamTask, TeamTaskFilter, TeamTaskInput, TeamTaskPriority, TeamTaskRow, TeamTaskStatus, TeamTaskType} from './command.repository';
+export {REASSIGN_KEY} from './command.repository';
+export type {Operator} from './dashboard.repository';
+import {dashboardRepository} from './dashboard.repository';
 
-export type TeamData = {
-  kpis: M.TeamKpis;
-  dash: typeof M.MOCK_DASH_KPIS;
-  pending: typeof M.MOCK_PENDING;
-  pendingCount: number;
-  staff: M.Staff[];
-  tasks: M.TeamTask[];
-  attendance: M.Attendance[];
-  review: M.ReviewItem[];
-  records: M.ApprovalRecord[];
-  roles: typeof M.MOCK_ROLE_SPLIT;
-  taskStatus: typeof M.MOCK_TASK_STATUS;
-  shiftStatus: typeof M.MOCK_SHIFT_STATUS;
-  trend: typeof M.MOCK_TREND;
-  weekBars: number[][];
-  productivityBars: typeof M.MOCK_PRODUCTIVITY_BARS;
-  prodKpis: typeof M.MOCK_PROD_KPIS;
-  scheme: typeof M.MOCK_INCENTIVE_SCHEME;
-};
-export type NewTask = {owner: string; title: string; priority: M.Priority; sla: string};
-export type NewMember = {name: string; role: string; shift: M.Staff['shift']; dept: string; phone: string};
+type Sig = {signal?: AbortSignal};
+type W = {idempotencyKey: string};
 
-const staffOf = (name: string) => db.staff.find(s => s.name === name);
+export const WORK_AREAS = ['RECEIVING', 'STORAGE', 'PICKING', 'DISPATCH'] as const;
+export type WorkArea = (typeof WORK_AREAS)[number];
+export const DOC_TYPES = ['ID_PROOF', 'ADDRESS_PROOF', 'PHOTO'] as const;
+export type StaffDocType = (typeof DOC_TYPES)[number];
+
+export interface TeamMember {
+  userId: string;
+  fullName: string | null;
+  email: string | null;
+  phone: string | null;
+  roles: {roleId: string; roleKey: string; roleName: string}[];
+  /** Empty = all areas. */
+  workAreas: string[];
+  jobTitle: string | null;
+  shiftId: string | null;
+  documentStatus: 'COMPLETE' | 'PENDING';
+  documents: {docType: string; uploadedAt: string}[];
+  status: 'ACTIVE' | 'INACTIVE';
+  accountStatus: 'INVITED' | 'ACTIVE' | 'SUSPENDED' | 'UNKNOWN';
+}
+export interface MemberDocument {
+  docType: string;
+  url: string | null;
+  uploadedAt?: string;
+  mime?: string;
+  fileName?: string | null;
+}
+export interface RoleTemplate {
+  id: string;
+  key: string;
+  name: string;
+  description: string | null;
+  permissions: string[];
+  usage: {staffCount: number; warehouseCount: number};
+  modules: Record<string, boolean>;
+}
+export interface RoleCatalog {
+  editable: false;
+  editInCentralConsole: boolean;
+  moduleCatalog: {module: string; label: string; permissions: string[]}[];
+  roles: RoleTemplate[];
+}
+export interface MemberInput {
+  fullName: string;
+  email: string;
+  phone?: string | null;
+  roleId: string;
+  workAreas?: string[];
+  shiftId?: string | null;
+  jobTitle?: string | null;
+}
+export type MemberPatch = Partial<Pick<MemberInput, 'phone' | 'workAreas' | 'shiftId' | 'jobTitle' | 'roleId'>> & {reason?: string};
+
+export interface Shift {
+  id: string;
+  name: string;
+  startsAt: string;
+  endsAt: string;
+  overnight: boolean;
+  breakStartsAt: string | null;
+  breakEndsAt: string | null;
+  isoDays: number[];
+  teamName: string | null;
+  dockDoorIds: string[];
+  status: 'ACTIVE' | 'INACTIVE' | string;
+  version: number;
+}
+export interface Holiday {
+  id: string;
+  date: string;
+  name: string;
+  reason: string | null;
+  mode: 'CLOSED' | 'LIMITED';
+  limitedFrom: string | null;
+  limitedTo: string | null;
+}
+export interface DayHours {
+  isoDay: number;
+  isOpen: boolean;
+  opensAt: string | null;
+  closesAt: string | null;
+}
+export type CutoffType = 'SAME_DAY_STANDARD' | 'SAME_DAY_COLD' | 'NEXT_DAY';
+export interface WarehouseCalendar {
+  warehouseId: string;
+  timezone: string;
+  today: {date: string; isoDay: number; isOpen: boolean; opensAt: string | null; closesAt: string | null; holiday: Holiday | null; activeShifts: number; shiftNames: string[]};
+  operatingHours: DayHours[];
+  cutoffs: {type: CutoffType; cutoffTime: string | null}[];
+  shifts: Shift[];
+  holidays: Holiday[];
+  upcomingHolidays: {count: number; next: Holiday | null};
+}
+export type ShiftInput = Omit<Shift, 'id' | 'version' | 'status' | 'teamName' | 'dockDoorIds'> & {teamName?: string | null; status?: 'ACTIVE' | 'INACTIVE'};
+export type HolidayInput = Omit<Holiday, 'id'>;
 
 export const teamRepository = {
-  data: (): Promise<TeamData> =>
-    isMockMode()
-      ? mock({
-          kpis: db.kpis,
-          dash: db.dash,
-          pending: db.pending,
-          pendingCount: db.pendingCount,
-          staff: db.staff,
-          tasks: db.tasks,
-          attendance: db.attendance,
-          review: M.MOCK_REVIEW_QUEUE,
-          records: db.records,
-          roles: M.MOCK_ROLE_SPLIT,
-          taskStatus: M.MOCK_TASK_STATUS,
-          shiftStatus: M.MOCK_SHIFT_STATUS,
-          trend: M.MOCK_TREND,
-          weekBars: M.MOCK_WEEK_BARS,
-          productivityBars: M.MOCK_PRODUCTIVITY_BARS,
-          prodKpis: M.MOCK_PROD_KPIS,
-          scheme: db.scheme,
-        })
-      : get<TeamData>(BASE),
+  // ── D-78 team work (shared with Prompt 01) ──
+  ...commandRepository,
+  operators: (f: {warehouseId: string; onShift?: boolean; q?: string}, o: Sig = {}) => dashboardRepository.operators(f, o),
 
-  /** Assign a task to a staff member (lands in "Assigned" on the board). */
-  createTask: async (t: NewTask): Promise<M.TeamTask> => {
-    if (!isMockMode()) return post<M.TeamTask>(`${BASE}/tasks`, t);
-    await wait(450);
-    const s = staffOf(t.owner);
-    if (!s) throw new Error('Select a staff member.');
-    if (!t.title.trim()) throw new Error('Enter the task.');
-    const task: M.TeamTask = {id: `TK-${++db.seq}`, title: t.title.trim(), owner: s.name, stage: 'Assigned', priority: t.priority, sla: t.sla, type: s.dept};
-    db.tasks.unshift(task);
-    s.assigned += 1;
-    db.kpis.assigned += 1;
-    db.kpis.pending += 1;
-    if (t.priority === 'High' && /min/.test(t.sla)) db.kpis.risk += 1;
-    db.dash.open += 1;
-    db.pendingCount += 1;
-    db.pending.unshift({task: task.title, who: s.name, priority: t.priority, due: t.sla});
-    save();
-    return clone(task);
+  // ── members (W2.06) ──
+  members: (id: string, o: Sig = {}) => op('GET /v1/admin/warehouses/{id}/team').call<TeamMember[]>({params: {id}, signal: o.signal}),
+  roles: (o: Sig = {}) => op('GET /v1/admin/warehouses/team/roles').call<RoleCatalog>({signal: o.signal}),
+  addMember: (id: string, body: MemberInput, w: W) => op('POST /v1/admin/warehouses/{id}/team').call<TeamMember>({params: {id}, body, ...w}),
+  updateMember: (id: string, userId: string, body: MemberPatch, w: W) => op('PATCH /v1/admin/warehouses/{id}/team/{userId}').call<TeamMember>({params: {id, userId}, body, ...w}),
+  removeMember: (id: string, userId: string, reason: string, w: W) => op('DELETE /v1/admin/warehouses/{id}/team/{userId}').call<TeamMember>({params: {id, userId}, body: {reason}, ...w}),
+  resendInvite: (id: string, userId: string, w: W) => op('POST /v1/admin/warehouses/{id}/team/{userId}/resend-invite').call<{invitationSent: boolean}>({params: {id, userId}, ...w}),
+  memberDocuments: (id: string, userId: string, o: Sig = {}) => op('GET /v1/admin/warehouses/{id}/team/{userId}/documents').call<MemberDocument[]>({params: {id, userId}, signal: o.signal}),
+  /** Upload a private staff document (purpose staff_document) and attach its receipt. */
+  attachDocument: async (id: string, userId: string, docType: StaffDocType, file: File, w: W) => {
+    const {receipt} = await uploadFile<{receipt: string}>(`${opPath('POST /v1/upload')}?purpose=staff_document`, file);
+    return op('PUT /v1/admin/warehouses/{id}/team/{userId}/documents').call<TeamMember>({params: {id, userId}, body: {docType, receipt}, ...w});
   },
 
-  /** Kanban move (button "Next" or drag between columns). */
-  moveTask: async (id: string, stage: M.Stage): Promise<M.TeamTask> => {
-    if (!isMockMode()) return post<M.TeamTask>(`${BASE}/tasks/${encodeURIComponent(id)}`, {stage}, 'PUT');
-    await wait(250);
-    const t = db.tasks.find(x => x.id === id);
-    if (!t) throw new Error('Task not found.');
-    const wasDone = t.stage === 'Completed';
-    t.stage = stage;
-    const done = stage === 'Completed';
-    if (done !== wasDone) {
-      const d = done ? 1 : -1;
-      const s = staffOf(t.owner);
-      if (s) s.completed = Math.max(0, s.completed + d);
-      db.kpis.pending = Math.max(0, db.kpis.pending - d);
-      db.dash.completed += d;
-      db.dash.open = Math.max(0, db.dash.open - d);
-    }
-    save();
-    return clone(t);
-  },
-
-  reassignTask: async (id: string, owner: string): Promise<M.TeamTask> => {
-    if (!isMockMode()) return post<M.TeamTask>(`${BASE}/tasks/${encodeURIComponent(id)}/reassign`, {owner});
-    await wait(400);
-    const t = db.tasks.find(x => x.id === id);
-    const to = staffOf(owner);
-    if (!t) throw new Error('Task not found.');
-    if (!to) throw new Error('Select a staff member.');
-    if (to.name === t.owner) throw new Error(`${to.name} already owns this task.`);
-    const from = staffOf(t.owner);
-    if (from) from.assigned = Math.max(0, from.assigned - 1);
-    to.assigned += 1;
-    t.owner = to.name;
-    save();
-    return clone(t);
-  },
-
-  markAttendance: async (a: M.Attendance): Promise<M.Attendance> => {
-    if (!isMockMode()) return post<M.Attendance>(`${BASE}/attendance`, a);
-    await wait(350);
-    if (!staffOf(a.name)) throw new Error('Select a staff member.');
-    if (a.status !== 'Absent' && a.status !== 'On leave' && !/^\d{2}:\d{2}$/.test(a.checkIn)) throw new Error('Check-in must be HH:MM.');
-    const row = {...a, checkIn: a.status === 'Absent' || a.status === 'On leave' ? '—' : a.checkIn};
-    const i = db.attendance.findIndex(x => x.name === a.name);
-    if (i >= 0) db.attendance[i] = row;
-    else db.attendance.push(row);
-    save();
-    return clone(row);
-  },
-
-  addMember: async (m: NewMember): Promise<M.Staff> => {
-    if (!isMockMode()) return post<M.Staff>(`${BASE}/members`, m);
-    await wait(450);
-    if (m.name.trim().length < 2) throw new Error('Enter the member’s name.');
-    if (staffOf(m.name.trim())) throw new Error('A team member with this name already exists.');
-    if (m.phone && !/^\+?[\d\s]{10,15}$/.test(m.phone)) throw new Error('Enter a valid phone number.');
-    const s: M.Staff = {id: `ST-${String(db.staff.length + 1).padStart(2, '0')}`, name: m.name.trim(), role: m.role, shift: m.shift, dept: m.dept, assigned: 0, completed: 0, accuracy: 100, productivity: 0, phone: m.phone || '—', status: 'Active'};
-    db.staff.push(s);
-    db.dash.total += 1;
-    db.kpis.active += 1;
-    save();
-    return clone(s);
-  },
-
-  decideRecord: async (ref: string, status: 'Approved' | 'Rejected'): Promise<M.ApprovalRecord> => {
-    if (!isMockMode()) return post<M.ApprovalRecord>(`${BASE}/approvals/${encodeURIComponent(ref)}`, {status});
-    await wait(400);
-    const r = db.records.find(x => x.ref === ref);
-    if (!r) throw new Error('Record not found.');
-    r.status = status;
-    save();
-    return clone(r);
-  },
-
-  setIncentives: async (enabled: boolean): Promise<typeof M.MOCK_INCENTIVE_SCHEME> => {
-    if (!isMockMode()) return post<typeof M.MOCK_INCENTIVE_SCHEME>(`${BASE}/incentives`, {enabled}, 'PUT');
-    await wait(300);
-    db.scheme.enabled = enabled;
-    save();
-    return clone(db.scheme);
-  },
+  // ── calendar & shifts (W2.09) ──
+  calendar: (id: string, o: Sig = {}) => op('GET /v1/admin/warehouses/{id}/calendar').call<WarehouseCalendar>({params: {id}, signal: o.signal}),
+  createShift: (id: string, body: ShiftInput, w: W) => op('POST /v1/admin/warehouses/{id}/shifts').call<Shift>({params: {id}, body, ...w}),
+  updateShift: (id: string, shiftId: string, body: Partial<ShiftInput> & {expectedVersion: number}, w: W) => op('PATCH /v1/admin/warehouses/{id}/shifts/{shiftId}').call<Shift>({params: {id, shiftId}, body, ...w}),
+  deleteShift: (id: string, shiftId: string, w: W) => op('DELETE /v1/admin/warehouses/{id}/shifts/{shiftId}').call<void>({params: {id, shiftId}, ...w}),
+  setHours: (id: string, days: DayHours[], w: W) => op('PUT /v1/admin/warehouses/{id}/operating-hours').call<WarehouseCalendar>({params: {id}, body: {days}, ...w}),
+  setCutoffs: (id: string, cutoffs: {type: CutoffType; cutoffTime: string | null}[], w: W) => op('PUT /v1/admin/warehouses/{id}/cutoffs').call<WarehouseCalendar>({params: {id}, body: {cutoffs}, ...w}),
+  createHoliday: (id: string, body: HolidayInput, w: W) => op('POST /v1/admin/warehouses/{id}/holidays').call<Holiday>({params: {id}, body, ...w}),
+  updateHoliday: (id: string, holidayId: string, body: Partial<HolidayInput>, w: W) => op('PATCH /v1/admin/warehouses/{id}/holidays/{holidayId}').call<Holiday>({params: {id, holidayId}, body, ...w}),
+  deleteHoliday: (id: string, holidayId: string, w: W) => op('DELETE /v1/admin/warehouses/{id}/holidays/{holidayId}').call<void>({params: {id, holidayId}, ...w}),
 };

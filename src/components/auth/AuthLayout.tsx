@@ -1,9 +1,14 @@
 import type {ReactNode} from 'react';
-import {MOCK_AUTH_STATS} from '@/constants/mockData';
 import {LogoMark} from '../illustrations';
 import {ThemeSwitch} from '../layout/Topbar';
 
-/** Split auth screen (Figma): form on a warm panel, dark brand panel with live stats. */
+const FEATURES = [
+  {value: 'FEFO', label: 'Picking by expiry'},
+  {value: 'QR', label: 'Unit-level scans'},
+  {value: '2–8°C', label: 'Cold-chain checks'},
+];
+
+/** Split auth screen (Figma): form on a warm panel, dark brand panel with feature highlights. */
 export function AuthLayout({children}: {children: ReactNode}) {
   return (
     <div className="grid min-h-screen lg:grid-cols-[1.05fr_1fr]">
@@ -30,7 +35,7 @@ export function AuthLayout({children}: {children: ReactNode}) {
           <p className="mt-4 max-w-sm text-[0.95rem] text-white/60">Gate, receiving, FEFO picking, cold chain and dispatch for all FarmX C&F nodes.</p>
         </div>
         <div className="relative grid grid-cols-3 gap-3">
-          {MOCK_AUTH_STATS.map(s => (
+          {FEATURES.map(s => (
             <div key={s.label} className="rounded-xl border border-white/10 bg-white/[.04] p-4">
               <p className="text-[1.25rem] font-bold">{s.value}</p>
               <p className="mt-1 text-[0.74rem] text-white/50">{s.label}</p>

@@ -1,37 +1,39 @@
 'use client';
 import Link from 'next/link';
 import {usePathname} from 'next/navigation';
-import {useMemo, useState} from 'react';
+import {useState} from 'react';
 import {ArrowLeft, ArrowRight, Plus, Warehouse} from 'lucide-react';
 import {AssignTeamTask} from '@/components/dashboard/AssignTeamTask';
 import {DashHero} from '@/components/dashboard/Hero';
 import {FBtn, Panel} from '@/components/dashboard/DashKit';
 import {Icon} from '@/components/ui/Icon';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {MOCK_WAREHOUSES} from '@/constants/mockData';
+import {useLoad} from '@/api/useOp';
+import {Block, PickWarehouse, nf, pctText, useDashScope} from '@/components/dashboard/useDash';
 import {SIDEBAR} from '@/constants/nav';
-import {cn, useHydrated, useResource} from '@/lib/hooks';
-import {commandRepository} from '@/repositories/command.repository';
-import {useScope} from '@/store';
+import {cn} from '@/lib/hooks';
+import {commandRepository as C} from '@/repositories/command.repository';
+import {dashboardRepository as R} from '@/repositories/dashboard.repository';
+import {useCan, useWarehouseOptions} from '@/store/shell';
 
 const HINT_TONE = ['text-[#0f9d63]', 'text-[#0f9d63]', 'text-[#e8590c]', 'text-[#e8590c]'];
 
 export default function TeamDashboardPage() {
-  const res = useResource(commandRepository.team);
+  const {warehouseId} = useDashScope();
+  const can = useCan();
   const pathname = usePathname();
-  const hydrated = useHydrated();
-  const warehouse = useScope(s => s.warehouse);
   const [assignee, setAssignee] = useState<string | undefined>();
   const [open, setOpen] = useState(false);
-  const d = res.data;
-  const setup = useMemo(() => (d ? {lines: d.lines, docs: d.docs, draft: d.draft} : null), [d]);
+  const [tick, setTick] = useState(0);
+  const summary = useLoad(sig => (warehouseId ? C.teamSummary(warehouseId, {signal: sig}) : Promise.resolve(null)), [warehouseId, tick]);
+  const workload = useLoad(sig => (warehouseId ? R.operators({warehouseId}, {signal: sig}) : Promise.resolve(null)), [warehouseId, tick]);
+  const canAssign = can('fulfilment.supervise');
 
   // Dashboard pages in sidebar order: this page sits between Alerts and Stock Ownership.
   const pages = SIDEBAR[0]!.children ?? [];
   const idx = pages.findIndex(p => p.href === pathname);
   const prev = pages[idx - 1];
   const nextPage = pages[idx + 1];
-  const node = hydrated && warehouse !== 'all' ? MOCK_WAREHOUSES.find(w => w.id === warehouse)?.short : 'Mother WH – Eluru';
+  const node = useWarehouseOptions().find(w => w.id === warehouseId)?.label ?? 'All warehouses';
 
   const assign = (who?: string) => {
     setAssignee(who);
@@ -43,7 +45,7 @@ export default function TeamDashboardPage() {
       <DashHero
         title="My Team & Daily Tasks"
         subtitle="Role-based work queue, team workload and attendance. No duplicate task management."
-        onRefresh={res.retry}
+        onRefresh={() => setTick(t => t + 1)}
         badge={
           <span className="inline-flex items-center gap-1.5 text-[0.86rem] font-bold text-[#ff5a14]">
             <Warehouse size={15} className="text-green" /> FarmX Warehouse · Dashboard
@@ -52,9 +54,11 @@ export default function TeamDashboardPage() {
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="rounded-lg bg-muted px-3 py-1.5 text-[0.86rem] font-semibold text-ink-2">{node}</span>
           <span className="rounded-lg bg-orange-soft px-3 py-1.5 text-[0.86rem] font-semibold text-[#ff5a14]">Today</span>
-          <FBtn variant="orange" onClick={() => assign()} className="h-9 text-[0.92rem]">
-            <Plus size={15} /> Assign Team Task
-          </FBtn>
+          {canAssign && warehouseId ? (
+            <FBtn variant="orange" onClick={() => assign()} className="h-9 text-[0.92rem]">
+              <Plus size={15} /> Assign Team Task
+            </FBtn>
+          ) : null}
         </div>
       </DashHero>
 
@@ -72,60 +76,132 @@ export default function TeamDashboardPage() {
         </div>
       </nav>
 
-      {res.status === 'error' ? <ErrorState error={res.error} onRetry={res.retry} /> : !d || !setup ? <PageSkeleton /> : (
+      {!warehouseId ? <PickWarehouse what="Team workload" /> : (
         <div className="rise space-y-5">
-          <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
-            {d.kpis.map((k, i) => (
-              <Panel key={k.id} className="flex items-start gap-3 p-4">
-                <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-orange-soft text-[#ff5a14]">
-                  <Icon name={k.icon} size={17} />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-[0.84rem] text-ink-2">{k.label}</p>
-                  <p className="mt-1 text-[1.6rem] leading-tight font-bold">{k.value}</p>
-                  <p className={cn('mt-1 text-[0.8rem] font-medium', HINT_TONE[i])}>{k.hint}</p>
+          <Block s={summary} h="h-28">
+            {d =>
+              d ? (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+                    {[
+                      {id: 'shift', label: 'On shift now', value: `${nf(d.team.onShift)} / ${nf(d.team.total)}`, hint: d.team.byRole.slice(0, 2).map(r => `${r.count} ${r.roleName}`).join(' · ') || 'Team members', icon: 'team'},
+                      {id: 'active', label: 'Active tasks', value: nf(d.tasks.open + d.tasks.inProgress), hint: `${nf(d.tasks.inProgress)} in progress`, icon: 'clipboard'},
+                      {id: 'done', label: 'Completed today', value: nf(d.tasks.completedToday), hint: `${nf(d.tasks.needsReview)} waiting for review`, icon: 'check'},
+                      {id: 'sla', label: 'SLA at risk', value: nf(d.tasks.slaAtRisk), hint: 'Due within 2 h or overdue', icon: 'clock'},
+                    ].map((k, i) => (
+                      <Panel key={k.id} className="flex items-start gap-3 p-4">
+                        <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-orange-soft text-[#ff5a14]">
+                          <Icon name={k.icon} size={17} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-[0.84rem] text-ink-2">{k.label}</p>
+                          <p className="mt-1 text-[1.6rem] leading-tight font-bold">{k.value}</p>
+                          <p className={cn('mt-1 text-[0.8rem] font-medium', HINT_TONE[i])}>{k.hint}</p>
+                        </div>
+                      </Panel>
+                    ))}
+                  </div>
+                  <div className="grid gap-4 lg:grid-cols-2">
+                    <Panel className="p-4">
+                      <h3 className="text-[1.07rem] font-semibold">Work by area</h3>
+                      <ul className="mt-3 space-y-2.5">
+                        {d.tasks.byArea.map(a => (
+                          <li key={a.area} className="grid grid-cols-[8rem_1fr_6rem] items-center gap-3 text-[0.86rem]">
+                            <span>{a.area === 'PICK_PACK' ? 'Pick & pack' : a.area === 'GENERAL' ? 'Free-form' : a.area.charAt(0) + a.area.slice(1).toLowerCase()}</span>
+                            <span className="h-2 overflow-hidden rounded-full bg-track">
+                              <span className="block h-full rounded-full bg-[#ff6a1f]" style={{width: `${a.donePct ?? 0}%`}} />
+                            </span>
+                            <span className="text-right text-ink-2">
+                              {nf(a.done)} / {nf(a.open + a.done)} · {pctText(a.donePct)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </Panel>
+                    <Panel className="p-4">
+                      <h3 className="text-[1.07rem] font-semibold">Shifts today</h3>
+                      <ul className="mt-3 divide-y divide-line text-[0.86rem]">
+                        {d.shifts.map(s => (
+                          <li key={s.shiftId} className="flex items-center gap-3 py-2.5">
+                            <span className="flex-1 font-semibold">
+                              {s.name} <span className="font-normal text-ink-3">{s.start}–{s.end}</span>
+                            </span>
+                            {s.onNow ? <span className="rounded-md bg-green-soft px-2 py-0.5 text-[0.74rem] font-semibold text-green">On now</span> : null}
+                            <span className="text-ink-2">
+                              {nf(s.planned)} planned · present {s.present === null ? '—' : nf(s.present)}
+                            </span>
+                          </li>
+                        ))}
+                        {!d.shifts.length ? <li className="py-4 text-center text-ink-3">No shifts set up.</li> : null}
+                      </ul>
+                      <p className="mt-2 text-[0.76rem] text-ink-3">Attendance is not recorded yet, so present shows —.</p>
+                    </Panel>
+                  </div>
                 </div>
-              </Panel>
-            ))}
-          </div>
+              ) : null
+            }
+          </Block>
 
           <Panel className="p-4">
             <div className="flex items-center justify-between gap-3">
               <h3 className="text-[1.07rem] font-semibold">Team workload</h3>
-              <FBtn onClick={() => assign()} className="h-8 rounded-[10px] px-3 text-[0.8rem]">
-                <Plus size={13} /> Assign task
-              </FBtn>
+              {canAssign ? (
+                <FBtn onClick={() => assign()} className="h-8 rounded-[10px] px-3 text-[0.8rem]">
+                  <Plus size={13} /> Assign task
+                </FBtn>
+              ) : null}
             </div>
-            <div className="thin-scroll mt-4 overflow-x-auto">
-              <table className="w-full min-w-[720px] text-left">
-                <thead className="bg-table-head text-[0.74rem] font-semibold text-ink-2">
-                  <tr>
-                    <th className="px-2.5 py-3">Employee</th>
-                    <th className="px-2.5 py-3">Role</th>
-                    <th className="px-2.5 py-3">Assigned</th>
-                    <th className="px-2.5 py-3">Completed</th>
-                    <th className="px-2.5 py-3">Pending</th>
-                    <th className="px-2.5 py-3">Open</th>
-                  </tr>
-                </thead>
-                <tbody className="text-[0.86rem] [&>tr]:border-b [&>tr]:border-line">
-                  {d.workload.map(w => (
-                    <tr key={w.employee}>
-                      <td className="px-2.5 py-3.5">{w.employee}</td>
-                      <td className="px-2.5 py-3.5">{w.role}</td>
-                      <td className="px-2.5 py-3.5">{w.assigned}</td>
-                      <td className="px-2.5 py-3.5">{w.completed}</td>
-                      <td className="px-2.5 py-3.5">{w.assigned - w.completed}</td>
-                      <td className="px-2.5 py-3.5">
-                        <FBtn onClick={() => assign(w.employee)} className="h-8 rounded-lg px-3 text-[0.8rem]">
-                          Tasks
-                        </FBtn>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <Block s={workload} h="h-40" className="mt-4">
+              {rows =>
+                rows ? (
+                  <div className="thin-scroll mt-4 overflow-x-auto">
+                    <table className="w-full min-w-[720px] text-left">
+                      <thead className="bg-table-head text-[0.74rem] font-semibold text-ink-2">
+                        <tr>
+                          <th className="px-2.5 py-3">Employee</th>
+                          <th className="px-2.5 py-3">Role</th>
+                          <th className="px-2.5 py-3">Shift</th>
+                          <th className="px-2.5 py-3">Completed today</th>
+                          <th className="px-2.5 py-3">Open tasks</th>
+                          <th className="px-2.5 py-3">Pick / Put-away / Count</th>
+                          <th className="px-2.5 py-3">Assign</th>
+                        </tr>
+                      </thead>
+                      <tbody className="text-[0.86rem] [&>tr]:border-b [&>tr]:border-line">
+                        {rows.map(w => (
+                          <tr key={w.userId}>
+                            <td className="px-2.5 py-3.5 font-semibold">{w.name ?? '—'}</td>
+                            <td className="px-2.5 py-3.5">{w.roleLabel ?? '—'}</td>
+                            <td className="px-2.5 py-3.5">{w.shift?.name ?? '—'}{w.onShift ? ' · on now' : ''}</td>
+                            <td className="px-2.5 py-3.5">{nf(w.completedToday)}</td>
+                            <td className="px-2.5 py-3.5">{nf(w.openTasks)}</td>
+                            <td className="px-2.5 py-3.5">
+                              {nf(w.load.pick)} / {nf(w.load.putaway)} / {nf(w.load.count)}
+                            </td>
+                            <td className="px-2.5 py-3.5">
+                              {canAssign ? (
+                                <FBtn onClick={() => assign(w.userId)} className="h-8 rounded-lg px-3 text-[0.8rem]">
+                                  Assign
+                                </FBtn>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                        {!rows.length ? (
+                          <tr>
+                            <td colSpan={7} className="px-2.5 py-8 text-center text-ink-3">
+                              No active team members.
+                            </td>
+                          </tr>
+                        ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null
+              }
+            </Block>
           </Panel>
 
           <Panel className="flex flex-wrap items-center justify-between gap-3 p-4">
@@ -150,12 +226,8 @@ export default function TeamDashboardPage() {
               <span />
             )}
           </Panel>
-          <p className="flex flex-wrap justify-between gap-2 text-[0.72rem] text-ink-3">
-            <span>FarmX Warehouse · UX prototype / fictional sample data</span>
-            <span>Vendor ASN · ERP prepaid · auto FEFO · Super Admin stock adjustments</span>
-          </p>
 
-          <AssignTeamTask open={open} onClose={() => setOpen(false)} setup={setup} assignee={assignee} />
+          <AssignTeamTask open={open} onClose={() => setOpen(false)} assigneeId={assignee} onCreated={() => setTick(t => t + 1)} />
         </div>
       )}
     </>

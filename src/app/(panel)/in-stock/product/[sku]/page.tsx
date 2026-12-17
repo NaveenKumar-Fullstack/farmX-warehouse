@@ -2,73 +2,113 @@
 import Link from 'next/link';
 import {useParams} from 'next/navigation';
 import {useState} from 'react';
-import QRCode from 'qrcode';
+import {useLoad} from '@/api/useOp';
+import {Block, nf, timeText, useDashScope} from '@/components/dashboard/useDash';
 import {MovementDetails, MovementTable} from '@/components/stock/Movements';
 import {OutlineBtn, Panel, StatTile, StockHeader, StockTabs, SubTabs, recordHref} from '@/components/stock/StockShell';
-import {Modal} from '@/components/ui/Modal';
-import {Button, ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, fmt, useResource} from '@/lib/hooks';
-import {ledgerTotals} from '@/repositories/ledger.repository';
-import {warehouseRepository} from '@/repositories/warehouse.repository';
-import type {StockMovement, StockRecord} from '@/types';
+import {UnitDialog} from '@/components/stock/UnitDialog';
+import {PageNav} from '@/components/stock/PageNav';
+import {Button} from '@/components/ui/primitives';
+import {movementRepository} from '@/repositories/inventory-batch.repository';
+import {resolveVariant, stockRepository as S, type UnitRow} from '@/repositories/stock.repository';
 
 type Tab = 'warehouse' | 'batches' | 'availability' | 'moves';
-const UNITS_SHOWN = 8;
+const head = 'bg-surface-2 text-[0.86rem] font-semibold';
 
-/** First available units of each batch (QR identity FX-<batch>-0001…). */
-const availableUnits = (records: StockRecord[]) =>
-  records.flatMap(r => Array.from({length: Math.min(r.available, UNITS_SHOWN)}, (_, i) => ({id: `FX-${r.batch}-${String(i + 1).padStart(4, '0')}`, record: r}))).slice(0, UNITS_SHOWN);
-
+/** W4.03 Product Stock Details (route segment = variantId; a SKU resolves through the product search). */
 export default function ProductStockPage() {
   const {sku} = useParams<{sku: string}>();
-  const code = decodeURIComponent(sku);
-  const res = useResource(() => warehouseRepository.ledger.product(code), [code]);
-  const [tab, setTab] = useState<Tab>('warehouse');
-  const [detail, setDetail] = useState<StockMovement | null>(null);
-  const [unit, setUnit] = useState<{id: string; record: StockRecord; svg: string} | null>(null);
-  const d = res.data;
-  if (res.status === 'error') return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d) return <PageSkeleton />;
-  const p = d.records[0]!;
-  const t = ledgerTotals(d.records);
-  const units = availableUnits(d.records);
-  const head = 'bg-surface-2 text-[0.86rem] font-semibold';
+  const raw = decodeURIComponent(sku);
+  const v = useLoad(sig => resolveVariant(raw, {signal: sig}), [raw]);
+  return (
+    <Block s={v} h="h-96">
+      {id => (id ? <ProductView variantId={id} /> : <p className="rounded-xl bg-muted px-4 py-10 text-center text-ink-3">No product found for “{raw}”.</p>)}
+    </Block>
+  );
+}
 
-  const openUnit = async (u: {id: string; record: StockRecord}) =>
-    setUnit({...u, svg: await QRCode.toString(JSON.stringify({qr: u.id, sku: p.sku, batch: u.record.batch, cn: u.record.cn}), {type: 'svg', margin: 1})});
+function ProductView({variantId}: {variantId: string}) {
+  const {warehouseId} = useDashScope();
+  const [tab, setTab] = useState<Tab>('warehouse');
+  const [detail, setDetail] = useState<string | null>(null);
+  const [unit, setUnit] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [unitPages, setUnitPages] = useState<(string | undefined)[]>([undefined]);
+  const head_ = useLoad(sig => S.product(variantId, {signal: sig}), [variantId]);
+  const kpis = useLoad(sig => S.productKpis(variantId, warehouseId, {signal: sig}), [variantId, warehouseId]);
+  const whs = useLoad(sig => (tab === 'warehouse' ? S.productWarehouses(variantId, {signal: sig}) : Promise.resolve(null)), [variantId, tab]);
+  const batches = useLoad(sig => (tab === 'batches' ? S.productBatches(variantId, warehouseId, {signal: sig}) : Promise.resolve(null)), [variantId, warehouseId, tab]);
+  const units = useLoad(
+    async sig => {
+      if (tab !== 'batches') return null;
+      const all: UnitRow[] = [];
+      let next: string | undefined;
+      for (const c of unitPages) {
+        const r = await S.productUnits(variantId, {warehouseId}, c, {signal: sig});
+        all.push(...r.items);
+        next = r.meta.nextCursor ?? undefined;
+      }
+      return {items: all, next};
+    },
+    [variantId, warehouseId, tab, unitPages],
+  );
+  const avail = useLoad(sig => (tab === 'availability' ? S.availability(variantId, warehouseId, {signal: sig}) : Promise.resolve(null)), [variantId, warehouseId, tab]);
+  const moves = useLoad(sig => (tab === 'moves' ? movementRepository.forProduct(variantId, warehouseId, page, limit, {signal: sig}) : Promise.resolve(null)), [variantId, warehouseId, tab, page, limit]);
+  const t = kpis.data;
+  const v = (n: number | undefined) => (kpis.status === 'loading' ? '…' : nf(n));
 
   return (
     <div className="rise space-y-5">
-      <StockHeader crumb="Product Stock Details" title="Product Stock Details" subtitle="Review stock across warehouses, batches and movements." action={<OutlineBtn href="/in-stock/overview">Stock overview</OutlineBtn>} />
+      <StockHeader crumb="Product Stock Details" title="Product Stock Details" badge="W4.03" subtitle="Review stock across warehouses, batches and movements." action={<OutlineBtn href="/in-stock/overview">Stock overview</OutlineBtn>} />
       <StockTabs />
       <Panel>
-        <div className="flex flex-wrap items-start gap-3 px-5 pt-5">
-          <h2 className="flex-1 text-[1.2rem] font-semibold">{p.product}</h2>
-          <OutlineBtn href="/in-stock/all">Back to stock</OutlineBtn>
-        </div>
-        <dl className="grid grid-cols-2 gap-4 px-5 pt-3 pb-5 text-[0.9rem] sm:grid-cols-4 lg:w-3/4">
-          {(
-            [
-              ['SKU', p.sku],
-              ['Brand', p.brand],
-              ['Category', p.category],
-              ['Vendor', p.vendor],
-            ] as const
-          ).map(([k, v]) => (
-            <div key={k}>
-              <dt className="text-[0.8rem] text-ink-3">{k}</dt>
-              <dd className="font-semibold">{v}</dd>
-            </div>
-          ))}
-        </dl>
+        <Block s={head_} h="h-28" className="m-5">
+          {h => (
+            <>
+              <div className="flex flex-wrap items-start gap-3 px-5 pt-5">
+                {h.imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={h.imageUrl} alt="" className="size-14 rounded-xl border border-line object-cover" />
+                ) : null}
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-[1.2rem] font-semibold">{h.name}</h2>
+                  <p className="text-[0.86rem] text-ink-3">
+                    {h.variantName} · {h.packLabel}
+                    {h.isActive ? '' : ' · inactive'}
+                  </p>
+                </div>
+                <OutlineBtn href={`/in-stock/physical/${variantId}`}>Physical stock</OutlineBtn>
+                <OutlineBtn href="/in-stock/all">Back to stock</OutlineBtn>
+              </div>
+              <dl className="grid grid-cols-2 gap-4 px-5 pt-3 pb-5 text-[0.9rem] sm:grid-cols-4 lg:grid-cols-6">
+                {(
+                  [
+                    ['SKU', h.sku],
+                    ['Brand', h.brand.name ?? '—'],
+                    ['Category', h.category.name ?? '—'],
+                    ['Vendor', h.vendor?.name ?? '—'],
+                    ['Storage', h.temperatureClass],
+                    ['Shelf life', h.shelfLifeMonths ? `${h.shelfLifeMonths} months` : '—'],
+                  ] as const
+                ).map(([k, val]) => (
+                  <div key={k}>
+                    <dt className="text-[0.8rem] text-ink-3">{k}</dt>
+                    <dd className="font-semibold">{val}</dd>
+                  </div>
+                ))}
+              </dl>
+            </>
+          )}
+        </Block>
       </Panel>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
-        <StatTile label="On-hand stock" value={t.onHand} hint="Total physical packs" color="green" />
-        <StatTile label="Available" value={t.available} hint="Ready for orders" color="green" />
-        <StatTile label="Reserved" value={t.reserved} hint="Customer orders" color="blue" />
-        <StatTile label="QC hold" value={t.qcHold} hint="Awaiting release" color="orange" />
-        <StatTile label="Damaged" value={t.damaged} hint="Not sellable" color="red" />
-        <StatTile label="Quarantined" value={t.quarantined} hint="Blocked stock" color="red" />
+        <StatTile label="On-hand stock" value={v(t?.onHand)} hint="Total physical packs" color="green" />
+        <StatTile label="Available" value={v(t?.available)} hint="Ready for orders" color="green" />
+        <StatTile label="Reserved" value={v(t?.reserved)} hint="Reserved, picked, packed" color="blue" />
+        <StatTile label="QC hold" value={v(t?.qcHold)} hint="Awaiting release" color="orange" />
+        <StatTile label="Damaged" value={v(t?.damaged)} hint="Not sellable" color="red" />
+        <StatTile label="Quarantined" value={v(t?.quarantined)} hint="Blocked stock" color="red" />
       </div>
       <SubTabs
         tabs={[
@@ -83,159 +123,213 @@ export default function ProductStockPage() {
 
       {tab === 'warehouse' ? (
         <Panel title="Warehouse stock" className="rise">
-          <div className="thin-scroll overflow-x-auto px-5 pb-5">
-            <table className="w-full min-w-[640px] text-left text-[0.9rem]">
-              <thead className={head}>
-                <tr>
-                  <th className="px-3 py-3">Warehouse</th>
-                  <th className="px-3 py-3">On hand</th>
-                  <th className="px-3 py-3">Available</th>
-                  <th className="px-3 py-3">Reserved</th>
-                  <th className="px-3 py-3">Blocked</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {d.records.map(r => (
-                  <tr key={r.id}>
-                    <td className="px-3 py-3 font-medium">{r.warehouse}</td>
-                    <td className="px-3 py-3">{fmt(r.onHand)}</td>
-                    <td className="px-3 py-3 font-semibold text-[#0f8a5f] dark:text-green">{fmt(r.available)}</td>
-                    <td className="px-3 py-3">{fmt(r.reserved)}</td>
-                    <td className="px-3 py-3 text-red">{fmt(r.qcHold + r.damaged + r.quarantined)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="px-5 pb-5">
+            <Block s={whs} h="h-40">
+              {rows => (
+                <div className="thin-scroll overflow-x-auto">
+                  <table className="w-full min-w-[640px] text-left text-[0.9rem]">
+                    <thead className={head}>
+                      <tr>
+                        {['Warehouse', 'On hand', 'Available', 'Reserved', 'QC hold', 'Blocked'].map(x => (
+                          <th key={x} className="px-3 py-3">
+                            {x}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {(rows ?? []).map(r => (
+                        <tr key={r.warehouse.id}>
+                          <td className="px-3 py-3 font-medium">{r.warehouse.name ?? r.warehouse.code}</td>
+                          <td className="px-3 py-3">{nf(r.onHand)}</td>
+                          <td className="px-3 py-3 font-semibold text-[#0f8a5f] dark:text-green">{nf(r.available)}</td>
+                          <td className="px-3 py-3">{nf(r.reserved)}</td>
+                          <td className="px-3 py-3">{nf(r.qcHold)}</td>
+                          <td className="px-3 py-3 text-red">{nf(r.blocked)}</td>
+                        </tr>
+                      ))}
+                      {rows && !rows.length ? (
+                        <tr>
+                          <td colSpan={6} className="py-8 text-center text-ink-3">
+                            Not stocked in any warehouse.
+                          </td>
+                        </tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Block>
           </div>
         </Panel>
       ) : null}
 
       {tab === 'batches' ? (
         <div className="rise space-y-5">
-          <Panel title="Batches">
-            <div className="thin-scroll overflow-x-auto px-5 pb-5">
-              <table className="w-full min-w-[700px] text-left text-[0.9rem]">
-                <thead className={head}>
-                  <tr>
-                    <th className="px-3 py-3">Batch</th>
-                    <th className="px-3 py-3">Warehouse</th>
-                    <th className="px-3 py-3">Expiry</th>
-                    <th className="px-3 py-3">Bin</th>
-                    <th className="px-3 py-3">Available</th>
-                    <th className="px-3 py-3">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {d.records.map(r => (
-                    <tr key={r.id}>
-                      <td className="px-3 py-3">{r.batch}</td>
-                      <td className="px-3 py-3">{r.warehouse}</td>
-                      <td className="px-3 py-3">{r.expiry}</td>
-                      <td className="px-3 py-3">{r.bin}</td>
-                      <td className="px-3 py-3">{fmt(r.available)}</td>
-                      <td className="px-3 py-3">
-                        <OutlineBtn href={recordHref(r.id)}>Batch details</OutlineBtn>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <Panel title="Batches" action={<span className="text-[0.8rem] text-ink-3">FEFO order; opening balances last</span>}>
+            <div className="px-5 pb-5">
+              <Block s={batches} h="h-40">
+                {rows => (
+                  <div className="thin-scroll overflow-x-auto">
+                    <table className="w-full min-w-[760px] text-left text-[0.9rem]">
+                      <thead className={head}>
+                        <tr>
+                          {['Batch', 'Warehouse', 'Expiry', 'Bin', 'Available', 'Quality', 'Action'].map(x => (
+                            <th key={x} className="px-3 py-3">
+                              {x}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line">
+                        {(rows ?? []).map(r => (
+                          <tr key={`${r.batchId}${r.warehouse.id}`}>
+                            <td className="px-3 py-3 font-mono text-[0.84rem]">{r.batchNo}</td>
+                            <td className="px-3 py-3">{r.warehouse.code ?? r.warehouse.name}</td>
+                            <td className="px-3 py-3">{r.expiryDate ?? (r.isOpening ? 'Opening stock' : '—')}</td>
+                            <td className="px-3 py-3">
+                              {r.bin?.code ?? '—'}
+                              {r.bins.length > 1 ? <span className="text-ink-3"> +{r.bins.length - 1}</span> : null}
+                            </td>
+                            <td className="px-3 py-3">{nf(r.available)}</td>
+                            <td className="px-3 py-3">{r.quality.label}</td>
+                            <td className="px-3 py-3">
+                              <OutlineBtn href={recordHref(r.batchId)}>Batch details</OutlineBtn>
+                            </td>
+                          </tr>
+                        ))}
+                        {rows && !rows.length ? (
+                          <tr>
+                            <td colSpan={7} className="py-8 text-center text-ink-3">
+                              No batches in stock.
+                            </td>
+                          </tr>
+                        ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Block>
             </div>
           </Panel>
           <Panel title="Unit QR records">
-            <div className="thin-scroll overflow-x-auto px-5 pb-5">
-              <table className="w-full min-w-[640px] text-left text-[0.9rem]">
-                <thead className={head}>
-                  <tr>
-                    <th className="px-5 py-3">QR identity</th>
-                    <th className="px-3 py-3">Batch</th>
-                    <th className="px-3 py-3">Bin</th>
-                    <th className="px-3 py-3">Status</th>
-                    <th className="px-3 py-3">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {units.map(u => (
-                    <tr key={u.id}>
-                      <td className="px-5 py-3 font-mono text-[0.86rem]">{u.id}</td>
-                      <td className="px-3 py-3">{u.record.batch}</td>
-                      <td className="px-3 py-3">{u.record.bin}</td>
-                      <td className="px-3 py-3">
-                        <span className="rounded-full bg-green-soft px-2.5 py-0.5 text-[0.78rem] font-semibold text-green">Available</span>
-                      </td>
-                      <td className="px-3 py-3">
-                        <button onClick={() => openUnit(u)} className="font-semibold text-[#0f6b47] hover:underline dark:text-green">
-                          View unit
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <p className="mt-3 text-[0.82rem] text-ink-3">
-                Showing {units.length} of {fmt(t.available)} available units ·{' '}
-                <Link href={recordHref(d.records[0]!.id)} className="font-semibold text-brand">
-                  all units per batch →
-                </Link>
-              </p>
+            <div className="px-5 pb-5">
+              <Block s={units} h="h-32">
+                {d =>
+                  d ? (
+                    <>
+                      <div className="thin-scroll overflow-x-auto">
+                        <table className="w-full min-w-[680px] text-left text-[0.9rem]">
+                          <thead className={head}>
+                            <tr>
+                              {['QR identity', 'Batch', 'Bin', 'Status', 'Last event', 'Action'].map(x => (
+                                <th key={x} className="px-3 py-3">
+                                  {x}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-line">
+                            {d.items.map(u => (
+                              <tr key={u.qrCode}>
+                                <td className="px-3 py-3 font-mono text-[0.86rem]">{u.qrCode}</td>
+                                <td className="px-3 py-3">{u.batchNo}</td>
+                                <td className="px-3 py-3">{u.bin?.code ?? '—'}</td>
+                                <td className="px-3 py-3">
+                                  <span className="rounded-full bg-green-soft px-2.5 py-0.5 text-[0.78rem] font-semibold text-green">{u.statusLabel}</span>
+                                </td>
+                                <td className="px-3 py-3 text-[0.84rem]">{timeText(u.lastEventAt)}</td>
+                                <td className="px-3 py-3">
+                                  <button onClick={() => setUnit(u.qrCode)} className="font-semibold text-[#0f6b47] hover:underline dark:text-green">
+                                    View unit
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                            {!d.items.length ? (
+                              <tr>
+                                <td colSpan={6} className="py-8 text-center text-ink-3">
+                                  No unit QR labels for this product (only serialized batches have them).
+                                </td>
+                              </tr>
+                            ) : null}
+                          </tbody>
+                        </table>
+                      </div>
+                      {d.next ? (
+                        <div className="flex justify-center pt-4">
+                          <Button variant="soft" onClick={() => setUnitPages(pg => [...pg, d.next])}>
+                            Load more
+                          </Button>
+                        </div>
+                      ) : null}
+                    </>
+                  ) : null
+                }
+              </Block>
             </div>
           </Panel>
         </div>
       ) : null}
 
       {tab === 'availability' ? (
-        <Panel title="Availability by warehouse" className="rise">
-          <div className="space-y-5 px-5 pb-6">
-            {d.records.map(r => {
-              const low = r.available < r.minimum;
-              return (
-                <div key={r.id}>
-                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[0.9rem]">
-                    <span className="font-semibold">
-                      {r.warehouse} <span className="font-normal text-ink-3">· {r.batch}</span>
-                    </span>
-                    <span>
-                      <b className={low ? 'text-red' : 'text-[#0f8a5f] dark:text-green'}>{fmt(r.available)}</b> available · minimum {fmt(r.minimum)}
-                      <span className={cn('ml-2 rounded-full px-2 py-0.5 text-[0.74rem] font-semibold', r.available <= 0 ? 'bg-red-soft text-red' : low ? 'bg-amber-soft text-[#b45309] dark:text-amber' : 'bg-green-soft text-green')}>{r.available <= 0 ? 'Out of stock' : low ? 'Low stock' : 'Healthy'}</span>
-                    </span>
-                  </div>
-                  <div className="relative h-3 rounded-full bg-muted">
-                    <div className={cn('h-full rounded-full', low ? 'bg-brand' : 'bg-[#0f8a5f]')} style={{width: `${Math.min((r.available / Math.max(r.onHand, 1)) * 100, 100)}%`}} />
-                    <span className="absolute -top-1 h-5 w-0.5 bg-ink" style={{left: `${Math.min((r.minimum / Math.max(r.onHand, 1)) * 100, 100)}%`}} title="Minimum" />
-                  </div>
-                </div>
-              );
-            })}
-            {d.records.some(r => r.available < r.minimum) ? (
-              <div className="flex justify-end">
-                <Button href={`/in-stock/restock/request?records=${d.records.filter(r => r.available < r.minimum).map(r => r.id).join(',')}`}>Request restock</Button>
-              </div>
-            ) : null}
+        <Panel title="Availability" className="rise">
+          <div className="px-5 pb-6">
+            <Block s={avail} h="h-32">
+              {a =>
+                a ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                      {(
+                        [
+                          ['Available', a.available, 'text-[#0f8a5f]'],
+                          ['Reserved', a.reserved, 'text-blue'],
+                          ['QC hold', a.qcHold, 'text-[#ea6a0c]'],
+                          ['Damaged / quarantined', a.damagedQuarantined, 'text-red'],
+                          ['Expired', a.expired, 'text-red'],
+                        ] as const
+                      ).map(([k, n, c]) => (
+                        <div key={k} className="rounded-xl bg-surface-2 p-3">
+                          <p className="text-[0.8rem] text-ink-2">{k}</p>
+                          <p className={`text-[1.4rem] font-bold ${c}`}>{nf(n)}</p>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="mt-4 rounded-xl border border-green/30 bg-green-soft px-4 py-3 text-[0.88rem] text-[#166534] dark:text-green">{a.policy.text}</p>
+                    <p className="mt-3 text-[0.84rem] text-ink-2">
+                      Minimum and target per warehouse:{' '}
+                      <Link href={`/in-stock/physical/${variantId}`} className="font-semibold text-brand">
+                        Physical stock detail →
+                      </Link>
+                    </p>
+                  </>
+                ) : null
+              }
+            </Block>
           </div>
         </Panel>
       ) : null}
 
       {tab === 'moves' ? (
-        <Panel title="Product movement history" className="rise" action={<OutlineBtn href="/in-stock/movements">All movements</OutlineBtn>}>
-          <MovementTable rows={d.movements.slice().sort((a, b) => b.at.localeCompare(a.at))} onDetails={setDetail} />
+        <Panel title="Product movement history" className="rise">
+          <div className="pb-5">
+            <Block s={moves} h="h-40" className="mx-5">
+              {d =>
+                d ? (
+                  <>
+                    <MovementTable rows={d.items} onDetails={m => setDetail(m.id)} />
+                    <div className="px-5">
+                      <PageNav meta={d.meta} page={page} limit={limit} rows={d.items.length} onPage={setPage} onLimit={setLimit} />
+                    </div>
+                  </>
+                ) : null
+              }
+            </Block>
+          </div>
         </Panel>
       ) : null}
-
-      <MovementDetails m={detail} onClose={() => setDetail(null)} />
-      <Modal open={!!unit} onClose={() => setUnit(null)} label="QR unit" className="max-w-xs p-5 text-center">
-        {unit ? (
-          <>
-            <div className="mx-auto size-48 rounded-xl bg-white p-2 [&_svg]:size-full" dangerouslySetInnerHTML={{__html: unit.svg}} role="img" aria-label={`QR for ${unit.id}`} />
-            <p className="mt-3 font-mono font-semibold">{unit.id}</p>
-            <p className="text-[0.84rem] text-ink-2">
-              {unit.record.batch} · {unit.record.bin} · {unit.record.warehouse}
-            </p>
-            <Button className="mt-4 w-full" onClick={() => setUnit(null)}>
-              Close
-            </Button>
-          </>
-        ) : null}
-      </Modal>
+      <MovementDetails id={detail} onClose={() => setDetail(null)} />
+      <UnitDialog code={unit} onClose={() => setUnit(null)} />
     </div>
   );
 }

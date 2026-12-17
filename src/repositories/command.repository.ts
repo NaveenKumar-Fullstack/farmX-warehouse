@@ -1,122 +1,205 @@
 /**
- * Data for the Dashboard module screens (Figma: Overview, Real-time Stock,
- * Order Status, SLA & Performance, Alerts & My Tasks, My Team Dashboard).
- * Mock mode reads src/mocks/command.mock.ts; api mode calls the endpoints below,
- * which must return the same shapes. Local drafts (refill requests, reassignment
- * notes, team tasks) are prototype-only and stay in this browser.
+ * Action Center, My Team and the Assign Team Task wizard (D-78 N01 / N02 / N03 / D12): team
+ * summary and tasks, reassignment through each task type's own route, my tasks, approvals inbox,
+ * refill (restock) requests. Writes send an Idempotency-Key; version-checked writes send
+ * expectedVersion (409 VERSION_CONFLICT → the screen reloads).
  */
-import {isMockMode} from '@/constants/api';
-import * as C from '@/mocks/command.mock';
-import {MOCK_OPS_TILES} from '@/constants/mockData';
-import type {OpsTile} from '@/types';
-import {get, mock, wait} from './http';
+import {op, opPath} from '@/api/op';
+import type {Page} from '@/api/types';
+import {uploadFile} from '@/api/upload';
 
-export const COMMAND_ENDPOINTS = {
-  OVERVIEW: '/wms/dashboard/overview',
-  REALTIME: '/wms/dashboard/realtime-stock',
-  ORDER_STATUS: '/wms/dashboard/order-status',
-  SLA: '/wms/dashboard/sla',
-  ACTION_CENTER: '/wms/action-center',
-  TEAM: '/wms/team/dashboard',
-};
+type Sig = {signal?: AbortSignal};
 
-const LOCAL_KEY = 'farmx.wms.local-drafts';
-export interface RefillDraft {
+// ── team (N01 / N02 / D12) ───────────────────────────────────────────────────
+export type TeamTaskType = 'PICK' | 'PUTAWAY' | 'REPLENISH' | 'BIN_TRANSFER' | 'COUNT' | 'GENERAL';
+export type TeamTaskStatus = 'OPEN' | 'IN_PROGRESS' | 'NEEDS_REVIEW' | 'DONE' | 'CANCELLED';
+export type TeamTaskPriority = 'URGENT' | 'HIGH' | 'STANDARD';
+export interface TeamSummary {
+  team: {total: number; onShift: number; byRole: {roleKey: string; roleName: string; count: number}[]};
+  tasks: {open: number; inProgress: number; needsReview: number; completedToday: number; slaAtRisk: number; byArea: {area: string; open: number; done: number; donePct: number | null}[]};
+  shifts: {shiftId: string; name: string; start: string; end: string; onNow: boolean; planned: number; present: number | null}[];
+}
+export interface TeamTaskRow {
+  taskId: string;
+  taskNo: string;
+  type: TeamTaskType;
+  title: string;
+  refNo: string | null;
+  assignee: {id: string; name: string | null; roleName: string | null} | null;
+  priority: TeamTaskPriority | string;
+  status: TeamTaskStatus | string;
+  dueAt: string | null;
+  slaState: 'ON_TRACK' | 'DUE_SOON' | 'OVERDUE' | null;
+  deepLink: string | null;
+  version: number;
+}
+export interface TeamTask {
   id: string;
-  product: string;
-  qty: number;
-  at: string;
+  taskNo: string;
+  warehouseId: string;
+  type: 'GENERAL';
+  title: string;
+  description: string | null;
+  items: {label: string; qty: number | null; done: boolean}[];
+  documents: {mime: string; sizeBytes: number; url: string}[];
+  refNo: string | null;
+  assignee: {id: string; name: string | null; roleName: string | null} | null;
+  priority: TeamTaskPriority;
+  status: TeamTaskStatus;
+  dueAt: string | null;
+  slaState: string | null;
+  cancelReason: string | null;
+  version: number;
 }
-export interface ReassignNote {
-  staff: string;
-  to: string;
-  at: string;
+export interface TeamTaskFilter {
+  warehouseId: string;
+  status?: TeamTaskStatus;
+  type?: TeamTaskType;
+  priority?: TeamTaskPriority;
+  assigneeId?: string;
+  q?: string;
+  page: number;
+  limit: number;
 }
-export interface TeamTaskDraft {
+export interface TeamTaskInput {
+  warehouseId: string;
+  title: string;
+  description?: string | null;
+  items?: {label: string; qty: number | null; done?: boolean}[];
+  documents?: string[];
+  refNo?: string | null;
+  assigneeId?: string | null;
+  priority?: TeamTaskPriority;
+  dueAt?: string | null;
+}
+
+/** Permission key that reassigns each task type (N02: "reassign uses each type's own route"). */
+export const REASSIGN_KEY: Partial<Record<TeamTaskType, string>> = {PICK: 'fulfilment.manage', PUTAWAY: 'putaway.assign', COUNT: 'counts.manage', GENERAL: 'fulfilment.supervise'};
+
+// ── my tasks / approvals / refill ───────────────────────────────────────────
+export interface MyTask {
+  source: 'PICK' | 'PUTAWAY' | 'REPLENISH' | 'BIN_TRANSFER' | 'COUNT' | string;
   id: string;
-  reference: string;
-  warehouse: string;
-  scanned: string;
-  assignee?: string;
-  at: string;
+  taskNo: string;
+  warehouseId: string;
+  status: string;
+  priority: string;
+  label: string;
+  dueAt: string | null;
+  createdAt: string;
+  completedAt: string | null;
+  deepLink: string | null;
 }
-interface LocalDrafts {
-  refills: RefillDraft[];
-  notes: ReassignNote[];
-  tasks: TeamTaskDraft[];
+export interface MyTasks {
+  open: MyTask[];
+  doneToday: MyTask[];
+  future: Record<string, string>;
 }
-const readLocal = (): LocalDrafts => {
-  const empty = {refills: [], notes: [], tasks: []};
-  if (typeof window === 'undefined') return empty;
-  try {
-    return {...empty, ...(JSON.parse(localStorage.getItem(LOCAL_KEY) ?? '{}') as Partial<LocalDrafts>)};
-  } catch {
-    return empty;
-  }
-};
-const writeLocal = (d: LocalDrafts) => {
-  try {
-    localStorage.setItem(LOCAL_KEY, JSON.stringify(d));
-  } catch {
-    /* private mode / quota */
-  }
-};
+export interface MyStats {
+  day: string;
+  assigned: number;
+  done: number;
+  completionPct: number | null;
+  byKind: Record<string, {assigned: number; done: number}>;
+  quota: unknown;
+  accuracyPct: unknown;
+}
+export type InboxSubject = 'STOCK_ADJUSTMENT' | 'RECEIVING_VARIANCE' | 'DEBIT_NOTE' | 'GRN' | 'RESTOCK' | 'WRITE_OFF' | 'TRANSFER_CLAIM' | 'LABEL_REPRINT' | 'PUTAWAY_OVERRIDE' | 'GATE_OVERRIDE';
+export type InboxStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+export interface ApprovalRow {
+  subject: InboxSubject;
+  id: string;
+  refNo: string | null;
+  title: string;
+  warehouseId: string;
+  requestedBy: {id: string; name: string | null};
+  requestedAt: string;
+  approverRole: string | null;
+  status: InboxStatus;
+  decidedAt: string | null;
+  deepLink: string | null;
+}
+export interface RestockRow {
+  id: string;
+  requestNo: string;
+  type: 'PROCUREMENT' | 'TRANSFER';
+  typeLabel: string;
+  destination: {id: string; code?: string | null; name: string | null};
+  source: {id: string; code?: string | null; name: string | null} | null;
+  requiredBy: string | null;
+  status: string;
+  statusLabel: string;
+  priority: 'LOW' | 'NORMAL' | 'HIGH' | 'URGENT';
+  products: number;
+  requestedPacks: number;
+  createdAt: string;
+}
+export interface RestockInput {
+  type: 'PROCUREMENT' | 'TRANSFER';
+  destWarehouseId: string;
+  sourceWarehouseId?: string;
+  vendorId?: string;
+  requiredBy: string;
+  priority?: 'LOW' | 'NORMAL' | 'HIGH' | 'URGENT';
+  notes?: string | null;
+  lines: {variantId: string; requestedQty: number}[];
+}
+export interface ProductHit {
+  variantId: string;
+  sku: string | null;
+  name: string;
+  available: number;
+}
+export interface VendorHit {
+  id: string;
+  code?: string | null;
+  name: string | null;
+}
 
 export const commandRepository = {
-  overview: () =>
-    isMockMode()
-      ? mock({kpis: C.MOCK_OV_KPIS, recon: C.MOCK_OV_RECON, ops: C.MOCK_OV_OPERATIONS, capacity: C.MOCK_OV_CAPACITY, stockBy: C.MOCK_OV_STOCK_BY, alerts: C.MOCK_OV_ALERTS, quick: C.MOCK_OV_QUICK, manifest: C.MOCK_OV_MANIFEST, tiles: MOCK_OPS_TILES}, 150)
-      : get<{kpis: typeof C.MOCK_OV_KPIS; recon: typeof C.MOCK_OV_RECON; ops: typeof C.MOCK_OV_OPERATIONS; capacity: typeof C.MOCK_OV_CAPACITY; stockBy: typeof C.MOCK_OV_STOCK_BY; alerts: typeof C.MOCK_OV_ALERTS; quick: typeof C.MOCK_OV_QUICK; manifest: typeof C.MOCK_OV_MANIFEST; tiles: OpsTile[]}>(COMMAND_ENDPOINTS.OVERVIEW),
+  teamSummary: (warehouseId: string, o: Sig = {}) => op('GET /v1/wms/team/summary').call<TeamSummary>({query: {warehouseId}, signal: o.signal}),
+  teamTasks: (f: TeamTaskFilter, o: Sig = {}): Promise<Page<TeamTaskRow>> => op('GET /v1/wms/team/tasks').page<TeamTaskRow>({query: {...f}, signal: o.signal}),
+  teamTask: (id: string, o: Sig = {}) => op('GET /v1/wms/team/tasks/{id}').call<TeamTask>({params: {id}, signal: o.signal}),
+  createTeamTask: (body: TeamTaskInput, idempotencyKey: string) => op('POST /v1/wms/team/tasks').call<TeamTask>({body, idempotencyKey}),
+  updateTeamTask: (id: string, body: Partial<Omit<TeamTaskInput, 'warehouseId' | 'documents'>> & {status?: TeamTaskStatus; note?: string | null; expectedVersion: number}, idempotencyKey: string) =>
+    op('PATCH /v1/wms/team/tasks/{id}').call<TeamTask>({params: {id}, body, idempotencyKey}),
+  cancelTeamTask: (id: string, reason: string, expectedVersion: number, idempotencyKey: string) => op('POST /v1/wms/team/tasks/{id}/cancel').call<TeamTask>({params: {id}, body: {reason, expectedVersion}, idempotencyKey}),
+  /** Task documents: media receipt (purpose wms_document) for `documents[]`. */
+  uploadTaskDocument: (file: File) => uploadFile<{receipt: string}>(`${opPath('POST /v1/upload')}?purpose=wms_document`, file),
 
-  realtime: () =>
-    isMockMode()
-      ? mock({movement: C.MOCK_RT_MOVEMENT, category: C.MOCK_RT_CATEGORY, inventory: C.MOCK_RT_INVENTORY}, 150)
-      : get<{movement: typeof C.MOCK_RT_MOVEMENT; category: typeof C.MOCK_RT_CATEGORY; inventory: C.LiveStockRow[]}>(COMMAND_ENDPOINTS.REALTIME),
-
-  orderStatus: () => (isMockMode() ? mock({kpis: C.MOCK_OS_KPIS, orders: C.MOCK_OS_ORDERS}, 150) : get<{kpis: typeof C.MOCK_OS_KPIS; orders: typeof C.MOCK_OS_ORDERS}>(COMMAND_ENDPOINTS.ORDER_STATUS)),
-
-  sla: () =>
-    isMockMode()
-      ? mock({kpis: C.MOCK_SLA_KPIS, perf: C.MOCK_SLA_PERF, skus: C.MOCK_SLA_SKUS, forecast: C.MOCK_SLA_FORECAST, compare: C.MOCK_SLA_COMPARE}, 150)
-      : get<{kpis: typeof C.MOCK_SLA_KPIS; perf: typeof C.MOCK_SLA_PERF; skus: typeof C.MOCK_SLA_SKUS; forecast: typeof C.MOCK_SLA_FORECAST; compare: typeof C.MOCK_SLA_COMPARE}>(COMMAND_ENDPOINTS.SLA),
-
-  actionCenter: () =>
-    isMockMode()
-      ? mock({stats: C.MOCK_AC_STATS, actions: C.MOCK_AC_ACTIONS, notifications: C.MOCK_AC_NOTIFICATIONS, alerts: C.MOCK_AC_ALERTS, myTasks: C.MOCK_AC_MY_TASKS, staff: C.MOCK_AC_STAFF, approvals: C.MOCK_AC_APPROVALS, refillProducts: C.MOCK_AC_REFILL_PRODUCTS}, 150)
-      : get<{stats: typeof C.MOCK_AC_STATS; actions: typeof C.MOCK_AC_ACTIONS; notifications: typeof C.MOCK_AC_NOTIFICATIONS; alerts: typeof C.MOCK_AC_ALERTS; myTasks: typeof C.MOCK_AC_MY_TASKS; staff: typeof C.MOCK_AC_STAFF; approvals: typeof C.MOCK_AC_APPROVALS; refillProducts: string[]}>(COMMAND_ENDPOINTS.ACTION_CENTER),
-
-  team: () =>
-    isMockMode()
-      ? mock({kpis: C.MOCK_TEAM_KPIS, workload: C.MOCK_TEAM_WORKLOAD, lines: C.MOCK_TEAM_TASK_LINES, docs: C.MOCK_TEAM_TASK_DOCS, draft: C.MOCK_TEAM_TASK_DRAFT}, 150)
-      : get<{kpis: typeof C.MOCK_TEAM_KPIS; workload: typeof C.MOCK_TEAM_WORKLOAD; lines: typeof C.MOCK_TEAM_TASK_LINES; docs: string[]; draft: typeof C.MOCK_TEAM_TASK_DRAFT}>(COMMAND_ENDPOINTS.TEAM),
-
-  // ── Prototype-only local drafts (no backend record or approval is created) ──
-  localDrafts: readLocal,
-  saveRefill: async (product: string, qty: number): Promise<RefillDraft> => {
-    await wait(250);
-    const d = readLocal();
-    const n = Math.max(0, ...d.refills.map(x => Number(x.id.replace('LOCAL-', '')) || 0)) + 1;
-    const r = {id: `LOCAL-${n}`, product, qty, at: new Date().toLocaleString('en-US')};
-    writeLocal({...d, refills: [...d.refills, r]});
-    return r;
+  /** Reassign one task row through its type's route. REPLENISH / BIN_TRANSFER have no reassign route. */
+  reassign: (row: TeamTaskRow, assigneeId: string, idempotencyKey: string): Promise<unknown> => {
+    const expectedVersion = row.version;
+    switch (row.type) {
+      case 'PICK':
+        return op('PATCH /v1/wms/fulfilment/tasks/{taskId}').call({params: {taskId: row.taskId}, body: {assigneeUserId: assigneeId, expectedVersion}, idempotencyKey});
+      case 'PUTAWAY':
+        return op('PATCH /v1/wms/putaway/tasks/{id}').call({params: {id: row.taskId}, body: {assigneeId, expectedVersion}, idempotencyKey});
+      case 'COUNT':
+        return op('POST /v1/wms/counts/{id}/assign').call({params: {id: row.taskId}, body: {counterId: assigneeId}, idempotencyKey});
+      case 'GENERAL':
+        return op('PATCH /v1/wms/team/tasks/{id}').call({params: {id: row.taskId}, body: {assigneeId, expectedVersion}, idempotencyKey});
+      default:
+        return Promise.reject(new Error(`No reassign route for ${row.type} tasks`));
+    }
   },
-  deleteRefill: async (id: string) => {
-    await wait(150);
-    const d = readLocal();
-    writeLocal({...d, refills: d.refills.filter(r => r.id !== id)});
+
+  myTasks: (warehouseId: string | undefined, o: Sig = {}) => op('GET /v1/wms/floor/my-tasks').call<MyTasks>({query: {warehouseId}, signal: o.signal}),
+  myStats: (warehouseId: string | undefined, o: Sig = {}) => op('GET /v1/wms/floor/my-stats').call<MyStats>({query: {warehouseId}, signal: o.signal}),
+
+  approvals: (f: {warehouseId?: string; status?: InboxStatus; subject?: InboxSubject; page: number; limit: number}, o: Sig = {}) => op('GET /v1/wms/approvals/inbox').page<ApprovalRow>({query: {...f}, signal: o.signal}),
+
+  restockRequests: (f: {warehouseId?: string; mine?: boolean; page: number; limit: number}, o: Sig = {}) => op('GET /v1/wms/stock/restock-requests').page<RestockRow>({query: {...f}, signal: o.signal}),
+  createRestock: (body: RestockInput, idempotencyKey: string) => op('POST /v1/wms/stock/restock-requests').call<RestockRow>({body, idempotencyKey}),
+  submitRestock: (id: string, idempotencyKey: string) => op('POST /v1/wms/stock/restock-requests/{id}/submit').call<RestockRow>({params: {id}, idempotencyKey}),
+  restockPrefill: (warehouseId: string, variantIds: string[], o: Sig = {}) =>
+    op('GET /v1/wms/stock/restock-requests/prefill').call<{variantId: string; suggestedQty: number; available: number}[]>({query: {warehouseId, variantIds: variantIds.join(',')}, signal: o.signal}),
+  searchProducts: async (warehouseId: string | undefined, text: string, o: Sig = {}): Promise<ProductHit[]> =>
+    (await op('GET /v1/wms/stock/products/search').page<ProductHit>({query: {warehouseId, q: text, limit: 10}, signal: o.signal})).items,
+  /** One product (refill deep link from Real-time Stock). */
+  product: async (variantId: string): Promise<ProductHit> => {
+    const v = await op('GET /v1/wms/stock/products/{variantId}').call<{variantId?: string; sku?: string | null; name?: string; available?: number; totals?: {available?: number}}>({params: {variantId}});
+    return {variantId, sku: v.sku ?? null, name: v.name ?? variantId, available: v.available ?? v.totals?.available ?? 0};
   },
-  saveReassign: async (staff: string, to: string): Promise<ReassignNote> => {
-    await wait(250);
-    const d = readLocal();
-    const n = {staff, to, at: new Date().toLocaleString('en-US')};
-    writeLocal({...d, notes: [...d.notes.filter(x => x.staff !== staff), n]});
-    return n;
-  },
-  saveTeamTask: async (t: Omit<TeamTaskDraft, 'id' | 'at'>): Promise<TeamTaskDraft> => {
-    await wait(300);
-    const d = readLocal();
-    const task = {...t, id: `LOCAL-TASK-${d.tasks.length + 1}`, at: new Date().toLocaleString('en-US')};
-    writeLocal({...d, tasks: [...d.tasks, task]});
-    return task;
-  },
+  vendors: async (text: string, o: Sig = {}): Promise<VendorHit[]> => (await op('GET /v1/wms/vendors').page<VendorHit>({query: {q: text, limit: 10}, signal: o.signal})).items,
 };

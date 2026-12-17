@@ -1,63 +1,80 @@
-/** Warehouse Setup guided flow: master data (read-only), devices, access matrix, audit, notification prefs, integrations. */
-import {isMockMode} from '@/constants/api';
-import * as M from '@/mocks/setup-flow.mock';
-import {clone, get, mock, mockDb, post, wait} from './http';
+/** Warehouse Setup guided flow (Prompt 14): read-only masters, devices, roles, audit, notification preferences, integrations and sync status. */
+import {op} from '@/api/op';
+import type {Page} from '@/api/types';
 
-const BASE = '/setup/flow';
-const {db, save} = mockDb('setup-flow', () => ({
-  devices: clone(M.MOCK_DEVICES),
-  audit: clone(M.MOCK_SETUP_AUDIT),
-  language: M.MOCK_NOTIFY.language,
-  enabled: M.MOCK_NOTIFY.items.slice(),
-  integrations: clone(M.MOCK_INTEGRATIONS),
-}));
+type Sig = {signal?: AbortSignal};
 
-export type SetupFlowData = {
-  master: M.MasterRow[];
-  devices: M.Device[];
-  access: typeof M.MOCK_ACCESS;
-  audit: typeof M.MOCK_SETUP_AUDIT;
-  languages: string[];
-  items: string[];
-  language: string;
-  enabled: string[];
-  integrations: M.Integration[];
-};
-
-const log = (event: string, ref: string) => db.audit.unshift({time: new Date().toTimeString().slice(0, 5), actor: 'Aisha', event, ref});
+export interface AuditRow {
+  id: string;
+  at: string;
+  actor: {id: string; name: string | null; role: null} | null;
+  event: string;
+  entityType: string;
+  entityRef: string | null;
+  result: 'SUCCESS';
+  reason: string | null;
+}
+export interface NumberSeries {
+  key: string;
+  label: string;
+  prefix: string;
+  example: string;
+  resetsEvery: 'DAY' | 'MONTH';
+}
+export type IntegrationState = 'CONNECTED' | 'DEGRADED' | 'NOT_CONFIGURED' | 'NOT_AVAILABLE';
+export interface Integration {
+  key: string;
+  label: string;
+  purpose: string;
+  state: IntegrationState;
+  lastOkAt: string | null;
+  note: string | null;
+}
+export interface SyncStatus {
+  eventsPending: number;
+  oldestPendingAgeSec: number;
+  healthy: boolean;
+  storefrontPublishedAt: string | null;
+  asOf: string;
+}
+export type NotifChannel = 'PUSH' | 'EMAIL' | 'SMS';
+export interface NotifPref {
+  category: string;
+  mandatory: boolean;
+  push: boolean;
+  email: boolean;
+  sms: boolean;
+}
+/** Carriers, vehicles and routes share this loose read shape (lists with no schema in the docs). */
+export interface FleetRow {
+  id: string;
+  code?: string | null;
+  name: string;
+  status?: string | null;
+  [k: string]: unknown;
+}
+export interface Code {
+  code: string;
+  label: string;
+}
+export interface StockLookups {
+  adjustmentReasons: Code[];
+  qualityReviewReasons: Code[];
+  relabelReasons: Code[];
+  varianceResolutions: Code[];
+}
 
 export const setupFlowRepository = {
-  data: (): Promise<SetupFlowData> =>
-    isMockMode()
-      ? mock({master: M.MOCK_MASTER, devices: db.devices, access: M.MOCK_ACCESS, audit: db.audit, languages: M.MOCK_NOTIFY.languages, items: M.MOCK_NOTIFY.items, language: db.language, enabled: db.enabled, integrations: db.integrations})
-      : get<SetupFlowData>(BASE),
-  /** Re-pairs a disconnected device (Bluetooth logger, scanner, printer). */
-  reconnect: async (id: string): Promise<void> => {
-    if (!isMockMode()) return post<void>(`${BASE}/devices/${encodeURIComponent(id)}/reconnect`, {});
-    await wait(700);
-    const d = db.devices.find(x => x.id === id);
-    if (!d) throw new Error('Device not found.');
-    d.status = 'Ready';
-    log('Device reconnected', id);
-    save();
-  },
-  savePrefs: async (language: string, enabled: string[]): Promise<void> => {
-    if (!isMockMode()) return post<void>(`${BASE}/notifications`, {language, enabled});
-    await wait(400);
-    db.language = language;
-    db.enabled = enabled.slice();
-    log('Notification preferences saved', language);
-    save();
-  },
-  /** Runs a connection test; a pending integration becomes connected in the demo. */
-  testIntegration: async (name: string): Promise<M.IntegrationStatus> => {
-    if (!isMockMode()) return post<M.IntegrationStatus>(`${BASE}/integrations/${encodeURIComponent(name)}/test`, {});
-    await wait(800);
-    const i = db.integrations.find(x => x.name === name);
-    if (!i) throw new Error('Integration not found.');
-    if (i.status === 'Pending') i.status = 'Connected';
-    log('Integration connection test', name);
-    save();
-    return i.status;
-  },
+  audit: (f: {warehouseId?: string; from?: string; to?: string; entityType?: string; page: number; limit: number}, o: Sig = {}): Promise<Page<AuditRow>> =>
+    op('GET /v1/wms/audit').page<AuditRow>({query: f, signal: o.signal}),
+  numbering: (o: Sig = {}) => op('GET /v1/wms/settings/numbering').call<NumberSeries[]>({signal: o.signal}),
+  integrations: (warehouseId?: string, o: Sig = {}) => op('GET /v1/wms/integrations/status').call<Integration[]>({query: {warehouseId}, signal: o.signal}),
+  sync: (o: Sig = {}) => op('GET /v1/wms/sync-status').call<SyncStatus>({signal: o.signal}),
+  notifPrefs: (o: Sig = {}) => op('GET /v1/notifications/preferences').call<NotifPref[]>({signal: o.signal}),
+  saveNotifPrefs: (changes: {category: string; channel: NotifChannel; enabled: boolean}[], idempotencyKey: string) =>
+    op('PUT /v1/notifications/preferences').call<NotifPref[]>({body: {changes}, idempotencyKey}),
+  stockLookups: (o: Sig = {}) => op('GET /v1/wms/stock/lookups').call<StockLookups>({signal: o.signal}),
+  carriers: (o: Sig = {}) => op('GET /v1/wms/dispatch/carriers').call<FleetRow[]>({signal: o.signal}),
+  vehicles: (warehouseId?: string, o: Sig = {}) => op('GET /v1/wms/dispatch/vehicles').call<FleetRow[]>({query: {warehouseId}, signal: o.signal}),
+  routes: (warehouseId?: string, o: Sig = {}) => op('GET /v1/wms/dispatch/routes').call<FleetRow[]>({query: {warehouseId}, signal: o.signal}),
 };

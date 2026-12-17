@@ -1,15 +1,20 @@
 'use client';
-import Image from 'next/image';
-import {useRouter} from 'next/navigation';
-import {useState} from 'react';
-import {AlertTriangle, Check, Diamond, Download, Gauge, RefreshCw, ShieldAlert, Thermometer} from 'lucide-react';
-import {type FlowConfig, GFCard, GFKpi, GFModal, GFPage, GFTabs} from '@/components/flow/GuidedFlowKit';
-import {orangeBtn, ProductCell, RTable, RTd, SmallBtn, Tag} from '@/components/refill/RefillKit';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, useResource} from '@/lib/hooks';
-import type {HeldBatch} from '@/mocks/quality.mock';
-import {qualityRepository} from '@/repositories/quality.repository';
+/**
+ * Module 09 Quality & Compliance (Prompt 09): flow config + shared pieces for the nine screens.
+ * Screens live in ./screens/*; every number comes from quality-service (/v1/quality) or the WMS
+ * cold-chain / quarantine / compliance routes. Admin-only and Super-Admin-only actions never render.
+ */
+import {useState, type ReactNode} from 'react';
+import {Download, Search} from 'lucide-react';
+import {download} from '@/api/download';
+import {errorMessage} from '@/api/errors';
+import {type FlowConfig} from '@/components/flow/GuidedFlowKit';
+import {Tag} from '@/components/refill/RefillKit';
+import {useDashScope} from '@/components/dashboard/useDash';
+import {cn} from '@/lib/hooks';
 import {toast} from '@/store';
+import {useCan, useShellStore} from '@/store/shell';
+import type {StatusTone} from '@/types';
 
 /** Figma "Quality & Compliance" guided flow (09 / 1 – 9). */
 export const QUALITY_FLOW: FlowConfig = {
@@ -31,435 +36,155 @@ export const QUALITY_FLOW: FlowConfig = {
   nextOut: {label: 'Return Requests', href: '/returns'},
 };
 
-const useQuality = () => useResource(qualityRepository.data);
-const wrapBatch = (s: string) => s.replace(/^(LF-050)-/, '$1\n-').replace(/^BMP-/, 'BMP-\n');
-const Loading = ({res}: {res: ReturnType<typeof useQuality>}) => (res.status === 'error' ? <ErrorState error={res.error} onRetry={res.retry} /> : <PageSkeleton />);
+/** Permission keys (per warehouse from /me). */
+export const QK = {
+  view: 'quality.view',
+  hold: 'quality.hold_create',
+  qa: 'quality.deviation_close',
+  coaPublish: 'traceability.coa_publish',
+  recall: 'quality.recall_initiate',
+  coldView: 'cold_chain.view',
+  coldManage: 'cold_chain.manage',
+  debitNote: 'receiving.debit_note_manage',
+  fulfilment: 'fulfilment.view',
+  review: 'compliance.review',
+} as const;
 
-/* ---------------- 09 / 1 Sampling & COA ---------------- */
-const KPI_ICON = {diamond: Diamond, check: Check, alert: AlertTriangle, sensor: Gauge} as const;
+/** Scope + key checks. `canGlobal` is a best guess: /me does not mark global grants, so a GLOBAL-only
+ * action shows when the user may see all warehouses and holds the key (the server answers 403 otherwise). */
+export function useQScope() {
+  const s = useDashScope();
+  const can = useCan();
+  const canSeeAll = useShellStore(st => st.me?.canSeeAll ?? false);
+  return {...s, single: !!s.warehouseId, can, canGlobal: (k: string) => canSeeAll && can(k)};
+}
 
-export function SamplingScreen() {
-  const res = useQuality();
-  const [coa, setCoa] = useState<string | null>(null);
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
-  const s = d.samples.find(x => x.batch === coa);
-  const hero = (
-    <>
-      <section className="grid overflow-hidden rounded-[20px] border border-line bg-surface shadow-card md:grid-cols-[1.75fr_1fr]">
-        <div className="p-5">
-          <p className="flex items-center gap-1.5 text-[0.7rem] font-semibold text-brand">
-            <span className="grid size-3.5 place-items-center rounded-sm bg-green text-[0.5rem] text-white">✓</span> FarmX Warehouse · Quality &amp; Compliance
-          </p>
-          <h2 className="mt-1.5 text-[1.7rem] font-bold tracking-tight">Quality &amp; Compliance</h2>
-          <p className="mt-1 text-[0.78rem] text-ink-2">Sampling, COA, cold-chain monitoring, quarantine and full audit trail.</p>
-          <div className="mt-3 flex gap-2 text-[0.72rem] font-semibold">
-            <span className="rounded-md bg-muted px-2.5 py-1">Mother WH – Eluru</span>
-            <span className="rounded-md bg-orange-soft px-2.5 py-1 text-brand">Today</span>
-          </div>
+const TONE: Record<string, StatusTone> = {
+  OPEN: 'orange',
+  ACTIVE: 'orange',
+  PENDING: 'orange',
+  DRAFT: 'blue',
+  SUBMITTED: 'orange',
+  IN_REVIEW: 'orange',
+  UNDER_REVIEW: 'orange',
+  INVESTIGATING: 'orange',
+  ACKNOWLEDGED: 'blue',
+  COLLECTED: 'blue',
+  SENT: 'blue',
+  AT_LAB: 'blue',
+  IN_TRANSIT: 'blue',
+  APPROVED: 'green',
+  PASSED: 'green',
+  PASS: 'green',
+  CONFORMS: 'green',
+  RELEASED: 'green',
+  CLOSED: 'green',
+  COMPLETED: 'green',
+  VALID: 'green',
+  APPLIED: 'green',
+  ISSUED: 'green',
+  IN_RANGE: 'green',
+  OK: 'green',
+  REJECTED: 'red',
+  FAILED: 'red',
+  FAIL: 'red',
+  FAILS: 'red',
+  EXPIRED: 'red',
+  CANCELLED: 'red',
+  RECALLED: 'red',
+  QUARANTINED: 'red',
+  CRITICAL: 'red',
+  BREACH: 'red',
+  EXCURSION: 'red',
+  FLAGGED: 'red',
+  DISMISSED: 'blue',
+  RETIRED: 'blue',
+};
+export const humanize = (s: string | null | undefined) => (s ? s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, ' ') : '—');
+export const QPill = ({status, label}: {status: string | null | undefined; label?: string | null}) => (status ? <Tag tone={TONE[status] ?? 'blue'}>{label || humanize(status)}</Tag> : <span className="text-ink-3">—</span>);
+
+export const nf = (n: number | null | undefined, digits = 0) => (n === null || n === undefined ? '—' : n.toLocaleString('en-IN', {maximumFractionDigits: digits}));
+export const pct = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `${n.toLocaleString('en-IN', {maximumFractionDigits: 1})}%`);
+export const temp = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `${n.toFixed(1)} °C`);
+export const dateText = (iso: string | null | undefined, time = false) =>
+  iso ? new Date(iso).toLocaleString('en-IN', {day: '2-digit', month: 'short', year: 'numeric', ...(time ? {hour: '2-digit', minute: '2-digit'} : {})}) : '—';
+export const paise = (p: number | null | undefined) => (p === null || p === undefined ? '—' : `₹${(p / 100).toLocaleString('en-IN', {maximumFractionDigits: 2})}`);
+export const rupees = (v: string | number | null | undefined) => (v === null || v === undefined || v === '' ? '—' : `₹${Number(v).toLocaleString('en-IN', {maximumFractionDigits: 2})}`);
+
+export function Empty({children}: {children: ReactNode}) {
+  return <p className="py-6 text-center text-[0.84rem] text-ink-2">{children}</p>;
+}
+export function Note({children, tone = 'muted'}: {children: ReactNode; tone?: 'muted' | 'orange' | 'red' | 'green' | 'blue'}) {
+  const cls = {muted: 'bg-muted text-ink-2', orange: 'bg-orange-soft text-brand', red: 'bg-red-soft text-red', green: 'bg-green-soft text-green', blue: 'bg-blue-soft text-blue'}[tone];
+  return <p className={cn('rounded-lg px-3 py-2 text-[0.78rem]', cls)}>{children}</p>;
+}
+
+/** Tabs whose value goes to the server. */
+export function Tabs<S extends string>({tabs, value, onChange}: {tabs: readonly {key: S; label: string}[]; value: S; onChange: (s: S) => void}) {
+  return (
+    <div className="mb-3 flex flex-wrap gap-1.5" role="tablist">
+      {tabs.map(t => (
+        <button
+          key={t.key || 'all'}
+          type="button"
+          role="tab"
+          aria-selected={value === t.key}
+          onClick={() => onChange(t.key)}
+          className={cn('rounded-lg border px-3 py-1.5 text-[0.76rem] font-semibold', value === t.key ? 'border-brand bg-orange-soft text-brand' : 'border-line bg-surface text-ink-2 hover:border-brand')}>
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Search / lookup box that submits on Enter. */
+export function Lookup({placeholder, onSubmit, label, min = 1, initial = ''}: {placeholder: string; onSubmit: (v: string) => void; label: string; min?: number; initial?: string}) {
+  const [v, setV] = useState(initial);
+  return (
+    <form onSubmit={e => (e.preventDefault(), v.trim().length >= min || !v.trim() ? onSubmit(v.trim()) : undefined)} className="flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2">
+      <Search size={13} className="text-ink-3" />
+      <input value={v} onChange={e => setV(e.target.value)} placeholder={placeholder} aria-label={label} className="h-8 w-44 bg-transparent text-[0.78rem] outline-none" />
+    </form>
+  );
+}
+
+/** CSV export through the data layer (rate-limited routes: the button stays busy until done). */
+export function CsvButton({path, query, name, label = 'Export CSV'}: {path: string; query?: Record<string, string | number | boolean | undefined>; name: string; label?: string}) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          await download(path, {query: query as Record<string, string>, fallbackName: name});
+        } catch (e) {
+          toast.error('Download failed', errorMessage(e));
+        } finally {
+          setBusy(false);
+        }
+      }}
+      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[0.76rem] font-semibold shadow-card hover:border-brand disabled:opacity-50">
+      <Download size={13} /> {busy ? 'Preparing…' : label}
+    </button>
+  );
+}
+
+export const btn = 'inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[0.74rem] font-semibold shadow-card hover:border-brand disabled:opacity-50';
+export const primary = 'inline-flex h-8 items-center gap-1 rounded-lg bg-brand px-3 text-[0.74rem] font-semibold text-white disabled:opacity-50';
+
+/** Label / value rows for detail modals. */
+export function Facts({rows}: {rows: [string, ReactNode][]}) {
+  return (
+    <dl className="grid gap-x-8 text-[0.82rem] sm:grid-cols-2">
+      {rows.map(([k, v]) => (
+        <div key={k} className="flex justify-between gap-4 border-b border-line py-2.5">
+          <dt className="text-ink-2">{k}</dt>
+          <dd className="text-right font-semibold">{v ?? '—'}</dd>
         </div>
-        <div className="relative hidden min-h-[150px] md:block">
-          <Image src="/Warehouse Isometric Exterior.png" alt="" fill sizes="420px" className="object-cover" />
-          <span className="absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-surface/85 px-2.5 py-1 text-[0.72rem] text-ink-2 backdrop-blur">
-            27 Nov 2026, 10:42 AM (2 min ago) <RefreshCw size={11} />
-          </span>
-        </div>
-      </section>
-      <GFTabs cfg={QUALITY_FLOW} />
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {d.kpis.map(k => {
-          const Icon = KPI_ICON[k.icon];
-          return <GFKpi key={k.label} label={k.label} value={k.value} hint={k.hint} icon={<Icon size={16} />} />;
-        })}
-      </div>
-    </>
-  );
-  return (
-    <GFPage cfg={QUALITY_FLOW} slug="" hero={hero}>
-      <GFCard title="Recent batches & inspections">
-        <RTable head={['Batch', 'Product', 'Manufacturer', 'COA', 'Status']}>
-          {d.samples.map(r => (
-            <tr key={r.batch} className="cursor-pointer hover:bg-muted/40" onClick={() => setCoa(r.batch)}>
-              <RTd className="whitespace-pre-line">{wrapBatch(r.batch)}</RTd>
-              <RTd>
-                <ProductCell name={r.product} sku={r.sku} emoji={r.emoji} />
-              </RTd>
-              <RTd>{r.manufacturer}</RTd>
-              <RTd>
-                <Tag tone="green">{r.coa}</Tag>
-              </RTd>
-              <RTd>
-                <Tag tone={r.status === 'Passed' ? 'green' : r.status === 'Failed' ? 'red' : 'orange'}>{r.status}</Tag>
-              </RTd>
-            </tr>
-          ))}
-        </RTable>
-      </GFCard>
-      <GFModal
-        open={!!s}
-        title="COA & Sample Result"
-        confirmLabel={s?.status === 'Passed' ? 'Mark sample failed' : 'Mark sample passed'}
-        onClose={() => setCoa(null)}
-        onConfirm={async () => {
-          if (!s) return;
-          const next = s.status === 'Passed' ? 'Failed' : 'Passed';
-          await qualityRepository.setSample(s.batch, next);
-          toast.success(`Sample ${next.toLowerCase()}`, `${s.batch} · ${s.product}`);
-          setCoa(null);
-          res.retry();
-        }}
-        rows={s ? [['Batch', s.batch], ['Product', `${s.product} · ${s.sku}`], ['Manufacturer', s.manufacturer], ['COA', s.coa], ['Sample result', s.status]] : []}
-      />
-    </GFPage>
-  );
-}
-
-/* ---------------- 09 / 2 Cold Chain (no Figma screenshot — same template) ---------------- */
-export function ColdChainScreen() {
-  const res = useQuality();
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
-  return (
-    <GFPage cfg={QUALITY_FLOW} slug="cold-chain" section="Cold Chain" sectionSub="Linked temperature sensors for cold rooms and reefers; excursions move affected lots to quarantine review.">
-      <GFCard title="Cold-chain sensors">
-        <RTable head={['Sensor', 'Zone', 'Range', 'Current', 'Updated', 'Status', 'Action']}>
-          {d.sensors.map(s => (
-            <tr key={s.id}>
-              <RTd className="font-semibold">{s.id}</RTd>
-              <RTd>{s.zone}</RTd>
-              <RTd>{s.range}</RTd>
-              <RTd>
-                <span className={cn('inline-flex items-center gap-1 font-semibold', s.status === 'Excursion' && 'text-red')}>
-                  <Thermometer size={13} /> {s.status === 'Offline' ? '—' : `${s.current.toFixed(1)} °C`}
-                </span>
-              </RTd>
-              <RTd>{s.updated}</RTd>
-              <RTd>
-                <Tag tone={s.status === 'In range' ? 'green' : s.status === 'Excursion' ? 'red' : 'grey'}>{s.status}</Tag>
-              </RTd>
-              <RTd>
-                {s.status === 'Excursion' ? (
-                  <SmallBtn
-                    onClick={async () => {
-                      await qualityRepository.ackSensor(s.id);
-                      toast.success('Excursion acknowledged', `${s.id} · exception raised for QC review`);
-                      res.retry();
-                    }}>
-                    Acknowledge
-                  </SmallBtn>
-                ) : (
-                  <SmallBtn onClick={() => toast.info(`${s.id} logger trace`, `${s.zone} · last reading ${s.updated}`)}>Trace</SmallBtn>
-                )}
-              </RTd>
-            </tr>
-          ))}
-        </RTable>
-      </GFCard>
-    </GFPage>
-  );
-}
-
-/* ---------------- 09 / 3 & 4 Quarantine & Expiry / Batch Recall ---------------- */
-export function HeldScreen({slug}: {slug: 'quarantine' | 'recall'}) {
-  const router = useRouter();
-  const res = useQuality();
-  const [sel, setSel] = useState<HeldBatch | null>(null);
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
-  const recall = slug === 'recall';
-  return (
-    <GFPage cfg={QUALITY_FLOW} slug={slug} section={recall ? 'Batch Recall' : 'Quarantine & Expiry'} sectionSub="View near-expiry, quarantined, recall and blocked lots by consignment.">
-      <GFCard title="Held and near-expiry batches">
-        <RTable head={['Product image & SKU', 'Brand · Batch', 'Warehouse location', 'Stock', 'Movement', 'Action']}>
-          {d.held.map(r => (
-            <tr key={r.batch}>
-              <RTd>
-                <ProductCell name={r.product} sku={r.sku} emoji={r.emoji} />
-              </RTd>
-              <RTd>
-                <p>{r.brand}</p>
-                <p className="text-[0.72rem] text-ink-3">
-                  {r.batch} · {r.expiry}
-                </p>
-              </RTd>
-              <RTd>{r.location}</RTd>
-              <RTd>
-                <b>{r.stock}</b> {r.unit}
-              </RTd>
-              <RTd>
-                <span className="inline-flex flex-wrap gap-1">
-                  <Tag>{r.movement}</Tag>
-                  {r.recalled ? <Tag tone="red">Recalled</Tag> : null}
-                </span>
-              </RTd>
-              <RTd>
-                <SmallBtn arrow onClick={() => (recall ? setSel(r) : router.push(`/in-stock/batch/${encodeURIComponent(r.batch)}`))}>
-                  View batch
-                </SmallBtn>
-              </RTd>
-            </tr>
-          ))}
-        </RTable>
-      </GFCard>
-      <p className="rounded-xl border border-[#ffe0c7] bg-[#fff8f2] px-3.5 py-4 text-[0.6rem] text-[#c2410c] dark:border-line dark:bg-muted">Expired, quarantined or failed batches cannot be allocated to FEFO picking. Liquidation is referred to eligible vendor-portal rules.</p>
-      <GFModal
-        open={!!sel}
-        title="Batch Recall"
-        confirmLabel={sel?.recalled ? 'Withdraw recall' : 'Initiate recall'}
-        onClose={() => setSel(null)}
-        onConfirm={async () => {
-          if (!sel) return;
-          const on = await qualityRepository.toggleRecall(sel.batch);
-          toast.success(on ? 'Recall initiated' : 'Recall withdrawn', `${sel.batch} · ${on ? 'blocked from FEFO picking' : 'released to stock'}`);
-          setSel(null);
-          res.retry();
-        }}
-        rows={sel ? [['Batch', sel.batch], ['Product', `${sel.product} · ${sel.sku}`], ['Location', sel.location], ['Stock', `${sel.stock} ${sel.unit}`], ['Recall status', sel.recalled ? 'Recalled' : 'Not recalled']] : []}
-      />
-    </GFPage>
-  );
-}
-
-/* ---------------- 09 / 5 Exceptions & Investigation ---------------- */
-const DISPOSITIONS = ['Release to stock', 'Hold in quarantine', 'Return to vendor', 'Scrap / destroy'];
-export function ExceptionsScreen() {
-  const res = useQuality();
-  const [id, setId] = useState<string | null>(null);
-  const [disp, setDisp] = useState(DISPOSITIONS[1]!);
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
-  const e = d.exceptions.find(x => x.id === id);
-  const tone = (r: string) => (r === 'Pending' ? 'orange' : r === 'Under review' ? 'blue' : 'green');
-  return (
-    <GFPage cfg={QUALITY_FLOW} slug="exceptions" section="Exceptions & Investigation" sectionSub="Capture QA evidence, vendor response, reason, and authorized disposition.">
-      <GFCard title="Quality exceptions">
-        <RTable head={['Case', 'SKU', 'Issue', 'Evidence', 'Review']}>
-          {d.exceptions.map(x => (
-            <tr key={x.id} className="cursor-pointer hover:bg-muted/40" onClick={() => (setId(x.id), setDisp(x.disposition ?? DISPOSITIONS[1]!))}>
-              <RTd className="whitespace-pre-line">{x.id.replace(/^QC-(440)$/, 'QC-\n$1')}</RTd>
-              <RTd>{x.sku}</RTd>
-              <RTd>{x.issue}</RTd>
-              <RTd>{x.evidence}</RTd>
-              <RTd>
-                <Tag tone={tone(x.review)}>{x.review}</Tag>
-              </RTd>
-            </tr>
-          ))}
-        </RTable>
-      </GFCard>
-      <GFModal
-        open={!!e}
-        title="Quality Exception"
-        confirmLabel={e?.review === 'Pending' ? 'Start review' : e?.review === 'Under review' ? 'Close with disposition' : 'Update disposition'}
-        onClose={() => setId(null)}
-        onConfirm={async () => {
-          if (!e) return;
-          const next = e.review === 'Pending' ? 'Under review' : 'Closed';
-          await qualityRepository.review(e.id, next, next === 'Closed' ? disp : undefined);
-          toast.success(`${e.id} ${next.toLowerCase()}`, next === 'Closed' ? disp : 'QA evidence captured');
-          setId(null);
-          res.retry();
-        }}
-        rows={e ? [['Case', e.id], ['SKU', e.sku], ['Issue', e.issue], ['Evidence', e.evidence], ['Review', e.review]] : []}>
-        {e && e.review !== 'Pending' ? (
-          <label className="mt-3 block text-[0.8rem] font-semibold">
-            Authorized disposition
-            <select value={disp} onChange={ev => setDisp(ev.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-line bg-surface px-2.5 text-[0.84rem] font-normal outline-none focus:border-brand">
-              {DISPOSITIONS.map(o => (
-                <option key={o}>{o}</option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-      </GFModal>
-    </GFPage>
-  );
-}
-
-/* ---------------- 09 / 6 Compliance Dashboard ---------------- */
-export function ComplianceScreen() {
-  const res = useQuality();
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
-  const parts = [
-    {v: 58, c: '#ff5a14'},
-    {v: 20, c: '#ff8a3d'},
-    {v: 10, c: '#ffc49a'},
-    {v: 12, c: '#eef0f3'},
-  ];
-  const r = 52;
-  const circ = 2 * Math.PI * r;
-  let off = 0;
-  return (
-    <GFPage cfg={QUALITY_FLOW} slug="compliance" section="Compliance Dashboard" sectionSub="Mandatory documents, prescriptions, COAs and audit readiness.">
-      <GFCard title="Compliance coverage">
-        <div className="grid place-items-center py-2">
-          <svg viewBox="0 0 140 140" className="size-[150px]" role="img" aria-label="Compliance coverage">
-            {parts.map((p, i) => {
-              const len = (p.v / 100) * circ;
-              const el = <circle key={i} cx="70" cy="70" r={r} fill="none" stroke={p.c} strokeWidth="18" strokeDasharray={`${len} ${circ - len}`} strokeDashoffset={-off} transform="rotate(-90 70 70)" />;
-              off += len;
-              return el;
-            })}
-          </svg>
-        </div>
-        <ul className="mt-4 space-y-3">
-          {d.coverage.map(c => (
-            <li key={c.label} className="grid grid-cols-[110px_1fr_40px] items-center gap-3 text-[0.76rem]">
-              <span className="text-ink-2">{c.label}</span>
-              <span className="h-2 overflow-hidden rounded-full bg-muted">
-                <span className="block h-full rounded-full bg-[linear-gradient(90deg,#ff5a14,#ffa66e)]" style={{width: `${c.pct}%`}} />
-              </span>
-              <b className="text-right">{c.pct}%</b>
-            </li>
-          ))}
-        </ul>
-      </GFCard>
-    </GFPage>
-  );
-}
-
-/* ---------------- 09 / 7 Invoices / E-way Bills ---------------- */
-export function InvoicesScreen() {
-  const res = useQuality();
-  const [id, setId] = useState<string | null>(null);
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
-  const doc = d.docs.find(x => x.id === id);
-  const download = (name: string) => {
-    const blob = new Blob([`Document,Reference,Created,Status\n${doc?.id},${doc?.ref},${doc?.created},${doc?.status}\n`], {type: 'text/csv'});
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${name}.csv`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-  };
-  return (
-    <GFPage cfg={QUALITY_FLOW} slug="invoices" section="Invoices & E-way Bills" sectionSub="View automatically generated invoice, delivery challan and applicable e-way bill integration status." sectionSmall>
-      <GFCard title="Document register">
-        <RTable head={['Document', 'Order / shipment', 'Created', 'Status', 'Action']}>
-          {d.docs.map(x => (
-            <tr key={x.id}>
-              <RTd>{x.id}</RTd>
-              <RTd>{x.ref}</RTd>
-              <RTd>{x.created}</RTd>
-              <RTd>
-                <Tag tone={x.status === 'Generated' ? 'blue' : 'orange'}>{x.status}</Tag>
-              </RTd>
-              <RTd>
-                <SmallBtn onClick={() => setId(x.id)}>{x.action}</SmallBtn>
-              </RTd>
-            </tr>
-          ))}
-        </RTable>
-      </GFCard>
-      <GFModal
-        open={!!doc}
-        title={doc?.id.startsWith('EWB') ? 'E-way Bill' : 'Invoice'}
-        confirmLabel={doc?.status === 'Pending' ? 'Generate on GST portal' : 'Download'}
-        onClose={() => setId(null)}
-        onConfirm={async () => {
-          if (!doc) return;
-          if (doc.status === 'Pending') {
-            await qualityRepository.generateDoc(doc.id);
-            toast.success('E-way bill generated', `${doc.id} · ${doc.ref}`);
-            res.retry();
-          } else {
-            download(doc.id);
-            toast.success('Download started', doc.id);
-          }
-          setId(null);
-        }}
-        rows={doc ? [['Document', doc.id], ['Order / shipment', doc.ref], ['Created', doc.created], ['Status', doc.status]] : []}
-      />
-    </GFPage>
-  );
-}
-
-/* ---------------- 09 / 8 Licences & Prescriptions ---------------- */
-export function LicencesScreen() {
-  const res = useQuality();
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
-  const p = d.prescription;
-  const rows: [string, string][] = [
-    ['Farm ID', p.farm],
-    ['Doctor', p.doctor],
-    ['Prescription reference', p.ref],
-    ['Validity', p.validity],
-    ['SKU', p.sku],
-  ];
-  return (
-    <GFPage cfg={QUALITY_FLOW} slug="licences" section="Licences & Prescriptions" sectionSub="Platform-linked veterinarian prescriptions and regulatory validity for dispensed items." sectionSmall>
-      <GFCard
-        title="Prescription verification"
-        action={
-          d.rxVerified ? (
-            <Tag tone="green">Verified</Tag>
-          ) : (
-            <button
-              type="button"
-              className={cn(orangeBtn, 'h-9 px-4 text-[0.8rem]')}
-              onClick={async () => {
-                await qualityRepository.verifyPrescription();
-                toast.success('Prescription verified', `${p.ref} · ${p.doctor}`);
-                res.retry();
-              }}>
-              <ShieldAlert size={14} /> Verify
-            </button>
-          )
-        }>
-        <dl>
-          {rows.map(([k, v]) => (
-            <div key={k} className="flex items-center justify-between gap-4 py-2.5 text-[0.86rem]">
-              <dt>{k}</dt>
-              <dd className="font-bold">{v}</dd>
-            </div>
-          ))}
-        </dl>
-      </GFCard>
-    </GFPage>
-  );
-}
-
-/* ---------------- 09 / 9 Registers & Audit Export ---------------- */
-export function RegistersScreen() {
-  const res = useQuality();
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
-  const exportCsv = () => {
-    const lines = [['Time', 'Entity', 'Operation', 'Actor', 'Result'], ...d.audit.map(a => [a.time, a.entity, a.operation, a.actor, a.result])];
-    const blob = new Blob([lines.map(l => l.map(c => `"${c}"`).join(',')).join('\n')], {type: 'text/csv'});
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'compliance-audit-trail.csv';
-    a.click();
-    URL.revokeObjectURL(a.href);
-    toast.success('Audit export ready', `${d.audit.length} entries downloaded`);
-  };
-  return (
-    <GFPage cfg={QUALITY_FLOW} slug="registers" section="Registers & Audit Export" sectionSub="Read-only track of QC, GRNs, QR generation, operator actions and exceptions." sectionSmall>
-      <GFCard
-        title="Compliance audit trail"
-        action={
-          <SmallBtn onClick={exportCsv}>
-            <Download size={13} /> Export
-          </SmallBtn>
-        }>
-        <RTable head={['Time', 'Entity', 'Operation', 'Actor', 'Result']}>
-          {d.audit.map((a, i) => (
-            <tr key={`${a.entity}-${i}`}>
-              <RTd>{a.time}</RTd>
-              <RTd className="whitespace-pre-line">{a.entity.replace(/^(CNS-2026-)/, '$1\n')}</RTd>
-              <RTd>{a.operation}</RTd>
-              <RTd>{a.actor}</RTd>
-              <RTd>
-                <Tag tone={a.result === 'Flagged' ? 'red' : 'green'}>{a.result}</Tag>
-              </RTd>
-            </tr>
-          ))}
-        </RTable>
-      </GFCard>
-    </GFPage>
+      ))}
+    </dl>
   );
 }

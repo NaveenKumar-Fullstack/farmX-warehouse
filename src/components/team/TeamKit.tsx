@@ -4,63 +4,131 @@ import Link from 'next/link';
 import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {ChevronDown, RefreshCw, Sun, X} from 'lucide-react';
 import {Modal} from '@/components/ui/Modal';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
+import {ApiErrorState} from '@/components/ui/ApiStates';
 import {orangeBtn, Tag} from '@/components/refill/RefillKit';
-import {cn, useResource} from '@/lib/hooks';
-import type {Priority, Staff, TeamKpis, TeamTask} from '@/mocks/team.mock';
-import {PRIORITIES, SLAS, TASK_TEMPLATES} from '@/mocks/team.mock';
-import {teamRepository, type TeamData} from '@/repositories/team.repository';
-import {toast} from '@/store';
+import {useDashScope} from '@/components/dashboard/useDash';
+import {useLoad} from '@/api/useOp';
+import {RANGE_IDS, type RangeId} from '@/lib/dateRange';
+import {cn} from '@/lib/hooks';
+import {teamRepository, type ApprovalRow, type Operator, type TeamTaskRow} from '@/repositories/team.repository';
+import {useScope} from '@/store';
+import {useMe, useWarehouseOptions} from '@/store/shell';
 import type {StatusTone} from '@/types';
 
 /** Shared pieces of the Figma "Team & Tasks" screens (237 – 241). */
 
-export const PRIORITY_TONE: Record<Priority, StatusTone> = {High: 'red', Medium: 'amber', Low: 'green'};
-export const STAGE_TONE: Record<string, StatusTone> = {Assigned: 'blue', 'In Progress': 'orange', 'Needs Review': 'purple', Completed: 'green'};
+export const PRIORITY_TONE: Record<string, StatusTone> = {URGENT: 'red', HIGH: 'amber', STANDARD: 'green'};
+export const PRIORITY_LABEL: Record<string, string> = {URGENT: 'Urgent', HIGH: 'High', STANDARD: 'Standard'};
+/** Board columns (N02): server status → Figma stage. */
+export const STAGES = [
+  {status: 'OPEN', label: 'Assigned'},
+  {status: 'IN_PROGRESS', label: 'In Progress'},
+  {status: 'NEEDS_REVIEW', label: 'Needs Review'},
+  {status: 'DONE', label: 'Completed'},
+] as const;
+export const STAGE_LABEL: Record<string, string> = {OPEN: 'Assigned', IN_PROGRESS: 'In Progress', NEEDS_REVIEW: 'Needs Review', DONE: 'Completed', CANCELLED: 'Cancelled'};
+export const STAGE_TONE: Record<string, StatusTone> = {OPEN: 'blue', IN_PROGRESS: 'orange', NEEDS_REVIEW: 'purple', DONE: 'green', CANCELLED: 'grey'};
+export const SLA_TONE: Record<string, StatusTone> = {ON_TRACK: 'green', DUE_SOON: 'amber', OVERDUE: 'red'};
+export const TYPE_LABEL: Record<string, string> = {PICK: 'Pick & pack', PUTAWAY: 'Put-away', REPLENISH: 'Replenish', BIN_TRANSFER: 'Bin transfer', COUNT: 'Cycle count', GENERAL: 'Team task'};
+export const humanize = (s: string | null | undefined) => (s ? s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, ' ') : '—');
+/** "in 2 h" / "45 min late" from a due time; null → "—". */
+export function dueText(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const m = Math.round((new Date(iso).getTime() - Date.now()) / 60_000);
+  const abs = Math.abs(m);
+  const t = abs < 60 ? `${abs} min` : abs < 1440 ? `${Math.round(abs / 60)} h` : `${Math.round(abs / 1440)} d`;
+  return m < 0 ? `${t} late` : `in ${t}`;
+}
+export const shortTime = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString('en-IN', {day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'}) : '—');
 
-/** Loads the team data once; renders skeleton / error, then the page body. */
-export function WithTeam({children}: {children: (d: TeamData, reload: () => void) => ReactNode}) {
-  const r = useResource(() => teamRepository.data());
-  if (r.status === 'error' && !r.data) return <ErrorState error={r.error} onRetry={r.retry} />;
-  if (!r.data) return <PageSkeleton />;
-  return <div className="min-w-0 space-y-5">{children(r.data, r.retry)}</div>;
+/** Body of a page that needs one warehouse (the admin team / calendar routes take :id). */
+export function NeedWarehouse({what, children}: {what: string; children: (warehouseId: string) => ReactNode}) {
+  const {warehouseId} = useDashScope();
+  if (!warehouseId) return <PickOne what={what} />;
+  return <>{children(warehouseId)}</>;
+}
+function PickOne({what}: {what: string}) {
+  const options = useWarehouseOptions().filter(o => o.id !== 'all');
+  const setWarehouse = useScope(s => s.setWarehouse);
+  return (
+    <section className="rounded-[20px] border border-line bg-surface p-8 text-center shadow-card">
+      <p className="font-semibold">Choose one warehouse</p>
+      <p className="mt-1 text-[0.86rem] text-ink-2">{what} is shown per warehouse.</p>
+      <div className="mt-4 flex flex-wrap justify-center gap-2">
+        {options.slice(0, 8).map(o => (
+          <button key={o.id} type="button" onClick={() => setWarehouse(o.id)} className="rounded-lg border border-line px-3 py-1.5 text-[0.86rem] font-medium hover:border-brand hover:text-brand">
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 const selBtn = 'h-11 appearance-none rounded-xl border border-line bg-surface pr-10 pl-4 text-[0.92rem] font-semibold shadow-[0_6px_16px_-10px_rgba(16,24,40,0.35)] outline-none focus:border-brand';
 /** "All Warehouses ▾" / "Today ▾" hero selects. */
-export function HeroSelects() {
-  const [wh, setWh] = useState('All Warehouses');
-  const [range, setRange] = useState('Today');
-  const one = (label: string, value: string, options: string[], set: (v: string) => void) => (
-    <span className="relative inline-flex">
-      <select aria-label={label} value={value} onChange={e => set(e.target.value)} className={selBtn}>
-        {options.map(o => (
-          <option key={o}>{o}</option>
-        ))}
-      </select>
-      <ChevronDown size={16} className="pointer-events-none absolute top-1/2 right-3.5 -translate-y-1/2" />
-    </span>
-  );
+const RANGE_LABEL: Record<RangeId, string> = {today: 'Today', week: 'This week', month: 'This month', 'last-month': 'Last month'};
+export function HeroSelects({range = true}: {range?: boolean}) {
+  const options = useWarehouseOptions();
+  const warehouse = useScope(s => s.warehouse);
+  const setWarehouse = useScope(s => s.setWarehouse);
+  const r = useScope(s => s.range);
+  const setRange = useScope(s => s.setRange);
   return (
     <div className="flex flex-wrap gap-2.5">
-      {one('Warehouse', wh, ['All Warehouses', 'Mother WH - Eluru', 'Hub - Vijayawada', 'Hub - Guntur'], setWh)}
-      {one('Date range', range, ['Today', 'This week', 'This month'], setRange)}
+      <span className="relative inline-flex">
+        <select aria-label="Warehouse" value={warehouse} onChange={e => setWarehouse(e.target.value)} className={selBtn}>
+          {options.map(o => (
+            <option key={o.id} value={o.id}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+        <ChevronDown size={16} className="pointer-events-none absolute top-1/2 right-3.5 -translate-y-1/2" />
+      </span>
+      {range ? (
+        <span className="relative inline-flex">
+          <select aria-label="Date range" value={r} onChange={e => setRange(e.target.value as RangeId)} className={selBtn}>
+            {RANGE_IDS.map(id => (
+              <option key={id} value={id}>
+                {RANGE_LABEL[id]}
+              </option>
+            ))}
+          </select>
+          <ChevronDown size={16} className="pointer-events-none absolute top-1/2 right-3.5 -translate-y-1/2" />
+        </span>
+      ) : null}
     </div>
   );
 }
 
-/** Greeting hero (Figma 237/239/240/241): "Good Morning, Aisha 👋 · Live · Updated…", title, selects, FarmX warehouse art. */
-export function TeamHero({title, subtitle, onRefresh}: {title: string; subtitle: string; onRefresh?: () => void}) {
+const greeting = () => {
+  const h = Number(new Intl.DateTimeFormat('en-IN', {hour: 'numeric', hour12: false, timeZone: 'Asia/Kolkata'}).format(new Date()));
+  return h < 12 ? 'Good Morning' : h < 17 ? 'Good Afternoon' : 'Good Evening';
+};
+
+/** Greeting hero (Figma 237/239/240/241): greeting with the signed-in name and last refresh, title, selects, FarmX warehouse art. */
+export function TeamHero({title, subtitle, onRefresh, range = false}: {title: string; subtitle: string; onRefresh?: () => void; range?: boolean}) {
+  const me = useMe();
+  const first = me?.user.fullName?.split(' ')[0];
+  const [at, setAt] = useState(() => new Date());
   return (
     <section className="relative overflow-hidden rounded-[22px] border border-line bg-[linear-gradient(180deg,var(--surface),var(--surface-2))] p-4 shadow-card sm:p-5">
       <div className="relative z-10 max-w-[620px]">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <span className="inline-flex items-center gap-2 rounded-xl border border-line bg-surface px-4 py-2 text-[1.02rem] font-semibold shadow-card">
-            <Sun size={15} className="text-amber" /> Good Morning, Aisha <span aria-hidden>👋</span>
+            <Sun size={15} className="text-amber" /> {greeting()}
+            {first ? `, ${first}` : ''} <span aria-hidden>👋</span>
           </span>
           <span className="inline-flex items-center gap-1.5 text-[0.8rem] text-ink-2">
-            <span className="size-2 rounded-full bg-green" /> Live • Updated&nbsp; 27 Nov 2026, 10:42 AM (2 min ago)
-            <button type="button" aria-label="Refresh" onClick={onRefresh} className="ml-1 grid size-6 place-items-center rounded-md text-ink-3 hover:bg-muted hover:text-brand">
+            <span className="size-2 rounded-full bg-green" /> Updated&nbsp;{at.toLocaleString('en-IN', {day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'})}
+            <button
+              type="button"
+              aria-label="Refresh"
+              onClick={() => {
+                setAt(new Date());
+                onRefresh?.();
+              }} className="ml-1 grid size-6 place-items-center rounded-md text-ink-3 hover:bg-muted hover:text-brand">
               <RefreshCw size={13} />
             </button>
           </span>
@@ -68,7 +136,7 @@ export function TeamHero({title, subtitle, onRefresh}: {title: string; subtitle:
         <h1 className="mt-5 text-[clamp(1.7rem,2.9vw,2.3rem)] leading-tight font-bold tracking-tight">{title}</h1>
         <p className="mt-1.5 text-[0.9rem] text-ink-2">{subtitle}</p>
         <div className="mt-6">
-          <HeroSelects />
+          <HeroSelects range={range} />
         </div>
       </div>
       <div className="pointer-events-none absolute top-1/2 right-1 hidden h-[160px] w-[38%] max-w-[400px] -translate-y-1/2 lg:block">
@@ -120,27 +188,15 @@ export const Diamond = () => (
   </span>
 );
 
-export function KpiTile({label, value, hint = 'Live sample', icon}: {label: string; value: ReactNode; hint?: string; icon?: ReactNode}) {
+export function KpiTile({label, value, hint, icon}: {label: string; value: ReactNode; hint?: string; icon?: ReactNode}) {
   return (
     <div className="flex gap-3 rounded-2xl border border-line bg-surface p-4 shadow-card">
       {icon ?? <Diamond />}
       <div className="min-w-0">
         <p className="text-[0.72rem] font-semibold text-ink-2">{label}</p>
         <p className="mt-0.5 text-[1.5rem] leading-tight font-bold tracking-tight">{value}</p>
-        <p className="mt-1.5 text-[0.7rem] text-ink-3">{hint}</p>
+        {hint ? <p className="mt-1.5 text-[0.7rem] text-ink-3">{hint}</p> : null}
       </div>
-    </div>
-  );
-}
-
-/** Assigned Today / Pending / SLA At Risk / Active Staff. */
-export function TeamKpiRow({k}: {k: TeamKpis}) {
-  return (
-    <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-      <KpiTile label="Assigned Today" value={k.assigned} />
-      <KpiTile label="Pending" value={k.pending} />
-      <KpiTile label="SLA At Risk" value={k.risk} />
-      <KpiTile label="Active Staff" value={k.active} />
     </div>
   );
 }
@@ -215,13 +271,19 @@ export function Field({label, children}: {label: string; children: ReactNode}) {
     </label>
   );
 }
-export function Sel({value, options, onChange, label}: {value: string; options: readonly string[]; onChange: (v: string) => void; label: string}) {
+export function Sel({value, options, onChange, label}: {value: string; options: readonly (string | {v: string; l: string})[]; onChange: (v: string) => void; label: string}) {
   return (
     <span className="relative block">
       <select aria-label={label} value={value} onChange={e => onChange(e.target.value)} className={cn(fieldCls, 'pr-9')}>
-        {options.map(o => (
-          <option key={o}>{o}</option>
-        ))}
+        {options.map(o =>
+          typeof o === 'string' ? (
+            <option key={o}>{o}</option>
+          ) : (
+            <option key={o.v} value={o.v}>
+              {o.l}
+            </option>
+          ),
+        )}
       </select>
       <ChevronDown size={15} className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-ink-2" />
     </span>
@@ -251,107 +313,94 @@ export function TModal({open, onClose, title, subtitle, children, wide}: {open: 
 export const ghostBtn = 'inline-flex h-10 items-center gap-1.5 rounded-xl border border-line bg-surface px-4 text-[0.84rem] font-semibold shadow-card hover:border-brand';
 export const Err = ({msg}: {msg: string}) => (msg ? <p className="mt-4 rounded-lg bg-red-soft px-3 py-2 text-[0.84rem] text-red">{msg}</p> : null);
 
-/** Assign a task: staff, task, priority, SLA → lands in "Assigned" and bumps KPIs. */
-export function AssignTaskModal({open, onClose, staff, owner, title: defTitle, heading = 'Assign Task', onDone}: {open: boolean; onClose: () => void; staff: Staff[]; owner?: string; title?: string; heading?: string; onDone: (t: TeamTask) => void}) {
-  return (
-    <TModal open={open} onClose={onClose} title={heading} subtitle="The task lands in the staff member’s “Assigned” column and counts towards today’s KPIs.">
-      {open ? <AssignForm staff={staff} owner={owner} defTitle={defTitle} onClose={onClose} onDone={onDone} /> : null}
-    </TModal>
-  );
-}
-function AssignForm({staff, owner, defTitle, onClose, onDone}: {staff: Staff[]; owner?: string; defTitle?: string; onClose: () => void; onDone: (t: TeamTask) => void}) {
-  const active = staff.filter(s => s.status === 'Active');
-  const [who, setWho] = useState(owner ?? active[0]?.name ?? '');
-  const [title, setTitle] = useState(defTitle ?? TASK_TEMPLATES[0]);
-  const [priority, setPriority] = useState<Priority>('High');
-  const [sla, setSla] = useState<string>(SLAS[0]);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  const s = active.find(x => x.name === who);
-  const submit = async () => {
-    setErr('');
-    setBusy(true);
-    try {
-      const t = await teamRepository.createTask({owner: who, title, priority, sla});
-      toast.success('Task assigned', `${t.title} → ${t.owner} · ${t.priority} · SLA ${t.sla}`);
-      onDone(t);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not assign the task.');
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Staff">
-          <Sel label="Staff" value={who} options={active.map(x => x.name)} onChange={setWho} />
-        </Field>
-        <Field label="Task">
-          <input list="team-task-templates" value={title} onChange={e => setTitle(e.target.value)} className={fieldCls} />
-          <datalist id="team-task-templates">
-            {TASK_TEMPLATES.map(t => (
-              <option key={t} value={t} />
-            ))}
-          </datalist>
-        </Field>
-        <Field label="Priority">
-          <Sel label="Priority" value={priority} options={PRIORITIES} onChange={v => setPriority(v as Priority)} />
-        </Field>
-        <Field label="SLA">
-          <Sel label="SLA" value={sla} options={SLAS} onChange={setSla} />
-        </Field>
-      </div>
-      {s ? (
-        <p className="mt-4 rounded-xl bg-muted px-3 py-2.5 text-[0.78rem] text-ink-2">
-          {s.name} · {s.role} · {s.shift} shift — currently <b className="text-ink">{s.assigned - s.completed}</b> open of {s.assigned} assigned
-        </p>
-      ) : null}
-      <Err msg={err} />
-      <div className="mt-6 flex justify-between gap-3">
-        <button type="button" onClick={onClose} className={ghostBtn}>
-          Cancel
-        </button>
-        <button type="button" disabled={busy || !who} onClick={submit} className={orangeBtn}>
-          {busy ? 'Assigning…' : 'Assign Task'}
-        </button>
-      </div>
-    </div>
-  );
-}
+export const FieldErr = ({msg}: {msg?: string}) => (msg ? <p className="mt-1 text-[0.72rem] text-red">{msg}</p> : null);
 
-/** One employee's tasks ("Task queue" on Task Priorities & SLA). */
-export function TaskQueueModal({staff, tasks, onClose, onAssign}: {staff: Staff | null; tasks: TeamTask[]; onClose: () => void; onAssign: () => void}) {
-  const mine = staff ? tasks.filter(t => t.owner === staff.name) : [];
+/** One operator's open tasks ("Task queue" on Task Priorities & SLA), from team/tasks?assigneeId. */
+export function TaskQueueModal({warehouseId, op, onClose, onAssign, canAssign}: {warehouseId: string; op: Operator | null; onClose: () => void; onAssign: () => void; canAssign: boolean}) {
   return (
-    <TModal open={!!staff} onClose={onClose} title={staff ? `${staff.name}’s task queue` : ''} subtitle={staff ? `${staff.role} · ${staff.shift} shift · ${staff.assigned} assigned, ${staff.completed} completed today` : ''} wide>
-      {mine.length ? (
-        <TTable head={['Task', 'Stage', 'Priority', 'SLA']} minW={520}>
-          {mine.map(t => (
-            <tr key={t.id}>
-              <TTd className="font-medium">{t.title}</TTd>
-              <TTd>
-                <Tag tone={STAGE_TONE[t.stage]}>{t.stage}</Tag>
-              </TTd>
-              <TTd>
-                <Tag tone={PRIORITY_TONE[t.priority]}>{t.priority}</Tag>
-              </TTd>
-              <TTd>{t.sla}</TTd>
-            </tr>
-          ))}
-        </TTable>
-      ) : (
-        <p className="rounded-xl bg-muted px-4 py-6 text-center text-[0.84rem] text-ink-2">No tasks on the board for {staff?.name} yet.</p>
-      )}
+    <TModal open={!!op} onClose={onClose} title={op ? `${op.name ?? 'Operator'}’s task queue` : ''} subtitle={op ? `${op.roleLabel ?? '—'} · ${op.shift?.name ?? 'No shift'} · ${op.openTasks} open, ${op.completedToday} completed today` : ''} wide>
+      {op ? <QueueRows warehouseId={warehouseId} userId={op.userId} /> : null}
       <div className="mt-5 flex justify-end gap-3">
         <Link href="/team/tasks" className={ghostBtn}>
           Open task board
         </Link>
-        <button type="button" onClick={onAssign} className={orangeBtn}>
-          Assign Task
-        </button>
+        {canAssign ? (
+          <button type="button" onClick={onAssign} className={orangeBtn}>
+            Assign Task
+          </button>
+        ) : null}
       </div>
     </TModal>
+  );
+}
+function QueueRows({warehouseId, userId}: {warehouseId: string; userId: string}) {
+  const res = useLoad(sig => teamRepository.teamTasks({warehouseId, assigneeId: userId, page: 1, limit: 50}, {signal: sig}), [warehouseId, userId]);
+  if (res.status === 'error') return <ApiErrorState error={res.error} onRetry={res.retry} />;
+  if (!res.data) return <p className="py-6 text-center text-[0.84rem] text-ink-3">Loading…</p>;
+  const rows: TeamTaskRow[] = res.data.items;
+  if (!rows.length) return <p className="rounded-xl bg-muted px-4 py-6 text-center text-[0.84rem] text-ink-2">No open tasks.</p>;
+  return (
+    <TTable head={['Task', 'Type', 'Stage', 'Priority', 'Due']} minW={560}>
+      {rows.map(t => (
+        <tr key={t.type + t.taskId}>
+          <TTd className="font-medium">
+            {t.deepLink ? (
+              <Link href={t.deepLink} className="hover:text-brand">
+                {t.title}
+              </Link>
+            ) : (
+              t.title
+            )}
+            <p className="text-[0.7rem] text-ink-3">{t.taskNo}</p>
+          </TTd>
+          <TTd>{TYPE_LABEL[t.type] ?? t.type}</TTd>
+          <TTd>
+            <Tag tone={STAGE_TONE[t.status]}>{STAGE_LABEL[t.status] ?? t.status}</Tag>
+          </TTd>
+          <TTd>
+            <Tag tone={PRIORITY_TONE[t.priority]}>{PRIORITY_LABEL[t.priority] ?? t.priority}</Tag>
+          </TTd>
+          <TTd className={cn(t.slaState === 'OVERDUE' && 'font-semibold text-red')}>{dueText(t.dueAt)}</TTd>
+        </tr>
+      ))}
+    </TTable>
+  );
+}
+
+export const SUBJECT_LABEL: Record<string, string> = {
+  STOCK_ADJUSTMENT: 'Stock adjustment',
+  RECEIVING_VARIANCE: 'Receiving variance',
+  DEBIT_NOTE: 'Debit note',
+  GRN: 'GRN approval',
+  RESTOCK: 'Refill request',
+  WRITE_OFF: 'Write-off',
+  TRANSFER_CLAIM: 'Transfer claim',
+  LABEL_REPRINT: 'Label reprint',
+  PUTAWAY_OVERRIDE: 'Put-away override',
+  GATE_OVERRIDE: 'Weighbridge override',
+};
+export const INBOX_TONE = {PENDING: 'orange', APPROVED: 'green', REJECTED: 'red', CANCELLED: 'grey'} as const;
+
+export function InboxTable({rows}: {rows: ApprovalRow[]}) {
+  return (
+    <TTable head={['Request', 'Type', 'Approver', 'Requested', 'Status', '']} minW={760}>
+      {rows.map(r => (
+        <tr key={r.subject + r.id}>
+          <TTd className="font-medium">
+            {r.title}
+            <p className="text-[0.7rem] text-ink-3">{r.refNo ?? '—'}</p>
+          </TTd>
+          <TTd>{SUBJECT_LABEL[r.subject] ?? humanize(r.subject)}</TTd>
+          <TTd>{r.approverRole ? humanize(r.approverRole) : '—'}</TTd>
+          <TTd>{shortTime(r.requestedAt)}</TTd>
+          <TTd>
+            <Tag tone={INBOX_TONE[r.status]}>{humanize(r.status)}</Tag>
+            {r.decidedAt ? <p className="text-[0.68rem] text-ink-3">{shortTime(r.decidedAt)}</p> : null}
+          </TTd>
+          <TTd>{r.deepLink ? <Link href={r.deepLink} className="inline-flex h-8 items-center rounded-lg border border-line bg-surface px-3 text-[0.78rem] font-semibold shadow-card hover:border-brand hover:text-brand">Open record</Link> : <span className="text-ink-3">—</span>}</TTd>
+        </tr>
+      ))}
+    </TTable>
   );
 }
 

@@ -1,21 +1,17 @@
 'use client';
-import {useEffect, useState} from 'react';
+import Link from 'next/link';
+import {useState} from 'react';
 import {useTheme} from 'next-themes';
 import {Bell, Check, Laptop, Moon, Palette, RotateCcw, Sun, Type, User} from 'lucide-react';
 import {Button, Card, CardHeader} from '@/components/ui/primitives';
 import {ACCENT_OPTIONS, DENSITY_OPTIONS, FONT_OPTIONS, FONT_SIZE_OPTIONS} from '@/constants/theme';
 import {cn, useHydrated} from '@/lib/hooks';
-import {toast, useAuth, useSettings} from '@/store';
-
-const NOTIFY_KEY = 'farmx.wms.notify';
-const NOTIFY_OPTIONS = [
-  {id: 'temp', label: 'Cold-chain temperature excursions', hint: 'Critical — always recommended'},
-  {id: 'gate', label: 'Gate blocks & e-way bill issues'},
-  {id: 'stock', label: 'Low stock & re-order triggers'},
-  {id: 'expiry', label: 'Near-expiry & FEFO warnings'},
-  {id: 'sla', label: 'SLA breaches'},
-  {id: 'digest', label: 'Daily summary email at 07:00'},
-];
+import {useWrite} from '@/components/dashboard/useWrite';
+import {ApiErrorState} from '@/components/ui/ApiStates';
+import {useLoad} from '@/api/useOp';
+import {setupFlowRepository, type NotifPref} from '@/repositories/setup-flow.repository';
+import {toast, useSettings} from '@/store';
+import {useMe} from '@/store/shell';
 
 function Choice({on, onClick, children, className}: {on: boolean; onClick: () => void; children: React.ReactNode; className?: string}) {
   return (
@@ -41,26 +37,8 @@ function Toggle({on, onChange, label}: {on: boolean; onChange: (v: boolean) => v
 export default function SettingsPage() {
   const s = useSettings();
   const {theme, setTheme} = useTheme();
-  const {user, login} = useAuth();
+  const me = useMe();
   const hydrated = useHydrated();
-  const [name, setName] = useState('');
-  const [notify, setNotify] = useState<string[]>(['temp', 'gate', 'stock', 'expiry', 'sla']);
-
-  useEffect(() => {
-    if (user) setName(user.name);
-    try {
-      const saved = JSON.parse(localStorage.getItem(NOTIFY_KEY) ?? 'null');
-      if (Array.isArray(saved)) setNotify(saved);
-    } catch {}
-  }, [user]);
-
-  const setNotifyPersist = (next: string[]) => {
-    setNotify(next);
-    try {
-      localStorage.setItem(NOTIFY_KEY, JSON.stringify(next));
-    } catch {}
-  };
-
   if (!hydrated) return null;
 
   return (
@@ -188,46 +166,71 @@ export default function SettingsPage() {
       <div className="grid gap-5 lg:grid-cols-2">
         <Card>
           <CardHeader title="Profile" icon={<User size={18} />} />
-          <label className="block">
-            <span className="mb-1.5 block text-[0.82rem] font-semibold">Display name</span>
-            <input value={name} onChange={e => setName(e.target.value)} className="h-11 w-full rounded-xl border border-line bg-surface-2 px-3 outline-none focus:border-brand" />
-          </label>
-          <div className="mt-3 grid grid-cols-2 gap-3 text-[0.86rem]">
+          <div className="grid grid-cols-2 gap-3 text-[0.86rem]">
+            <div className="rounded-xl bg-surface-2 p-3">
+              <p className="text-ink-3">Name</p>
+              <p className="truncate font-medium">{me?.user.fullName ?? '—'}</p>
+            </div>
+            <div className="rounded-xl bg-surface-2 p-3">
+              <p className="text-ink-3">Employee code</p>
+              <p className="truncate font-medium">{me?.user.employeeCode ?? '—'}</p>
+            </div>
             <div className="rounded-xl bg-surface-2 p-3">
               <p className="text-ink-3">Email</p>
-              <p className="truncate font-medium">{user?.email}</p>
+              <p className="truncate font-medium">{me?.user.email ?? '—'}</p>
             </div>
             <div className="rounded-xl bg-surface-2 p-3">
               <p className="text-ink-3">Role</p>
-              <p className="font-medium">{user?.role}</p>
+              <p className="font-medium">{me?.user.jobTitle ?? '—'}</p>
             </div>
           </div>
-          <Button
-            className="mt-4"
-            disabled={!name.trim() || name.trim() === user?.name}
-            onClick={() => {
-              if (!user) return;
-              login({...user, name: name.trim(), initials: name.trim()[0]!.toUpperCase()});
-              toast.success('Profile updated');
-            }}>
-            Save profile
-          </Button>
+          <Link href="/account/profile/edit" className="mt-4 inline-flex h-10 items-center rounded-xl bg-brand px-4 text-[0.86rem] font-semibold text-white hover:brightness-105">
+            Edit profile
+          </Link>
         </Card>
-        <Card>
-          <CardHeader title="Alert notifications" subtitle="What appears in the bell and on your phone." icon={<Bell size={18} />} />
-          <div className="divide-y divide-line">
-            {NOTIFY_OPTIONS.map(o => (
-              <div key={o.id} className="flex items-center justify-between gap-3 py-3">
-                <span>
-                  <span className="block font-medium">{o.label}</span>
-                  {o.hint ? <span className="text-[0.78rem] text-ink-3">{o.hint}</span> : null}
-                </span>
-                <Toggle on={notify.includes(o.id)} onChange={v => setNotifyPersist(v ? [...notify, o.id] : notify.filter(x => x !== o.id))} label={o.label} />
-              </div>
-            ))}
-          </div>
-        </Card>
+        <AlertPrefs />
       </div>
     </div>
+  );
+}
+
+/** Push alerts per category (server preferences; in-app is always on). Email / SMS live on My Account → Notifications. */
+function AlertPrefs() {
+  const res = useLoad(sig => setupFlowRepository.notifPrefs({signal: sig}), []);
+  const w = useWrite();
+  const [saving, setSaving] = useState('');
+  const flip = async (p: NotifPref, v: boolean) => {
+    setSaving(p.category);
+    const r = await w.run(k => setupFlowRepository.saveNotifPrefs([{category: p.category, channel: 'PUSH', enabled: v}], k), {success: v ? 'Push alerts on' : 'Push alerts off', reload: res.retry});
+    setSaving('');
+    if (r) res.retry();
+  };
+  return (
+    <Card>
+      <CardHeader title="Alert notifications" subtitle="Push alerts on your devices. In-app alerts are always on." icon={<Bell size={18} />} />
+      {res.status === 'error' && !res.data ? (
+        <ApiErrorState error={res.error} onRetry={res.retry} />
+      ) : (
+        <div className="divide-y divide-line">
+          {(res.data ?? []).map(p => (
+            <div key={p.category} className="flex items-center justify-between gap-3 py-3">
+              <span>
+                <span className="block font-medium">{p.category.charAt(0) + p.category.slice(1).toLowerCase()}</span>
+                {p.mandatory ? <span className="text-[0.78rem] text-ink-3">Always delivered</span> : null}
+              </span>
+              {p.mandatory || w.busy ? (
+                <span className={cn('text-[0.78rem] font-semibold', p.push ? 'text-green' : 'text-ink-3')}>{saving === p.category ? 'Saving…' : p.push ? 'On' : 'Off'}</span>
+              ) : (
+                <Toggle on={p.push} onChange={v => flip(p, v)} label={p.category} />
+              )}
+            </div>
+          ))}
+          {res.data === undefined ? <p className="py-6 text-center text-[0.84rem] text-ink-3">Loading…</p> : null}
+        </div>
+      )}
+      <Link href="/account/notifications" className="mt-3 inline-block text-[0.82rem] font-semibold text-brand hover:underline">
+        Email and SMS preferences
+      </Link>
+    </Card>
   );
 }

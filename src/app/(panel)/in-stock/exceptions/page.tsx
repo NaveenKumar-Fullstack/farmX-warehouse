@@ -1,359 +1,334 @@
 'use client';
-import {useEffect, useMemo, useState} from 'react';
-import {BellPlus, ChevronLeft, ChevronRight, Download, RefreshCw, Search, SlidersHorizontal} from 'lucide-react';
-import {Icon} from '@/components/ui/Icon';
-import {Modal} from '@/components/ui/Modal';
-import {PageHead} from '@/components/ui/PageHead';
-import {Button, EmptyState, ErrorState, PageSkeleton, TONE_SOFT} from '@/components/ui/primitives';
-import {cn, fmt, useResource} from '@/lib/hooks';
-import {warehouseRepository} from '@/repositories/warehouse.repository';
-import {toast} from '@/store';
-import type {ExceptionStatus, ExceptionType, StockException} from '@/types';
+import Link from 'next/link';
+import {useEffect, useState} from 'react';
+import {AlertTriangle, Plus, Search} from 'lucide-react';
+import {useLoad} from '@/api/useOp';
+import {Block, label, nf, pctText, timeText, useDashScope} from '@/components/dashboard/useDash';
+import {useWrite} from '@/components/dashboard/useWrite';
+import {FieldModal, FlowField, fieldCls} from '@/components/gate/FieldModal';
+import {PageNav} from '@/components/stock/PageNav';
+import {StatTile, StockHeader, StockTabs, productHref, recordHref} from '@/components/stock/StockShell';
+import {Modal, ModalClose} from '@/components/ui/Modal';
+import {Button} from '@/components/ui/primitives';
+import {cn} from '@/lib/hooks';
+import {EX_STATUSES, SEVERITIES, STOCK_EXCEPTION_TYPES, exceptionRepository as X, type ExFilter, type StockExType} from '@/repositories/ledger.repository';
+import {stockRepository as S, type ProductRow} from '@/repositories/stock.repository';
+import {useCan} from '@/store/shell';
 
-const PAGE = 4;
-const TYPES: ExceptionType[] = ['Shortage', 'Excess', 'Damage', 'Expiry Risk'];
-const TYPE_STYLE: Record<ExceptionType, {chip: string; dot: string; qty: string}> = {
-  Shortage: {chip: 'bg-red-soft text-[#991b1b] dark:text-red', dot: 'bg-red', qty: 'text-red'},
-  Damage: {chip: 'bg-red-soft text-[#991b1b] dark:text-red', dot: 'bg-red', qty: 'text-red'},
-  Excess: {chip: 'bg-blue-soft text-[#1e3a8a] dark:text-[#9db8ff]', dot: 'bg-blue', qty: 'text-blue'},
-  'Expiry Risk': {chip: 'bg-orange-soft text-[#9a3412] dark:text-orange', dot: 'bg-brand', qty: 'text-brand'},
-};
-const STATUS_DOT: Record<ExceptionStatus, string> = {Open: 'bg-brand', 'Under Review': 'bg-blue', Resolved: 'bg-green'};
-const dmy = (iso: string) => new Date(iso).toLocaleDateString('en-GB', {day: '2-digit', month: 'short', year: 'numeric'});
+const SEV_CLS: Record<string, string> = {CRITICAL: 'bg-red text-white', HIGH: 'bg-red-soft text-red', MEDIUM: 'bg-amber-soft text-amber', LOW: 'bg-muted text-ink-2'};
+const ST_CLS: Record<string, string> = {OPEN: 'bg-orange-soft text-brand', IN_REVIEW: 'bg-blue-soft text-blue', PENDING_APPROVAL: 'bg-amber-soft text-amber', RESOLVED: 'bg-green-soft text-green', CLOSED: 'bg-muted text-ink-2', CANCELLED: 'bg-muted text-ink-3'};
+const sel = 'h-10 rounded-lg border border-line bg-surface px-2.5 text-[0.86rem]';
 
-function ActionDialog({ex, resolutions, onClose, onDone}: {ex: StockException | null; resolutions: string[]; onClose: () => void; onDone: () => void}) {
-  const [resolution, setResolution] = useState('');
-  const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  useEffect(() => {
-    setResolution(ex?.type === 'Damage' || ex?.type === 'Expiry Risk' ? resolutions[1] ?? '' : resolutions[0] ?? '');
-    setNote('');
-    setErr('');
-  }, [ex, resolutions]);
-  if (!ex) return null;
-  const review = ex.status === 'Under Review';
-  const submit = async (status: ExceptionStatus) => {
-    if (status === 'Resolved' && note.trim().length < 5) return setErr('Add a short note for the audit log (5+ characters).');
-    setBusy(true);
-    try {
-      await warehouseRepository.ledger.updateException(ex.id, {status, resolution: status === 'Resolved' ? resolution : undefined, note: note.trim() ? `${ex.note} · ${note.trim()}` : ex.note});
-      toast.success(status === 'Resolved' ? 'Exception resolved' : status === 'Under Review' ? 'Sent for review' : 'Exception reopened', `${ex.id} · ${ex.sku}`);
-      onDone();
-    } catch (e) {
-      toast.error('Could not update', (e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const s = TYPE_STYLE[ex.type];
-  return (
-    <Modal open onClose={onClose} label={review ? 'Review exception' : 'Resolve exception'} className="max-w-md p-6">
-      <div className="flex items-center gap-2">
-        <p className="flex-1 text-[1.15rem] font-semibold">{review ? 'Review' : 'Resolve'} {ex.id}</p>
-        <span className={cn('inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[0.78rem] font-semibold', s.chip)}>
-          <span className={cn('size-1.5 rounded-full', s.dot)} /> {ex.type}
-        </span>
-      </div>
-      <p className="mt-1 text-[0.88rem] text-ink-2">
-        {ex.sku} · {ex.product} · Batch {ex.batch} · Qty <b className={s.qty}>{fmt(ex.qty)}</b>
-      </p>
-      <p className="mt-3 rounded-xl bg-surface-2 p-3 text-[0.88rem]">{ex.note}</p>
-      <label className="mt-4 block">
-        <span className="mb-1.5 block text-[0.86rem] font-semibold">Resolution</span>
-        <select value={resolution} onChange={e => setResolution(e.target.value)} className="h-11 w-full rounded-xl border border-line bg-surface-2 px-3 outline-none focus:border-brand">
-          {resolutions.map(r => (
-            <option key={r}>{r}</option>
-          ))}
-        </select>
-      </label>
-      <label className="mt-3 block">
-        <span className="mb-1.5 block text-[0.86rem] font-semibold">Note</span>
-        <textarea value={note} onChange={e => (setNote(e.target.value.slice(0, 200)), setErr(''))} rows={3} placeholder="e.g. Recounted with supervisor, stock adjusted." className={cn('w-full resize-none rounded-xl border bg-surface-2 p-3 text-[0.9rem] outline-none focus:border-brand', err ? 'border-red' : 'border-line')} />
-        {err ? <span className="text-[0.78rem] text-red">{err}</span> : null}
-      </label>
-      <div className="mt-5 grid grid-cols-2 gap-3">
-        {review ? (
-          <Button variant="outline" disabled={busy} onClick={() => submit('Open')}>
-            Reopen
-          </Button>
-        ) : (
-          <Button variant="outline" disabled={busy} onClick={() => submit('Under Review')}>
-            Send for review
-          </Button>
-        )}
-        <Button loading={busy} onClick={() => submit('Resolved')}>
-          {review ? 'Approve & resolve' : 'Resolve'}
-        </Button>
-      </div>
-    </Modal>
-  );
-}
-
-function RaiseDialog({open, skus, onClose, onDone}: {open: boolean; skus: {sku: string; name: string}[]; onClose: () => void; onDone: () => void}) {
-  const blank = {sku: '', batch: '', type: 'Shortage' as ExceptionType, qty: '', note: ''};
-  const [f, setF] = useState(blank);
-  const [err, setErr] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (open) {
-      setF(blank);
-      setErr({});
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
-  const submit = async () => {
-    const e: Record<string, string> = {};
-    if (!f.sku) e.sku = 'Pick the SKU';
-    if (!/^[A-Z0-9-]{3,12}$/.test(f.batch)) e.batch = 'Enter the batch number';
-    if (!(Number(f.qty) > 0)) e.qty = 'Quantity must be above 0';
-    if (f.note.trim().length < 5) e.note = 'Describe what was found';
-    setErr(e);
-    if (Object.keys(e).length) return;
-    setBusy(true);
-    try {
-      const x = await warehouseRepository.ledger.raiseException({sku: f.sku, product: skus.find(s => s.sku === f.sku)?.name ?? f.sku, batch: f.batch, type: f.type, qty: Math.floor(Number(f.qty)), note: f.note.trim()});
-      toast.success('Exception raised', `${x.id} · ${x.type} ${x.qty}`);
-      onDone();
-    } catch (x) {
-      toast.error('Could not raise exception', (x as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const cls = (k: string) => cn('h-11 w-full rounded-xl border bg-surface-2 px-3 outline-none focus:border-brand', err[k] ? 'border-red' : 'border-line');
-  const E = ({k}: {k: string}) => (err[k] ? <span className="text-[0.76rem] text-red">{err[k]}</span> : null);
-  return (
-    <Modal open={open} onClose={onClose} label="Raise new exception" className="max-w-md p-6">
-      <p className="text-[1.15rem] font-semibold">Raise New Exception</p>
-      <div className="mt-4 space-y-3">
-        <label className="block">
-          <span className="mb-1.5 block text-[0.86rem] font-semibold">SKU / product</span>
-          <select value={f.sku} onChange={e => setF({...f, sku: e.target.value})} className={cls('sku')}>
-            <option value="">Select SKU…</option>
-            {skus.map(s => (
-              <option key={s.sku} value={s.sku}>
-                {s.sku} — {s.name}
-              </option>
-            ))}
-          </select>
-          <E k="sku" />
-        </label>
-        <div className="grid grid-cols-2 gap-3">
-          <label className="block">
-            <span className="mb-1.5 block text-[0.86rem] font-semibold">Batch no.</span>
-            <input value={f.batch} onChange={e => setF({...f, batch: e.target.value.toUpperCase()})} placeholder="B24001" className={cls('batch')} />
-            <E k="batch" />
-          </label>
-          <label className="block">
-            <span className="mb-1.5 block text-[0.86rem] font-semibold">Quantity</span>
-            <input type="number" min={1} value={f.qty} onChange={e => setF({...f, qty: e.target.value})} className={cls('qty')} />
-            <E k="qty" />
-          </label>
-        </div>
-        <div>
-          <span className="mb-1.5 block text-[0.86rem] font-semibold">Exception type</span>
-          <div className="grid grid-cols-2 gap-2">
-            {TYPES.map(t => (
-              <button key={t} onClick={() => setF({...f, type: t})} aria-pressed={f.type === t} className={cn('h-10 rounded-xl border text-[0.86rem] font-semibold', f.type === t ? 'border-brand bg-brand-soft text-brand' : 'border-line')}>
-                {t}
-              </button>
-            ))}
-          </div>
-        </div>
-        <label className="block">
-          <span className="mb-1.5 block text-[0.86rem] font-semibold">What was found</span>
-          <textarea value={f.note} onChange={e => setF({...f, note: e.target.value.slice(0, 200)})} rows={3} className={cn('w-full resize-none rounded-xl border bg-surface-2 p-3 outline-none focus:border-brand', err.note ? 'border-red' : 'border-line')} />
-          <E k="note" />
-        </label>
-      </div>
-      <div className="mt-5 grid grid-cols-2 gap-3">
-        <Button variant="outline" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button loading={busy} onClick={submit}>
-          Raise exception
-        </Button>
-      </div>
-    </Modal>
-  );
-}
-
+/** Stock Exceptions: the exceptions register (fulfilment/exceptions, needs fulfilment.view) with KPI tabs, filters, detail and Raise. */
 export default function StockExceptionsPage() {
-  const res = useResource(warehouseRepository.ledger.exceptions);
-  const [tab, setTab] = useState<'all' | ExceptionType>('all');
+  const can = useCan();
+  const {warehouseId} = useDashScope();
+  const [f, setF] = useState<ExFilter>({});
   const [q, setQ] = useState('');
-  const [status, setStatus] = useState<'all' | ExceptionStatus>('all');
-  const [filters, setFilters] = useState(false);
   const [page, setPage] = useState(1);
-  const [act, setAct] = useState<StockException | null>(null);
+  const [limit, setLimit] = useState(20);
+  const [tick, setTick] = useState(0);
+  const [view, setView] = useState<string | null>(null);
   const [raise, setRaise] = useState(false);
-  const d = res.data;
-
-  useEffect(() => setPage(1), [tab, q, status]);
-  const all = useMemo(() => d?.rows ?? [], [d]);
-  const rows = useMemo(() => {
-    const n = q.trim().toLowerCase();
-    return all.filter(e => (tab === 'all' || e.type === tab) && (status === 'all' || e.status === status) && (!n || `${e.sku} ${e.product} ${e.batch}`.toLowerCase().includes(n)));
-  }, [all, tab, q, status]);
-  if (res.status === 'error' && !d) return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d) return <PageSkeleton />;
-  const active = all.filter(e => e.status !== 'Resolved');
-  const pages = Math.max(1, Math.ceil(rows.length / PAGE));
-  const shown = rows.slice((page - 1) * PAGE, page * PAGE);
-  const tabs: {id: 'all' | ExceptionType; label: string; n: number}[] = [{id: 'all', label: 'All', n: active.length}, ...TYPES.map(t => ({id: t, label: t, n: active.filter(e => e.type === t).length}))];
-
-  const exportLog = () => {
-    const csv = [['ID', 'SKU', 'Product', 'Batch', 'Type', 'Qty', 'Raised on', 'Status', 'Resolution', 'Note'], ...all.map(e => [e.id, e.sku, e.product, e.batch, e.type, e.qty, e.raisedOn, e.status, e.resolution ?? '', e.note])].map(l => l.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
-    const url = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
-    Object.assign(document.createElement('a'), {href: url, download: 'farmx-stock-exceptions.csv'}).click();
-    URL.revokeObjectURL(url);
-    toast.success('Exception log exported', `${all.length} entries`);
-  };
+  useEffect(() => {
+    const t = setTimeout(() => setF(x => ({...x, q: q.trim() || undefined})), 300);
+    return () => clearTimeout(t);
+  }, [q]);
+  useEffect(() => setPage(1), [f, warehouseId]);
+  const allowed = can('fulfilment.view');
+  const kpis = useLoad(sig => (allowed ? X.kpis(warehouseId, {signal: sig}) : Promise.resolve(null)), [warehouseId, tick, allowed]);
+  const res = useLoad(sig => (allowed ? X.list({...f, warehouseId}, page, limit, {signal: sig}) : Promise.resolve(null)), [JSON.stringify(f), warehouseId, page, limit, tick, allowed]);
+  const k = kpis.data;
+  const v = (n: number | undefined) => (kpis.status === 'loading' ? '…' : nf(n));
+  const pickTab = (key: string) => setF(x => ({...x, status: (EX_STATUSES as readonly string[]).includes(key) ? key : undefined, type: (STOCK_EXCEPTION_TYPES as readonly string[]).includes(key) ? key : undefined}));
+  const activeTab = f.status ?? f.type ?? 'ALL';
 
   return (
     <div className="rise space-y-5">
-      <PageHead back={{href: '/in-stock/products', label: 'Back to product details'}} title="Stock Exceptions" badge={<span className="rounded-full bg-red-soft px-2.5 py-0.5 text-[0.78rem] font-semibold text-[#991b1b] dark:text-red">{active.length} Active Discrepancies</span>}>
-        <div className="flex gap-2">
-          <button onClick={exportLog} className="inline-flex h-10 items-center gap-2 rounded-lg bg-blue-soft px-3.5 text-[0.88rem] font-semibold hover:brightness-95">
-            <Download size={16} /> Export Log
-          </button>
-          <Button onClick={() => setRaise(true)}>
-            <BellPlus size={16} /> Raise New Exception
-          </Button>
-        </div>
-      </PageHead>
+      <StockHeader
+        crumb="Stock Exceptions"
+        title="Stock Exceptions"
+        badge="W4.12"
+        subtitle="Damage, quality, temperature, scan and ownership issues raised against stock."
+        action={
+          can('inventory.exception_raise') ? (
+            <Button onClick={() => setRaise(true)}>
+              <Plus size={16} /> Raise exception
+            </Button>
+          ) : null
+        }
+      />
+      <StockTabs />
+      {!allowed ? (
+        <p className="rounded-2xl border border-line bg-surface px-5 py-10 text-center text-ink-2 shadow-card">The exceptions register needs the “View fulfilment” permission. You can still raise an exception if your role allows it.</p>
+      ) : (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+            <StatTile label="Open" value={v(k?.open)} hint="Not yet resolved" color="orange" />
+            <StatTile label="Critical" value={v(k?.critical)} hint="Severity critical" color="red" />
+            <StatTile label="Overdue" value={v(k?.overdue)} hint="Past SLA" color="red" />
+            <StatTile label="Pending approval" value={v(k?.pendingApproval)} hint="Awaiting a decision" color="blue" />
+            <StatTile label="Resolved within SLA" value={kpis.status === 'loading' ? '…' : pctText(k?.resolvedWithinSlaPct)} hint={k?.asOf ? `As of ${timeText(k.asOf)}` : ''} color="green" />
+          </div>
 
-      <section className="rounded-2xl border border-line bg-surface p-4 shadow-card sm:p-5">
-        <div role="tablist" className="no-scrollbar flex gap-2 overflow-x-auto">
-          {tabs.map(t => (
-            <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)} className={cn('inline-flex h-10 shrink-0 items-center gap-2 rounded-lg px-4 text-[0.9rem] font-semibold transition', tab === t.id ? 'brand-gradient text-white' : 'bg-surface-2 text-ink-2 hover:text-ink')}>
-              {t.label}
-              <span className={cn('rounded-full px-1.5 text-[0.74rem]', tab === t.id ? 'bg-white/25' : 'text-ink-3')}>{t.n}</span>
-            </button>
-          ))}
-        </div>
-        <div className="mt-5 flex flex-wrap items-center gap-2">
-          <label className="flex h-11 min-w-0 flex-[1_1_260px] items-center gap-3 rounded-xl bg-surface-2 px-4 sm:max-w-md">
-            <Search size={17} className="text-ink-2" />
-            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search by SKU or Product..." aria-label="Search exceptions" className="min-w-0 flex-1 bg-transparent text-[0.9rem] outline-none" />
-          </label>
-          <span className="flex-1" />
-          <div className="relative">
-            <button onClick={() => setFilters(v => !v)} aria-expanded={filters} className="inline-flex h-10 items-center gap-2 rounded-xl bg-blue-soft/70 px-3.5 text-[0.88rem] font-semibold">
-              <SlidersHorizontal size={16} /> Filters {status !== 'all' ? <span className="size-2 rounded-full bg-brand" /> : null}
-            </button>
-            {filters ? (
-              <div className="pop-in absolute right-0 z-20 mt-2 w-52 rounded-2xl border border-line bg-surface p-2 shadow-pop">
-                <p className="px-2 py-1 text-[0.72rem] font-semibold tracking-wider text-ink-3 uppercase">Status</p>
-                {(['all', 'Open', 'Under Review', 'Resolved'] as const).map(s => (
-                  <button key={s} onClick={() => (setStatus(s), setFilters(false))} className={cn('flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[0.88rem] hover:bg-muted', status === s && 'font-semibold text-brand')}>
-                    {s !== 'all' ? <span className={cn('size-2 rounded-full', STATUS_DOT[s])} /> : null}
-                    {s === 'all' ? 'All statuses' : s}
+          <section className="overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
+            <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
+              <div role="tablist" className="no-scrollbar flex flex-1 gap-1 overflow-x-auto">
+                {[{key: 'ALL', label: 'All', count: undefined as number | undefined}, ...(k?.tabs ?? [])].map(t => (
+                  <button key={t.key} role="tab" aria-selected={activeTab === t.key} onClick={() => pickTab(t.key)} className={cn('shrink-0 rounded-lg px-3.5 py-2 text-[0.88rem] font-medium', activeTab === t.key ? 'brand-gradient text-white' : 'text-ink-2 hover:bg-muted')}>
+                    {t.label}
+                    {t.count !== undefined ? <span className="ml-1.5 opacity-75">{nf(t.count)}</span> : null}
                   </button>
                 ))}
               </div>
-            ) : null}
-          </div>
-          <button onClick={() => (res.retry(), toast.info('Exceptions refreshed'))} aria-label="Refresh" className="grid size-10 place-items-center rounded-xl bg-blue-soft/70">
-            <RefreshCw size={16} className={cn(res.status === 'loading' && 'animate-spin')} />
-          </button>
-        </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+              <label className="flex h-10 min-w-[240px] flex-1 items-center gap-2 rounded-lg border border-line px-3 sm:max-w-sm">
+                <Search size={15} className="text-ink-3" />
+                <input value={q} onChange={e => setQ(e.target.value)} placeholder="Exception no., SKU, title" aria-label="Search exceptions" className="min-w-0 flex-1 bg-transparent text-[0.88rem] outline-none" />
+              </label>
+              <select value={f.type ?? ''} onChange={e => setF({...f, type: e.target.value || undefined})} aria-label="Type" className={sel}>
+                <option value="">All types</option>
+                {STOCK_EXCEPTION_TYPES.map(t => (
+                  <option key={t} value={t}>
+                    {label(t)}
+                  </option>
+                ))}
+              </select>
+              <select value={f.status ?? ''} onChange={e => setF({...f, status: e.target.value || undefined})} aria-label="Status" className={sel}>
+                <option value="">All statuses</option>
+                {EX_STATUSES.map(s => (
+                  <option key={s} value={s}>
+                    {label(s)}
+                  </option>
+                ))}
+              </select>
+              <select value={f.severity ?? ''} onChange={e => setF({...f, severity: e.target.value || undefined})} aria-label="Severity" className={sel}>
+                <option value="">Any severity</option>
+                {SEVERITIES.map(s => (
+                  <option key={s} value={s}>
+                    {label(s)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Block s={res} h="h-64" className="m-4">
+              {d =>
+                d ? (
+                  <>
+                    <div className="thin-scroll overflow-x-auto">
+                      <table className="w-full min-w-[980px] text-left text-[0.9rem]">
+                        <thead className="bg-surface-2 text-[0.74rem] font-semibold tracking-[0.04em] text-ink-2 uppercase">
+                          <tr>
+                            {['Exception', 'Type', 'Product', 'Warehouse / location', 'Impacted', 'Severity', 'Status', 'SLA', ''].map(x => (
+                              <th key={x} className="px-3 py-3.5">
+                                {x}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-line">
+                          {d.items.map(e => (
+                            <tr key={e.id} className="hover:bg-surface-2">
+                              <td className="px-3 py-3">
+                                <p className="font-mono text-[0.84rem] font-semibold">{e.exNo}</p>
+                                <p className="max-w-[240px] truncate text-[0.8rem] text-ink-2">{e.title}</p>
+                              </td>
+                              <td className="px-3 py-3">{e.typeLabel}</td>
+                              <td className="px-3 py-3">
+                                {e.variantId ? (
+                                  <Link href={productHref(e.variantId)} className="hover:text-brand">
+                                    {e.productName ?? e.sku}
+                                  </Link>
+                                ) : (
+                                  '—'
+                                )}
+                              </td>
+                              <td className="px-3 py-3">
+                                {e.warehouse.code ?? e.warehouse.name}
+                                {e.reportedLocation ? <span className="text-ink-3"> · {e.reportedLocation}</span> : null}
+                              </td>
+                              <td className="px-3 py-3">{nf(e.impactedQty)}</td>
+                              <td className="px-3 py-3">
+                                <span className={cn('rounded px-1.5 py-0.5 text-[0.74rem] font-semibold', SEV_CLS[e.severity])}>{label(e.severity)}</span>
+                              </td>
+                              <td className="px-3 py-3">
+                                <span className={cn('rounded px-1.5 py-0.5 text-[0.74rem] font-semibold', ST_CLS[e.status])}>{label(e.status)}</span>
+                              </td>
+                              <td className={cn('px-3 py-3 text-[0.84rem]', e.overdue && 'font-semibold text-red')}>{e.slaDueAt ? `${e.overdue ? 'Overdue · ' : ''}${timeText(e.slaDueAt)}` : '—'}</td>
+                              <td className="px-3 py-3">
+                                <button type="button" onClick={() => setView(e.id)} className="font-semibold text-brand hover:underline">
+                                  View
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                          {!d.items.length ? (
+                            <tr>
+                              <td colSpan={9} className="py-14 text-center text-ink-2">
+                                No exceptions here.
+                              </td>
+                            </tr>
+                          ) : null}
+                        </tbody>
+                      </table>
+                    </div>
+                    <PageNav meta={d.meta} page={page} limit={limit} rows={d.items.length} onPage={setPage} onLimit={setLimit} />
+                  </>
+                ) : null
+              }
+            </Block>
+          </section>
+        </>
+      )}
+      <ExceptionDetailModal id={view} onClose={() => setView(null)} />
+      {raise ? <RaiseModal onClose={() => setRaise(false)} onDone={() => (setRaise(false), setTick(t => t + 1))} /> : null}
+    </div>
+  );
+}
 
-        {shown.length ? (
-          <div className="thin-scroll mt-4 overflow-x-auto">
-            <table className="w-full min-w-[880px] text-left text-[0.9rem]">
-              <thead className="bg-table-head text-[0.76rem] font-semibold tracking-[0.05em] text-ink-2 uppercase">
-                <tr>
-                  <th className="px-4 py-3 text-center">#</th>
-                  <th className="px-4 py-3">SKU / Product</th>
-                  <th className="px-4 py-3">Batch No.</th>
-                  <th className="px-4 py-3">Exception Type</th>
-                  <th className="px-4 py-3 text-right">Qty</th>
-                  <th className="px-4 py-3">Raised On</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-center">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {shown.map((e, i) => {
-                  const s = TYPE_STYLE[e.type];
-                  return (
-                    <tr key={e.id} className="hover:bg-surface-2">
-                      <td className="px-4 py-3.5 text-center text-ink-2">{(page - 1) * PAGE + i + 1}</td>
-                      <td className="px-4 py-3.5">
-                        <span className="block text-[1rem] font-semibold">{e.sku}</span>
-                        <span className="text-[0.82rem] text-ink-2">{e.product}</span>
-                      </td>
-                      <td className="px-4 py-3.5 font-medium">{e.batch}</td>
-                      <td className="px-4 py-3.5">
-                        <span className={cn('inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[0.78rem] font-semibold', s.chip)}>
-                          <span className={cn('size-1.5 rounded-full', s.dot)} /> {e.type}
-                        </span>
-                      </td>
-                      <td className={cn('px-4 py-3.5 text-right font-bold', s.qty)}>{fmt(e.qty)}</td>
-                      <td className="px-4 py-3.5 text-ink-2">{dmy(e.raisedOn)}</td>
-                      <td className="px-4 py-3.5">
-                        <span className="inline-flex items-center gap-1.5 rounded-md bg-surface-2 px-2 py-0.5 text-[0.8rem] font-semibold">
-                          <span className={cn('size-1.5 rounded-full', STATUS_DOT[e.status])} /> {e.status}
-                        </span>
-                        {e.resolution ? <span className="mt-0.5 block max-w-44 truncate text-[0.74rem] text-ink-3">{e.resolution}</span> : null}
-                      </td>
-                      <td className="px-4 py-3.5 text-center">
-                        {e.status === 'Resolved' ? (
-                          <span className="text-[0.84rem] font-semibold text-green">Closed</span>
-                        ) : (
-                          <button onClick={() => setAct(e)} className="brand-gradient h-8 rounded-md px-3 text-[0.84rem] font-semibold text-white hover:brightness-105">
-                            {e.status === 'Under Review' ? 'Review' : 'Resolve'}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+function ExceptionDetailModal({id, onClose}: {id: string | null; onClose: () => void}) {
+  return (
+    <Modal open={!!id} onClose={onClose} label="Exception" className="max-w-lg p-6">
+      {id ? <ExBody id={id} onClose={onClose} /> : null}
+    </Modal>
+  );
+}
+function ExBody({id, onClose}: {id: string; onClose: () => void}) {
+  const res = useLoad(sig => X.get(id, {signal: sig}), [id]);
+  return (
+    <Block s={res} h="h-60">
+      {e => (
+        <>
+          <div className="flex items-start gap-3">
+            <span className="grid size-10 place-items-center rounded-xl bg-red-soft text-red">
+              <AlertTriangle size={18} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[1.15rem] font-semibold">{e.exNo}</p>
+              <p className="text-[0.86rem] text-ink-2">{e.title}</p>
+            </div>
+            <ModalClose onClick={onClose} />
+          </div>
+          <dl className="mt-4 space-y-2 text-[0.86rem]">
+            {(
+              [
+                ['Type', `${e.typeLabel}${e.cause ? ` · ${e.cause}` : ''}`],
+                ['Severity / status', `${label(e.severity)} · ${label(e.status)}`],
+                ['Product', e.productName ?? e.sku ?? '—'],
+                ['Quantity', `impacted ${nf(e.impactedQty)} · required ${nf(e.requiredQty)} · available ${nf(e.availableQty)}`],
+                ['Location', `${e.warehouse.name ?? e.warehouse.code ?? '—'}${e.reportedLocation ? ` · ${e.reportedLocation}` : ''}`],
+                ['Raised', timeText(e.createdAt)],
+                ['SLA', e.slaDueAt ? `${timeText(e.slaDueAt)}${e.slaMinutesLeft !== null ? ` · ${e.slaMinutesLeft} min left` : ''}` : '—'],
+                ['Resolved', e.resolvedAt ? timeText(e.resolvedAt) : '—'],
+                ['Root cause', e.investigation?.rootCauseCode ? label(e.investigation.rootCauseCode) : '—'],
+                ['Corrective action', e.investigation?.correctiveAction ?? '—'],
+              ] as const
+            ).map(([kk, v]) => (
+              <div key={kk} className="flex justify-between gap-3 border-b border-line pb-1.5">
+                <dt className="text-ink-2">{kk}</dt>
+                <dd className="text-right font-semibold">{v}</dd>
+              </div>
+            ))}
+          </dl>
+          {e.links.length ? (
+            <p className="mt-3 text-[0.82rem] text-ink-2">
+              Linked: {e.links.map(l => l.label ?? `${label(l.refType)} ${l.refId.slice(0, 8)}`).join(' · ')}
+            </p>
+          ) : null}
+          <div className="mt-5 flex justify-end gap-2">
+            {e.batchId ? (
+              <Button variant="outline" href={recordHref(e.batchId)}>
+                Open batch
+              </Button>
+            ) : null}
+            <Button href={`/fulfilment/exceptions?q=${encodeURIComponent(e.exNo)}`}>Work it in fulfilment</Button>
+          </div>
+        </>
+      )}
+    </Block>
+  );
+}
+
+function RaiseModal({onClose, onDone}: {onClose: () => void; onDone: () => void}) {
+  const {warehouseId} = useDashScope();
+  const [type, setType] = useState<StockExType>('DAMAGE');
+  const [severity, setSeverity] = useState<string>('MEDIUM');
+  const [title, setTitle] = useState('');
+  const [text, setText] = useState('');
+  const [product, setProduct] = useState<ProductRow | null>(null);
+  const [qty, setQty] = useState('');
+  const [loc, setLoc] = useState('');
+  const write = useWrite();
+  const found = useLoad(sig => (text.trim().length >= 2 && !product ? S.search(text.trim(), warehouseId, {signal: sig}) : Promise.resolve([] as ProductRow[])), [text, product, warehouseId]);
+  const save = async () => {
+    const errs: Record<string, string> = {};
+    if (!warehouseId) errs.warehouseId = 'Pick a warehouse in the header.';
+    if (title.trim().length < 5) errs.title = 'Describe the issue (5+ characters).';
+    if (qty && Number(qty) < 1) errs.qty = 'Quantity must be 1 or more.';
+    if (Object.keys(errs).length) return write.setFieldErrors(errs);
+    const r = await write.run(
+      key => X.raise({type, severity, warehouseId: warehouseId!, variantId: product?.variantId, impactedQty: qty ? Number(qty) : undefined, reportedLocation: loc.trim() || undefined, title: title.trim()}, key),
+      {success: 'Exception raised'},
+    );
+    if (r) onDone();
+  };
+  return (
+    <FieldModal open title="Raise stock exception" sub="Goes to the exceptions register with an SLA by severity." primary="Raise exception" onPrimary={save} onClose={onClose} busy={write.busy} error={Object.values(write.fieldErrors).join(' · ')} tone="red">
+      <FlowField label="Type" required>
+        <select value={type} onChange={e => setType(e.target.value as StockExType)} className={fieldCls} aria-label="Type">
+          {STOCK_EXCEPTION_TYPES.map(t => (
+            <option key={t} value={t}>
+              {label(t)}
+            </option>
+          ))}
+        </select>
+      </FlowField>
+      <FlowField label="Severity">
+        <select value={severity} onChange={e => setSeverity(e.target.value)} className={fieldCls} aria-label="Severity">
+          {SEVERITIES.map(s => (
+            <option key={s} value={s}>
+              {label(s)}
+            </option>
+          ))}
+        </select>
+      </FlowField>
+      <FlowField label="What happened" required>
+        <input value={title} onChange={e => setTitle(e.target.value.slice(0, 200))} className={fieldCls} aria-label="What happened" />
+      </FlowField>
+      <FlowField label="Product">
+        {product ? (
+          <div className="flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-[0.9rem]">
+            <span className="flex-1">
+              {product.name} <span className="font-mono text-ink-3">{product.sku}</span>
+            </span>
+            <button type="button" onClick={() => (setProduct(null), setText(''))} className="text-[0.84rem] font-semibold text-brand">
+              Change
+            </button>
           </div>
         ) : (
-          <EmptyState title="No exceptions here" body="Change the tab, search or status filter." />
+          <>
+            <input value={text} onChange={e => setText(e.target.value)} placeholder="Optional · SKU or name" className={fieldCls} aria-label="Product" />
+            {(found.data ?? []).length ? (
+              <ul className="mt-1 max-h-40 overflow-y-auto rounded-lg border border-line">
+                {found.data!.map(p => (
+                  <li key={p.variantId}>
+                    <button type="button" onClick={() => setProduct(p)} className="w-full px-3 py-2 text-left text-[0.86rem] hover:bg-muted">
+                      {p.name} <span className="font-mono text-ink-3">{p.sku}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </>
         )}
-
-        <div className="mt-4 flex flex-wrap items-center gap-3 text-[0.86rem]">
-          <p className="flex-1 text-ink-2">
-            Showing <b className="text-ink">{shown.length}</b> of <b className="text-ink">{rows.length}</b> exceptions
-          </p>
-          <nav aria-label="Pages" className="flex items-center gap-1.5">
-            <button disabled={page === 1} onClick={() => setPage(p => p - 1)} aria-label="Previous page" className="grid size-8 place-items-center rounded-lg bg-surface-2 disabled:opacity-40">
-              <ChevronLeft size={15} />
-            </button>
-            {Array.from({length: pages}, (_, k) => k + 1).map(n => (
-              <button key={n} onClick={() => setPage(n)} aria-current={page === n ? 'page' : undefined} className={cn('grid size-8 place-items-center rounded-lg font-semibold', page === n ? 'brand-gradient text-white' : 'text-ink-2 hover:bg-muted')}>
-                {n}
-              </button>
-            ))}
-            <button disabled={page === pages} onClick={() => setPage(p => p + 1)} aria-label="Next page" className="grid size-8 place-items-center rounded-lg bg-blue-soft disabled:opacity-40">
-              <ChevronRight size={15} />
-            </button>
-          </nav>
-        </div>
-      </section>
-
-      <div className="grid gap-4 md:grid-cols-3">
-        {d.insights.map(c => (
-          <div key={c.id} className="flex items-start gap-3 rounded-2xl border border-line bg-surface p-4 shadow-card">
-            <span className={cn('grid size-11 shrink-0 place-items-center rounded-xl', TONE_SOFT[c.tone])}>
-              <Icon name={c.icon} size={20} />
-            </span>
-            <span>
-              <span className="block text-[1.05rem] font-semibold">{c.title}</span>
-              <span className="text-[0.86rem] text-ink-2">{c.body}</span>
-            </span>
-          </div>
-        ))}
-      </div>
-
-      {act ? <ActionDialog ex={act} resolutions={d.resolutions} onClose={() => setAct(null)} onDone={() => (setAct(null), res.retry())} /> : null}
-      <RaiseDialog open={raise} skus={d.skus} onClose={() => setRaise(false)} onDone={() => (setRaise(false), res.retry())} />
-    </div>
+      </FlowField>
+      <FlowField label="Impacted quantity">
+        <input inputMode="numeric" value={qty} onChange={e => setQty(e.target.value.replace(/\D/g, ''))} className={fieldCls} aria-label="Impacted quantity" />
+      </FlowField>
+      <FlowField label="Location">
+        <input value={loc} onChange={e => setLoc(e.target.value.slice(0, 120))} placeholder="Bin or area" className={fieldCls} aria-label="Location" />
+      </FlowField>
+    </FieldModal>
   );
 }

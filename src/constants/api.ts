@@ -1,10 +1,24 @@
-/** Backend switch + every endpoint the panel will call. TODO(backend): confirm paths. */
-export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? '').replace(/\/+$/, '');
-export const isMockMode = () => !API_BASE_URL;
+/**
+ * Legacy mock switch + placeholder paths.
+ *
+ * The real data layer is `src/api` (client, op keys from `npm run gen:api`). The gateway URL
+ * (NEXT_PUBLIC_API_BASE_URL) is only used by next.config.ts to proxy `/v1/*`.
+ */
 
+/** @deprecated Calls are same-origin (`/v1/*`, proxied). Prompt 16 deletes this. */
+export const API_BASE_URL = '';
+
+/**
+ * @deprecated Pages that still read mocks. Mocks stay ON until each module prompt rewires its
+ * pages; set NEXT_PUBLIC_WMS_MOCKS=0 to see which pages still depend on them. Prompt 16 deletes this.
+ */
+export const isMockMode = () => process.env.NEXT_PUBLIC_WMS_MOCKS !== '0';
+
+/**
+ * @deprecated Placeholder paths; most do not exist in the backend. Use contract op keys
+ * (`callOp('GET /v1/wms/…')`). Prompt 16 deletes this.
+ */
 export const ENDPOINTS = {
-  LOGIN: '/wms/auth/login',
-  SIGNUP: '/wms/auth/signup',
   WAREHOUSES: '/wms/warehouses',
   OVERVIEW: '/wms/dashboard/overview',
   STOCK: '/wms/dashboard/stock',

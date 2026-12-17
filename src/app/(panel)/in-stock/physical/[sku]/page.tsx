@@ -1,64 +1,60 @@
 'use client';
 import Link from 'next/link';
 import {useParams} from 'next/navigation';
-import {useState, type ReactNode} from 'react';
-import {ArrowLeftRight, ArrowRight, Box, Download, FileText, Layers, MapPin, ScanLine, ShieldCheck, Square, BarChart3} from 'lucide-react';
-import {ColorDonut} from '@/components/charts';
-import {InvBtn, InvHeader, Pill} from '@/components/inventory/InvKit';
-import {AssetImage} from '@/components/ui/AssetImage';
-import {Modal, ModalClose} from '@/components/ui/Modal';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, fmt, useResource} from '@/lib/hooks';
-import {downloadCsv, inventoryStockRepository} from '@/repositories/inventory-stock.repository';
+import {useState} from 'react';
+import {Download, MapPin, Pencil, ScanLine} from 'lucide-react';
+import {saveFile} from '@/api/download';
+import {errorMessage} from '@/api/errors';
+import {useLoad} from '@/api/useOp';
+import {Block, label, nf, timeText, useDashScope} from '@/components/dashboard/useDash';
+import {useWrite} from '@/components/dashboard/useWrite';
+import {FieldModal, FlowField, fieldCls} from '@/components/gate/FieldModal';
+import {InvCard, InvHeader, InvKpi, InvTable, InvTabs, KV, Pill, Td} from '@/components/inventory/InvKit';
+import {productHref, recordHref} from '@/components/stock/StockShell';
+import {resolveVariant, stockRepository as S, type Quality, type Threshold} from '@/repositories/stock.repository';
 import {toast} from '@/store';
+import {useCan} from '@/store/shell';
+import type {StatusTone} from '@/types';
 
+const QC_TONE: Record<Quality, StatusTone> = {RELEASED: 'green', PARTIALLY_HOLD: 'amber', ON_HOLD: 'red', EMPTY: 'grey'};
 const iconBtn = 'grid size-10 place-items-center rounded-xl border border-line bg-surface text-ink-2 shadow-card hover:border-brand hover:text-brand';
-const card = 'rounded-[18px] border border-line bg-surface shadow-card';
 
-function Row({k, v, className}: {k: ReactNode; v: ReactNode; className?: string}) {
-  return (
-    <div className={cn('flex items-center justify-between gap-4 border-b border-line py-4 text-[0.9rem] last:border-0', className)}>
-      <span className="text-ink-2">{k}</span>
-      <span className="text-right font-semibold">{v}</span>
-    </div>
-  );
-}
-
-function CardHead({icon, title, action}: {icon: ReactNode; title: string; action?: ReactNode}) {
-  return (
-    <div className="flex items-center gap-2">
-      <span className="text-brand">{icon}</span>
-      <h2 className="flex-1 text-[1.05rem] font-semibold">{title}</h2>
-      {action}
-    </div>
-  );
-}
-
+/** 03.03 Physical Stock Detail for one SKU (the route segment is a variantId; a SKU also resolves). */
 export default function PhysicalStockDetailPage() {
   const {sku} = useParams<{sku: string}>();
-  const res = useResource(() => inventoryStockRepository.physicalItem(sku), [sku]);
-  const d = res.data;
-  const [qcOpen, setQcOpen] = useState(false);
+  const raw = decodeURIComponent(sku);
+  const v = useLoad(sig => resolveVariant(raw, {signal: sig}), [raw]);
+  return (
+    <Block s={v} h="h-96">
+      {id => (id ? <Detail variantId={id} /> : <p className="rounded-xl bg-muted px-4 py-10 text-center text-ink-3">No product found for “{raw}”.</p>)}
+    </Block>
+  );
+}
 
-  if (res.status === 'error' && !d) return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d) return <PageSkeleton />;
-
-  const variance = d.physical - d.accounting;
-  const pct = ((variance / d.accounting) * 100).toFixed(2);
-  const signed = (n: number) => (n > 0 ? `+${fmt(n)}` : fmt(n));
-  const download = () => {
-    downloadCsv(`physical-stock-${d.sku}.csv`, [
-      ['Field', 'Value'],
-      ['SKU', d.sku],
-      ['Item', d.name],
-      ['Physical stock', `${d.physical} ${d.uom}`],
-      ['Accounting stock', `${d.accounting} ${d.uom}`],
-      ['Variance', `${variance} ${d.uom}`],
-      ...d.breakdown.map(b => [b.label, `${b.value} ${d.uom}`]),
-      ['Location', `${d.location.warehouse} / ${d.location.zone} / ${d.location.aisle} / ${d.location.rack} / ${d.location.bin}`],
-      ...d.batches.map(b => [`Batch ${b.batch}`, `${b.qty} ${d.uom} · exp ${b.expiry}`]),
-    ]);
-    toast.success('Downloaded', `Stock detail for ${d.sku} saved as CSV.`);
+function Detail({variantId}: {variantId: string}) {
+  const {warehouseId} = useDashScope();
+  const can = useCan();
+  const [tick, setTick] = useState(0);
+  const [edit, setEdit] = useState<Threshold | null>(null);
+  const [busy, setBusy] = useState(false);
+  const head = useLoad(sig => S.product(variantId, {signal: sig}), [variantId]);
+  const kpis = useLoad(sig => S.productKpis(variantId, warehouseId, {signal: sig}), [variantId, warehouseId]);
+  const batches = useLoad(sig => S.productBatches(variantId, warehouseId, {signal: sig}), [variantId, warehouseId]);
+  const counts = useLoad(sig => S.counts(variantId, warehouseId, 20, {signal: sig}), [variantId, warehouseId]);
+  const threshold = useLoad(sig => (warehouseId ? S.threshold(warehouseId, variantId, {signal: sig}) : Promise.resolve(null)), [variantId, warehouseId, tick]);
+  const p = head.data;
+  const k = kpis.data;
+  const accounting = k && k.unposted !== undefined ? k.onHand - k.unposted : undefined;
+  const download = async () => {
+    if (!p) return;
+    setBusy(true);
+    try {
+      saveFile(await S.recordsCsv({q: p.sku, warehouseId}), `physical-stock-${p.sku}.csv`);
+    } catch (e) {
+      toast.error('Download failed', errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -69,238 +65,182 @@ export default function PhysicalStockDetailPage() {
         subtitle={
           <>
             Item-wise physical stock, location, batch and count information.{' '}
-            <span className="text-ink-3">
-              · {d.name} ({d.sku})
-            </span>
+            <span className="text-ink-3">{p ? `· ${p.name} (${p.sku})` : ''}</span>
           </>
         }
         actions={
           <>
-            <Link href="/in-stock/cycle-count/scan" aria-label="Scan & count" className={iconBtn}>
-              <ScanLine size={17} />
-            </Link>
-            <button type="button" onClick={download} aria-label="Download stock detail" className={iconBtn}>
+            {can('counts.count') || can('counts.manage') ? (
+              <Link href="/in-stock/cycle-count/scan" aria-label="Scan & count" className={iconBtn}>
+                <ScanLine size={17} />
+              </Link>
+            ) : null}
+            <button type="button" aria-label="Download stock detail" onClick={download} disabled={busy || !p} className={iconBtn}>
               <Download size={17} />
             </button>
-            <InvBtn variant="outline-orange" href="/in-stock/adjustment">
-              <ArrowLeftRight size={16} /> Adjust Stock
-            </InvBtn>
-            <InvBtn variant="orange" href="/in-stock/cycle-count">
-              <Square size={14} fill="currentColor" /> Start Count
-            </InvBtn>
+            <Link href={productHref(variantId)} className="inline-flex h-10 items-center rounded-xl border border-line bg-surface px-4 text-[0.88rem] font-semibold shadow-card hover:border-brand">
+              Product stock details
+            </Link>
           </>
         }
       />
+      <InvTabs />
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-[minmax(0,0.55fr)_minmax(0,1fr)_minmax(0,1fr)]">
-        <section className="grid place-content-center rounded-[18px] border border-[#fde1cc] bg-[linear-gradient(160deg,#fff1e4,#fffaf5)] p-5 text-center shadow-card md:col-span-2 xl:col-span-1 dark:border-line dark:bg-[linear-gradient(160deg,#2a1a10,var(--surface))]">
-          <p className="text-[0.95rem] font-semibold">Total Physical Stock</p>
-          <p className="mt-3 flex items-center justify-center gap-3">
-            <span className="grid size-10 place-items-center rounded-xl bg-orange-soft text-brand">
-              <Box size={20} />
-            </span>
-            <span className="text-[2rem] font-bold tracking-tight">{fmt(d.physical)}</span>
-            <span className="self-end pb-1.5 text-ink-2">{d.uom}</span>
-          </p>
-        </section>
-        <section className={cn(card, 'px-4')}>
-          <Row k="Accounting Stock" v={`${fmt(d.accounting)} ${d.uom}`} />
-          <Row k="Variance" v={<span className={variance < 0 ? 'text-red' : 'text-green'}>{`${signed(variance)} ${d.uom}`}</span>} />
-          <Row k="Variance %" v={<span className={variance < 0 ? 'text-red' : 'text-green'}>{`${variance > 0 ? '+' : ''}${pct}%`}</span>} />
-        </section>
-        <section className={cn(card, 'px-4')}>
-          <Row k="Stock Status" v={<Pill tone={d.status === 'In Stock' ? 'green' : d.status === 'Blocked' ? 'red' : 'amber'} dot>{d.status}</Pill>} />
-          <Row k="Reorder Level" v={`${fmt(d.reorder)} ${d.uom}`} />
-          <Row k="Max Capacity" v={`${fmt(d.maxCapacity)} ${d.uom}`} />
-        </section>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <InvKpi label="Physical Stock" value={kpis.status === 'loading' ? '…' : nf(k?.onHand)} unit={p?.packLabel ?? 'Packs'} tone="orange" hint={k?.asOf ? `As of ${timeText(k.asOf)}` : undefined} />
+        <InvKpi label="Accounting Stock" value={kpis.status === 'loading' ? '…' : nf(accounting)} unit={p?.packLabel ?? 'Packs'} tone="blue" hint="Physical − received without a posted GRN" />
+        <InvKpi label="Variance (GRN pending)" value={kpis.status === 'loading' ? '…' : nf(k?.unposted)} tone="amber" />
+        <InvKpi label="Available" value={kpis.status === 'loading' ? '…' : nf(k?.available)} tone="green" hint={p ? `${p.brand.name ?? '—'} · ${p.category.name ?? '—'}` : undefined} />
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,0.8fr)]">
-        <section className={cn(card, 'p-5')}>
-          <CardHead icon={<Layers size={18} />} title="Stock Breakdown (Physical)" />
-          <div className="mt-5 flex flex-wrap items-center gap-6">
-            <ColorDonut parts={d.breakdown} center={fmt(d.physical)} sub={d.uom} size={124} thickness={20} />
-            <ul className="min-w-[140px] flex-1 space-y-3.5 text-[0.86rem]">
-              {d.breakdown.map(b => (
-                <li key={b.label} className="flex items-center gap-2.5">
-                  <span className="size-2.5 rounded-full" style={{background: b.color}} />
-                  <span className="flex-1 text-ink-2">{b.label}</span>
-                  <b className="text-right">
-                    {fmt(b.value)} {d.uom}
-                  </b>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
-
-        <section className={cn(card, 'p-5')}>
-          <CardHead icon={<MapPin size={18} />} title="Warehouse Location" />
-          <div className="mt-3 flex flex-wrap gap-4">
-            <div className="min-w-[200px] flex-1 text-[0.86rem]">
-              {[
-                ['Warehouse', d.location.warehouse],
-                ['Zone', d.location.zone],
-                ['Aisle', d.location.aisle],
-                ['Rack', d.location.rack],
-                ['Bin', d.location.bin],
-              ].map(([k, v]) => (
-                <div key={k} className="flex justify-between gap-3 py-2">
-                  <span className="text-ink-2">{k}</span>
-                  <span className="max-w-[130px] text-right font-semibold">{v}</span>
+      <div className="grid gap-4 lg:grid-cols-3">
+        <InvCard title="Stock Breakdown (Physical)">
+          <Block s={kpis} h="h-40">
+            {t => (
+              <div>
+                {(
+                  [
+                    ['Available', t.available],
+                    ['Reserved / picked / packed', t.reserved],
+                    ['QC hold', t.qcHold],
+                    ['Quarantined', t.quarantined],
+                    ['Damaged', t.damaged],
+                    ['Expired', t.expired],
+                    ['Returned', t.returned],
+                  ] as const
+                ).map(([kk, n]) => (
+                  <KV key={kk} k={kk} v={nf(n)} className="border-b border-line last:border-0" />
+                ))}
+              </div>
+            )}
+          </Block>
+        </InvCard>
+        <InvCard
+          title="Thresholds"
+          action={
+            threshold.data && can('warehouse.configure') ? (
+              <button type="button" onClick={() => setEdit(threshold.data ?? null)} className="inline-flex items-center gap-1 text-[0.84rem] font-semibold text-brand">
+                <Pencil size={14} /> Edit
+              </button>
+            ) : null
+          }>
+          {!warehouseId ? (
+            <p className="text-[0.86rem] text-ink-3">Pick a warehouse in the header to see its minimum, safety and target stock.</p>
+          ) : (
+            <Block s={threshold} h="h-32">
+              {t =>
+                t ? (
+                  <div>
+                    <KV k="Minimum (reorder level)" v={nf(t.reorderLevel)} className="border-b border-line" />
+                    <KV k="Safety stock" v={nf(t.safetyStock)} className="border-b border-line" />
+                    <KV k="Target stock" v={nf(t.targetStock)} className="border-b border-line" />
+                    <KV k="Last changed" v={t.updatedAt ? timeText(t.updatedAt) : 'Never set'} />
+                  </div>
+                ) : null
+              }
+            </Block>
+          )}
+        </InvCard>
+        <InvCard title="Warehouse Location" action={<Link href="/in-stock/locations" aria-label="Open storage locations" className="text-brand"><MapPin size={16} /></Link>}>
+          <Block s={batches} h="h-32">
+            {bs => {
+              const bins = bs.flatMap(b => b.bins.map(x => ({...x, wh: b.warehouse.code ?? b.warehouse.name, batchNo: b.batchNo}))).sort((a, b) => b.qty - a.qty).slice(0, 6);
+              return bins.length ? (
+                <div>
+                  {bins.map(x => (
+                    <KV key={`${x.id}${x.batchNo}`} k={<Link href={`/storage/bin/${x.id}`} className="font-mono hover:text-brand">{`${x.wh} › ${x.code ?? '—'}`}</Link>} v={`${nf(x.qty)} · ${x.batchNo}`} className="border-b border-line last:border-0" />
+                  ))}
                 </div>
+              ) : (
+                <p className="text-[0.86rem] text-ink-3">Not stored in any bin.</p>
+              );
+            }}
+          </Block>
+        </InvCard>
+      </div>
+
+      <InvCard title="QC Information" note="(by batch, FEFO order)">
+        <Block s={batches} h="h-40">
+          {bs => (
+            <InvTable head={['Batch No.', 'Warehouse', 'Mfg. Date', 'Expiry Date', `Qty (${p?.packLabel ?? 'packs'})`, 'Available', 'Status', '']}>
+              {bs.map(b => (
+                <tr key={`${b.batchId}${b.warehouse.id}`}>
+                  <Td className="font-mono text-[0.84rem]">{b.batchNo}</Td>
+                  <Td>{b.warehouse.code ?? b.warehouse.name}</Td>
+                  <Td>{b.mfgDate ?? '—'}</Td>
+                  <Td>{b.expiryDate ?? (b.isOpening ? 'Opening stock' : '—')}</Td>
+                  <Td className="font-semibold">{nf(b.onHand)}</Td>
+                  <Td>{nf(b.available)}</Td>
+                  <Td>
+                    <Pill tone={QC_TONE[b.quality.status]}>{b.quality.label}</Pill>
+                  </Td>
+                  <Td>
+                    <Link href={`${recordHref(b.batchId)}?tab=quality`} className="font-semibold text-brand hover:underline">
+                      QC report
+                    </Link>
+                  </Td>
+                </tr>
               ))}
-            </div>
-            <Link href="/in-stock/locations" aria-label="Open storage locations" className="relative block h-[150px] w-full overflow-hidden rounded-xl bg-[linear-gradient(160deg,#fde7d3,#f6efe8)] sm:w-[175px] dark:bg-surface-2">
-              <AssetImage name="forklift" sizes="180px" className="absolute inset-0 h-full w-full object-contain p-3" />
-              <span className="absolute top-3 right-3 rounded-md bg-[#ffb21a] px-1.5 py-0.5 text-[0.7rem] font-bold text-[#3b2300]">{d.location.aisle}</span>
-              <span className="absolute right-2 bottom-2 left-12 rounded-lg bg-surface/95 px-2 py-1 shadow-pop">
-                <span className="flex items-center gap-1.5 text-[0.74rem] font-bold">
-                  <span className="size-2 rounded-full bg-orange" /> {d.location.rack}
-                </span>
-                <span className="block pl-3.5 text-[0.66rem] text-ink-3">{d.location.bin.replace(', ', ' / ')}</span>
-              </span>
-            </Link>
-          </div>
-        </section>
-
-        <section className={cn(card, 'p-5 lg:col-span-2 xl:col-span-1')}>
-          <CardHead icon={<ShieldCheck size={18} />} title="QC Information" />
-          <div className="mt-3 text-[0.86rem]">
-            <div className="flex justify-between py-2">
-              <span className="text-ink-2">QC Status</span>
-              <Pill tone={d.qc.status === 'Approved' ? 'green' : d.qc.status === 'Rejected' ? 'red' : 'amber'}>{d.qc.status}</Pill>
-            </div>
-            {[
-              ['QC Ref. No.', d.qc.ref],
-              ['QC Date', d.qc.date],
-              ['Sample Result', d.qc.result],
-            ].map(([k, v]) => (
-              <div key={k} className="flex justify-between py-2">
-                <span className="text-ink-2">{k}</span>
-                <b>{v}</b>
-              </div>
-            ))}
-          </div>
-          <InvBtn variant="outline-orange" className="mt-4 w-full" onClick={() => setQcOpen(true)}>
-            <FileText size={15} /> View QC Report
-          </InvBtn>
-        </section>
-      </div>
-
-      <div className="grid gap-4 xl:grid-cols-2">
-        <section className={cn(card, 'p-5')}>
-          <CardHead
-            icon={<Layers size={18} />}
-            title={`Batch References (${d.batches.length})`}
-            action={
-              <Link href="/in-stock/batch" className="inline-flex items-center gap-1 text-[0.84rem] font-semibold text-brand hover:underline">
-                View All <ArrowRight size={13} />
-              </Link>
-            }
-          />
-          <div className="thin-scroll mt-3 overflow-x-auto">
-            <table className="w-full min-w-[480px] text-left text-[0.86rem]">
-              <thead className="text-[0.8rem] text-ink-2">
-                <tr className="border-b border-line">
-                  <th className="py-3 font-medium">Batch No.</th>
-                  <th className="py-3 font-medium">Mfg. Date</th>
-                  <th className="py-3 font-medium">Expiry Date</th>
-                  <th className="py-3 text-right font-medium">Qty ({d.uom})</th>
-                  <th className="py-3 text-right font-medium">Status</th>
+              {!bs.length ? (
+                <tr>
+                  <Td className="py-8 text-center text-ink-3">No batches in stock.</Td>
                 </tr>
-              </thead>
-              <tbody className="[&>tr]:border-b [&>tr]:border-line [&>tr:last-child]:border-0">
-                {d.batches.map(b => (
-                  <tr key={b.batch}>
-                    <td className="py-3.5 font-semibold">
-                      <Link href={`/in-stock/batch/${encodeURIComponent(b.batch)}`} className="hover:text-brand">{b.batch}</Link>
-                    </td>
-                    <td className="py-3.5 text-ink-2">{b.mfg}</td>
-                    <td className="py-3.5 text-ink-2">{b.expiry}</td>
-                    <td className="py-3.5 text-right font-semibold">{fmt(b.qty)}</td>
-                    <td className="py-3.5 text-right"><Pill tone="green" className="rounded-md">{b.status}</Pill></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-        <section className={cn(card, 'p-5')}>
-          <CardHead
-            icon={<BarChart3 size={18} />}
-            title="Count History"
-            action={
-              <Link href="/in-stock/cycle-count" className="inline-flex items-center gap-1 text-[0.84rem] font-semibold text-brand hover:underline">
-                View All <ArrowRight size={13} />
-              </Link>
-            }
-          />
-          <div className="thin-scroll mt-3 overflow-x-auto">
-            <table className="w-full min-w-[480px] text-left text-[0.86rem]">
-              <thead className="text-[0.8rem] text-ink-2">
-                <tr className="border-b border-line">
-                  <th className="py-3 font-medium">Count Date</th>
-                  <th className="py-3 font-medium">Count Type</th>
-                  <th className="py-3 text-right font-medium">Counted<br />Qty</th>
-                  <th className="py-3 text-right font-medium">Variance</th>
-                  <th className="py-3 text-right font-medium">By</th>
-                </tr>
-              </thead>
-              <tbody className="[&>tr]:border-b [&>tr]:border-line [&>tr:last-child]:border-0">
-                {d.counts.map(c => (
-                  <tr key={c.date}>
-                    <td className="py-3.5">{c.date}</td>
-                    <td className="py-3.5">{c.type}</td>
-                    <td className="py-3.5 text-right font-semibold">{fmt(c.qty)}</td>
-                    <td className={cn('py-3.5 text-right font-semibold', c.variance < 0 ? 'text-red' : c.variance > 0 ? 'text-green' : '')}>{signed(c.variance)}</td>
-                    <td className="py-3.5 text-right text-ink-2">{c.by}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
+              ) : null}
+            </InvTable>
+          )}
+        </Block>
+      </InvCard>
 
-      <Modal open={qcOpen} onClose={() => setQcOpen(false)} label="QC Report" className="max-w-[520px]">
-        <div className="p-6">
-          <div className="flex items-start gap-3">
-            <span className="grid size-10 place-items-center rounded-xl bg-green-soft text-green"><ShieldCheck size={20} /></span>
-            <div className="flex-1">
-              <h2 className="text-[1.2rem] font-semibold">QC Report · {d.qc.ref}</h2>
-              <p className="text-[0.86rem] text-ink-2">{d.name} ({d.sku})</p>
-            </div>
-            <ModalClose onClick={() => setQcOpen(false)} />
-          </div>
-          <div className="mt-4 divide-y divide-line rounded-xl border border-line px-4 text-[0.88rem]">
-            {[
-              ['QC Status', d.qc.status],
-              ['QC Date', d.qc.date],
-              ['Sample Result', d.qc.result],
-              ['Batches sampled', d.batches.map(b => b.batch).join(', ')],
-              ['Moisture', '1.2% (≤ 1.5%)'],
-              ['Nutrient assay (N:P:K)', '12.1 : 32.0 : 16.2'],
-            ].map(([k, v]) => (
-              <div key={k} className="flex justify-between gap-4 py-2.5">
-                <span className="text-ink-2">{k}</span>
-                <b className="text-right">{v}</b>
-              </div>
-            ))}
-          </div>
-          <div className="mt-5 flex justify-end gap-2.5">
-            <InvBtn onClick={() => setQcOpen(false)}>Close</InvBtn>
-            <InvBtn
-              variant="orange"
-              onClick={() => {
-                downloadCsv(`${d.qc.ref}.csv`, [['QC Ref', 'Status', 'Date', 'Result'], [d.qc.ref, d.qc.status, d.qc.date, d.qc.result]]);
-                toast.success('QC report downloaded', d.qc.ref);
-              }}>
-              <Download size={15} /> Download
-            </InvBtn>
-          </div>
-        </div>
-      </Modal>
+      <InvCard title="Count History">
+        <Block s={counts} h="h-32">
+          {cs => (
+            <InvTable head={['Count No.', 'Count Date', 'Count Type', 'System', 'Counted', 'Variance', 'By']}>
+              {cs.map(c => (
+                <tr key={c.countId}>
+                  <Td className="font-mono text-[0.84rem]">{c.countNo}</Td>
+                  <Td>{timeText(c.countedAt)}</Td>
+                  <Td>{label(c.countType)}</Td>
+                  <Td>{nf(c.systemQty)}</Td>
+                  <Td className="font-semibold">{nf(c.countedQty)}</Td>
+                  <Td className={c.variance < 0 ? 'text-red' : c.variance > 0 ? 'text-green' : undefined}>{c.variance > 0 ? `+${nf(c.variance)}` : nf(c.variance)}</Td>
+                  <Td>{c.countedBy?.name ?? '—'}</Td>
+                </tr>
+              ))}
+              {!cs.length ? (
+                <tr>
+                  <Td className="py-8 text-center text-ink-3">This SKU has not been counted yet.</Td>
+                </tr>
+              ) : null}
+            </InvTable>
+          )}
+        </Block>
+      </InvCard>
+
+      {edit && warehouseId ? <ThresholdModal t={edit} warehouseId={warehouseId} variantId={variantId} onClose={() => setEdit(null)} onDone={() => (setEdit(null), setTick(x => x + 1))} /> : null}
     </div>
+  );
+}
+
+function ThresholdModal({t, warehouseId, variantId, onClose, onDone}: {t: Threshold; warehouseId: string; variantId: string; onClose: () => void; onDone: () => void}) {
+  const [f, setF] = useState({reorderLevel: String(t.reorderLevel), safetyStock: String(t.safetyStock), targetStock: String(t.targetStock)});
+  const write = useWrite();
+  const save = async () => {
+    const body = {reorderLevel: Number(f.reorderLevel), safetyStock: Number(f.safetyStock), targetStock: Number(f.targetStock)};
+    if (Object.values(body).some(n => !Number.isInteger(n) || n < 0)) return write.setFieldErrors({form: 'Enter whole numbers, 0 or more.'});
+    if (body.targetStock !== 0 && body.targetStock < body.reorderLevel) return write.setFieldErrors({targetStock: 'Target must be 0 or at least the minimum.'});
+    const r = await write.run(key => S.setThreshold(warehouseId, variantId, body, key), {success: 'Thresholds saved'});
+    if (r) onDone();
+  };
+  const field = (k: keyof typeof f, l: string) => (
+    <FlowField label={l} required>
+      <input inputMode="numeric" value={f[k]} onChange={e => setF({...f, [k]: e.target.value.replace(/\D/g, '')})} className={fieldCls} aria-label={l} />
+    </FlowField>
+  );
+  return (
+    <FieldModal open title="Edit thresholds" sub="Minimum drives low-stock alerts; target drives restock suggestions." primary="Save" onPrimary={save} onClose={onClose} busy={write.busy} error={Object.values(write.fieldErrors).join(' · ')}>
+      {field('reorderLevel', 'Minimum (reorder level)')}
+      {field('safetyStock', 'Safety stock')}
+      {field('targetStock', 'Target stock')}
+    </FieldModal>
   );
 }

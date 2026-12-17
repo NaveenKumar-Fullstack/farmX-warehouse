@@ -1,344 +1,392 @@
 'use client';
-import {useMemo, useRef, useState} from 'react';
 import Link from 'next/link';
-import {useRouter} from 'next/navigation';
-import {AlertTriangle, ArrowRight, Barcode, Box, CheckCircle2, ChevronLeft, ClipboardCheck, ClipboardList, Clock, Copy, CornerDownLeft, Download, Eye, Filter, Home, Loader2, MapPin, Minus, Package, Pencil, Plus, RefreshCw, Save, ScanLine, Scale, Trash2} from 'lucide-react';
+import {useRouter, useSearchParams} from 'next/navigation';
+import {Suspense, useEffect, useMemo, useRef, useState} from 'react';
+import {Barcode, CornerDownLeft, Lock, Pause, Play, Save, Send, Snowflake, UserPlus} from 'lucide-react';
+import {useLoad} from '@/api/useOp';
+import {Block, label, nf, timeText, useDashScope} from '@/components/dashboard/useDash';
+import {useWrite} from '@/components/dashboard/useWrite';
+import {FieldModal, FlowField} from '@/components/gate/FieldModal';
 import {InvBtn, InvCrumbs, Pill} from '@/components/inventory/InvKit';
-import {Modal, ModalClose} from '@/components/ui/Modal';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, fmt, useResource} from '@/lib/hooks';
-import {downloadCsv, getScanSession, saveScanCounts, type ScanItem} from '@/repositories/inventory-count.repository';
+import {CounterPicker, CountPill, ReasonModal} from '@/components/stock/CountParts';
+import {PageSkeleton} from '@/components/ui/primitives';
+import {cn} from '@/lib/hooks';
+import {countRepository as C, type CountDetail, type CountLine} from '@/repositories/inventory-count.repository';
 import {toast} from '@/store';
+import {useCan} from '@/store/shell';
 
-const sgn = (n: number) => (n > 0 ? `+${fmt(n)}` : n < 0 ? `-${fmt(-n)}` : '0');
+const sgn = (n: number) => (n > 0 ? `+${nf(n)}` : nf(n));
+type Pending = {binCode: string; code: string; countedQty: number};
 
-/** Hand-held barcode scanner illustration. */
-function ScannerGun() {
-  return (
-    <svg viewBox="0 0 120 130" className="h-32 w-28" aria-hidden>
-      <path d="M48 62 L68 62 L60 118 Q58 126 50 124 L40 121 Q34 119 36 112 Z" fill="#3b4250" />
-      <rect x="14" y="20" width="82" height="46" rx="14" fill="#ff7a2f" />
-      <rect x="14" y="20" width="40" height="46" rx="14" fill="#ff8f4f" />
-      <rect x="86" y="22" width="22" height="42" rx="8" fill="#3b4250" />
-      <rect x="104" y="30" width="6" height="26" rx="3" fill="#ff5a14" />
-      <rect x="50" y="64" width="10" height="16" rx="4" fill="#2b313c" />
-    </svg>
-  );
+/** 03.16 / 03.36–03.37 Cycle Count Scanner: freeze → count (blind hides system qty server-side) → save → submit; recounts too. */
+function ScannerPage() {
+  const sp = useSearchParams();
+  const countId = sp.get('count');
+  return countId ? <Scanner countId={countId} /> : <PickCount />;
 }
 
-export default function CycleCountScanner() {
-  const router = useRouter();
-  const res = useResource(getScanSession);
-  const d = res.data;
-  const [counts, setCounts] = useState<Record<string, number>>({});
-  const [removed, setRemoved] = useState<Set<string>>(new Set());
-  const [binIdx, setBinIdx] = useState<number | null>(null);
-  const [binsDone, setBinsDone] = useState(0);
-  const [last, setLast] = useState<string | null>(null);
-  const [code, setCode] = useState('');
-  const [varOnly, setVarOnly] = useState(false);
-  const [filterOpen, setFilterOpen] = useState(false);
-  const [q, setQ] = useState('');
-  const [sel, setSel] = useState<Set<string>>(new Set());
-  const [view, setView] = useState<ScanItem | null>(null);
-  const [busy, setBusy] = useState(false);
-  const codeRef = useRef<HTMLInputElement>(null);
-  const inputs = useRef<Record<string, HTMLInputElement | null>>({});
-
-  const items = useMemo(() => (d?.items ?? []).filter(i => !removed.has(i.id)).map(i => ({...i, counted: counts[i.id] ?? i.counted})), [d, counts, removed]);
-  if (res.status === 'error' && !d) return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d) return <PageSkeleton />;
-
-  const bi = binIdx ?? d.binIndex;
-  const bin = d.bins[bi]!;
-  const nextBin = d.bins[bi + 1];
-  const [wh, zone, rack, binCode] = bin.split(' > ');
-  const fresh = bi !== 0;
-  const counted = (fresh ? 0 : d.otherCounted) + items.reduce((s, i) => s + i.counted, 0);
-  const system = (fresh ? 0 : d.otherSystem) + items.reduce((s, i) => s + i.system, 0);
-  const variance = counted - system;
-  const binItemsDone = fresh ? items.filter(i => i.counted > 0).length : d.binItems;
-  const binTotal = fresh ? items.length : d.binTotal;
-  const binPct = (binItemsDone / binTotal) * 100;
-  const done = d.binsDone + binsDone;
-  const itemsCounted = d.itemsCounted + binsDone * 48;
-  const overall = ((itemsCounted / d.itemsTotal) * 100).toFixed(1);
-  const lastItem = items.find(i => i.id === last) ?? (fresh ? null : items[0]!);
-  const shown = items.filter(i => (!varOnly || i.counted !== i.system) && `${i.name} ${i.sku}`.toLowerCase().includes(q.toLowerCase()));
-
-  const setCount = (id: string, v: number) => setCounts(c => ({...c, [id]: Math.max(0, Math.round(v) || 0)}));
-  const submitCode = () => {
-    const c = code.trim().toUpperCase();
-    if (!c) return codeRef.current?.focus();
-    const hit = items.find(i => i.sku === c);
-    if (!hit) {
-      toast.error('Unknown code', `“${code.trim()}” is not expected in bin ${binCode}.`);
-      return;
-    }
-    setCount(hit.id, hit.counted + 1);
-    setLast(hit.id);
-    setCode('');
-    toast.success('Scanned', `${hit.name} · counted ${fmt(hit.counted + 1)} ${hit.uom}`);
-  };
-  const save = async (andNext?: boolean) => {
-    setBusy(true);
-    try {
-      await saveScanCounts(Object.fromEntries(items.map(i => [i.id, i.counted])), andNext ? bi + 1 : undefined);
-      if (andNext && nextBin) {
-        setBinIdx(bi + 1);
-        setBinsDone(b => b + 1);
-        setCounts(Object.fromEntries(items.map(i => [i.id, 0])));
-        setLast(null);
-        setSel(new Set());
-        toast.success(`Bin ${binCode} saved`, `Moved to ${nextBin}.`);
-      } else toast.success('Count saved', `${items.length} lines in ${bin} saved.`);
-    } catch (e) {
-      toast.error('Save failed', (e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const recount = () => {
-    const ids = sel.size ? [...sel] : items.map(i => i.id);
-    setCounts(c => ({...c, ...Object.fromEntries(ids.map(id => [id, 0]))}));
-    toast.info('Recount started', `${ids.length} line(s) reset to 0 — scan again.`);
-    codeRef.current?.focus();
-  };
-  const exportCsv = () => {
-    downloadCsv(`cycle-count-${d.cycle}-${binCode}.csv`, [['#', 'Item', 'SKU', 'UOM', 'System Qty', 'Counted Qty', 'Variance', 'Status'], ...shown.map((i, n) => [n + 1, i.name, i.sku, i.uom, i.system, i.counted, i.counted - i.system, i.counted === i.system ? 'Matched' : 'Variance'])]);
-    toast.success('Exported', `${shown.length} counted items.`);
-  };
-
+function PickCount() {
+  const {warehouseId} = useDashScope();
+  const list = useLoad(sig => C.list({warehouseId, status: 'SCHEDULED,FROZEN,IN_PROGRESS,RECOUNT'}, 1, 50, {signal: sig}), [warehouseId]);
   return (
     <div className="rise space-y-5">
       <InvCrumbs items={[{label: 'Inventory Management', href: '/in-stock'}, {label: 'Cycle Count', href: '/in-stock/cycle-count'}, {label: 'Cycle Count Scanner'}]} />
-      <div className="flex flex-wrap items-start gap-4">
-        <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-orange-soft text-brand"><ScanLine size={22} /></span>
+      <h1 className="text-[clamp(1.45rem,2.4vw,1.8rem)] leading-tight font-bold tracking-tight">Cycle Count Scanner</h1>
+      <section className="rounded-[18px] border border-line bg-surface p-5 shadow-card">
+        <h2 className="mb-3 font-semibold">Pick a count to work on</h2>
+        <Block s={list} h="h-40">
+          {d => (
+            <ul className="divide-y divide-line">
+              {d.items.map(c => (
+                <li key={c.id}>
+                  <Link href={`/in-stock/cycle-count/scan?count=${c.id}`} className="flex items-center gap-3 px-2 py-3 hover:bg-surface-2">
+                    <span className="font-mono text-[0.86rem] font-semibold">{c.countNo}</span>
+                    <span className="flex-1 text-[0.88rem]">{c.scopeLabel}</span>
+                    <span className="text-[0.82rem] text-ink-2">{c.counter?.name ?? 'Unassigned'}</span>
+                    <CountPill status={c.status} paused={c.paused} />
+                  </Link>
+                </li>
+              ))}
+              {!d.items.length ? <li className="py-8 text-center text-ink-3">No counts waiting to be counted.</li> : null}
+            </ul>
+          )}
+        </Block>
+      </section>
+    </div>
+  );
+}
+
+function Scanner({countId}: {countId: string}) {
+  const router = useRouter();
+  const can = useCan();
+  const [tick, setTick] = useState(0);
+  const reload = () => setTick(t => t + 1);
+  const count = useLoad(sig => C.get(countId, {signal: sig}), [countId, tick]);
+  const lines = useLoad(sig => C.lines(countId, {signal: sig}), [countId, tick]);
+  const [qty, setQty] = useState<Record<string, number>>({});
+  const [pending, setPending] = useState<Pending[]>([]);
+  const [bin, setBin] = useState('');
+  const [code, setCode] = useState('');
+  const [dialog, setDialog] = useState<'freeze' | 'pause' | 'assign' | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const save = useWrite();
+  const submit = useWrite();
+  const act = useWrite();
+  const c = count.data;
+  const ls = useMemo(() => lines.data ?? [], [lines.data]);
+  const openRecount = c?.recounts.find(r => r.status === 'OPEN') ?? null;
+  const recountMode = c?.status === 'RECOUNT' && !!openRecount;
+  // Start from the server's saved counts whenever the lines reload.
+  useEffect(() => {
+    setQty(Object.fromEntries(ls.filter(l => (recountMode ? l.recountQty : l.countedQty) !== null).map(l => [l.id, (recountMode ? l.recountQty : l.countedQty) as number])));
+  }, [ls, recountMode]);
+  const canCount = can('counts.count') || can('counts.manage');
+  const counting = !!c && ['FROZEN', 'IN_PROGRESS', 'RECOUNT'].includes(c.status) && !c.paused;
+  const done = ls.filter(l => qty[l.id] !== undefined).length;
+
+  const scan = () => {
+    const raw = code.trim();
+    if (!raw) return;
+    setCode('');
+    const hitBin = ls.find(l => l.bin.code?.toUpperCase() === raw.toUpperCase());
+    if (hitBin) {
+      setBin(hitBin.bin.code ?? '');
+      toast.info('Bin', hitBin.bin.code ?? '');
+      return;
+    }
+    if (!bin) return toast.error('Scan a bin first', 'Scan the bin label, then the items in it.');
+    const up = raw.toUpperCase();
+    const line = ls.find(l => l.bin.code === bin && (l.batch.batchNo?.toUpperCase() === up || l.product.sku?.toUpperCase() === up));
+    if (line) {
+      setQty(s => ({...s, [line.id]: (s[line.id] ?? 0) + 1}));
+      return;
+    }
+    // Unit QR / label / GTIN: the server matches it at submit (lines by binCode + code).
+    setPending(p => {
+      const i = p.findIndex(x => x.binCode === bin && x.code === raw);
+      if (i < 0) return [...p, {binCode: bin, code: raw, countedQty: 1}];
+      return p.map((x, j) => (j === i ? {...x, countedQty: x.countedQty + 1} : x));
+    });
+  };
+  const draft = async () => {
+    const body = Object.entries(qty).map(([lineId, countedQty]) => ({lineId, countedQty}));
+    if (!body.length) return toast.info('Nothing to save yet');
+    const r = await save.run(key => C.progress(countId, body, key), {success: 'Progress saved', reload});
+    if (r) reload();
+  };
+  const send = async () => {
+    if (!c) return;
+    if (recountMode) {
+      const body = Object.entries(qty).map(([lineId, countedQty]) => ({lineId, countedQty}));
+      if (!body.length) return toast.error('Count the recount lines first');
+      const r = await submit.run(key => C.submitRecount(countId, openRecount!.id, {lines: body}, key), {success: 'Recount submitted', reload});
+      if (r) router.push(`/in-stock/cycle-count/review?count=${countId}`);
+      return;
+    }
+    const missing = ls.filter(l => qty[l.id] === undefined);
+    if (missing.length && !pending.length) return toast.error('Lines not counted', `${missing.length} line(s) still need a quantity (0 if empty).`);
+    const r = await submit.run(key => C.submit(countId, {lines: [...Object.entries(qty).map(([lineId, countedQty]) => ({lineId, countedQty})), ...pending]}, key), {success: 'Count submitted', reload});
+    if (r) router.push(`/in-stock/cycle-count/review?count=${countId}`);
+  };
+  const resume = async () => {
+    const r = await act.run(key => C.resume(countId, key), {success: 'Count resumed', reload});
+    if (r) reload();
+  };
+
+  if (!c) return <Block s={count} h="h-96">{() => null}</Block>;
+  return (
+    <div className="rise space-y-5">
+      <InvCrumbs items={[{label: 'Inventory Management', href: '/in-stock'}, {label: 'Cycle Count', href: '/in-stock/cycle-count'}, {label: 'Cycle Count Scanner'}]} />
+      <div className="flex flex-wrap items-center gap-3">
         <div className="min-w-0 flex-1">
           <h1 className="text-[clamp(1.45rem,2.4vw,1.8rem)] leading-tight font-bold tracking-tight">Cycle Count Scanner</h1>
-          <p className="mt-1 text-[0.9rem] text-ink-2">Execute cycle count by scanning item barcode or QR code, verify quantity, and record variances.</p>
+          <p className="flex flex-wrap items-center gap-2 text-[0.9rem] text-ink-2">
+            <span className="font-mono font-semibold">{c.countNo}</span> · {c.scopeLabel} <CountPill status={c.status} paused={c.paused} />
+            {c.blind ? <Pill tone="purple">Blind</Pill> : null}
+            {recountMode ? <Pill tone="amber">Recount {openRecount!.recountNo}</Pill> : null}
+          </p>
         </div>
-        <span className="rounded-xl border border-line bg-surface px-4 py-2 text-[0.86rem] font-semibold shadow-card">Cycle Count: {d.cycle}</span>
-        <Pill tone="orange" dot className="border border-[#f6c8a5] px-3.5 py-2.5 text-[0.84rem]">In Progress</Pill>
+        {can('counts.manage') && c.status === 'SCHEDULED' ? (
+          <InvBtn variant="orange" onClick={() => setDialog('freeze')}>
+            <Snowflake size={16} /> Freeze &amp; start
+          </InvBtn>
+        ) : null}
+        {can('counts.manage') && !['COMPLETED', 'CANCELLED'].includes(c.status) ? (
+          <InvBtn onClick={() => setDialog('assign')}>
+            <UserPlus size={16} /> Team
+          </InvBtn>
+        ) : null}
+        {canCount && c.paused ? (
+          <InvBtn onClick={resume} disabled={act.busy}>
+            <Play size={16} /> Resume
+          </InvBtn>
+        ) : null}
+        {canCount && counting ? (
+          <InvBtn onClick={() => setDialog('pause')}>
+            <Pause size={16} /> Pause
+          </InvBtn>
+        ) : null}
       </div>
+      {c.paused ? <p className="rounded-xl bg-amber-soft px-4 py-2.5 text-[0.88rem] text-amber">Paused {c.pausedAt ? timeText(c.pausedAt) : ''}{c.pauseReason ? ` · ${c.pauseReason}` : ''}. Counting is locked until someone resumes.</p> : null}
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="flex items-center gap-4 rounded-[18px] border border-line bg-surface p-4 shadow-card">
-          <span className="grid size-11 place-items-center rounded-xl bg-orange-soft text-brand"><ClipboardCheck size={18} /></span>
-          <div className="flex-1">
-            <p className="text-[0.8rem] text-ink-2">Bin Progress</p>
-            <p className="text-[1.3rem] font-bold">{binItemsDone} / {binTotal} <span className="text-[0.8rem] font-normal text-ink-2">Items</span></p>
-            <div className="mt-1 flex items-center gap-2">
-              <span className="h-1.5 flex-1 rounded-full bg-grey-soft"><span className="block h-full rounded-full bg-brand" style={{width: `${binPct}%`}} /></span>
-              <span className="text-[0.74rem] text-ink-2">{binPct.toFixed(1)}%</span>
-            </div>
-          </div>
-        </div>
-        {[
-          {k: 'Counted Qty', v: fmt(counted), icon: Box, tone: 'bg-orange-soft text-brand', cls: ''},
-          {k: 'System Qty', v: fmt(system), icon: Scale, tone: 'bg-orange-soft text-brand', cls: ''},
-          {k: 'Variance', v: sgn(variance), icon: AlertTriangle, tone: 'bg-red-soft text-red', cls: variance ? 'text-red' : 'text-green'},
-        ].map(x => (
-          <div key={x.k} className="flex items-center gap-4 rounded-[18px] border border-line bg-surface p-4 shadow-card">
-            <span className={cn('grid size-11 place-items-center rounded-xl', x.tone)}><x.icon size={18} /></span>
-            <div>
-              <p className="text-[0.8rem] text-ink-2">{x.k}</p>
-              <p className={cn('text-[1.3rem] font-bold', x.cls)}>{x.v} <span className="text-[0.8rem] font-normal text-ink-2">Units</span></p>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="grid gap-5 lg:grid-cols-2 xl:grid-cols-[1.9fr_1fr_1fr]">
-        <section className="rounded-[18px] border border-line bg-surface p-5 shadow-card lg:col-span-2 xl:col-span-1">
-          <div className="flex flex-wrap items-center justify-center gap-6">
-            <ScannerGun />
-            <div className="min-w-[240px] flex-1 text-center">
-              <button type="button" onClick={() => codeRef.current?.focus()} className="relative w-full rounded-2xl border-2 border-dashed border-brand/70 bg-[#fffaf5] px-6 py-5 dark:bg-orange-soft">
-                {['top-2 left-2 border-t-2 border-l-2', 'top-2 right-2 border-t-2 border-r-2', 'bottom-2 left-2 border-b-2 border-l-2', 'bottom-2 right-2 border-b-2 border-r-2'].map(c => <span key={c} className={cn('absolute size-4 border-brand', c)} />)}
-                <Barcode size={52} className="mx-auto text-ink" strokeWidth={1.4} />
-                <span className="mt-1 block font-semibold">Scan Barcode or QR Code</span>
-              </button>
-              <p className="mt-3 text-[0.78rem] text-ink-2">Scan an item to add it to the count</p>
-              <p className="text-[0.74rem] text-ink-3">or</p>
-            </div>
-          </div>
-          <label className="mt-3 flex h-11 items-center gap-3 rounded-xl border border-line bg-surface-2 px-3 focus-within:border-brand">
-            <span className="h-2.5 w-3.5 rounded-sm bg-brand" />
-            <input ref={codeRef} value={code} onChange={e => setCode(e.target.value)} onKeyDown={e => e.key === 'Enter' && submitCode()} placeholder="Enter or paste item code (SKU / Barcode / QR)" className="min-w-0 flex-1 bg-transparent text-[0.86rem] outline-none" />
-            <button type="button" aria-label="Submit code" onClick={submitCode} className="grid size-7 place-items-center rounded-md border border-line bg-surface hover:border-brand"><CornerDownLeft size={13} /></button>
-          </label>
-        </section>
-
+      <div className="grid gap-4 lg:grid-cols-3">
         <section className="rounded-[18px] border border-line bg-surface p-5 shadow-card">
-          <p className="flex items-center gap-2 font-semibold"><MapPin size={15} className="text-brand" /> Current Bin</p>
-          <p className="mt-3 rounded-xl border border-[#f6d2b3] bg-orange-soft px-3 py-2 text-center font-bold text-brand">{bin}</p>
-          <dl className="mt-3 space-y-2 text-[0.84rem]">
-            {[
-              ['Warehouse', `${wh} (Main)`],
-              ['Zone', zone],
-              ['Rack', rack],
-              ['Bin', binCode],
-            ].map(([k, v]) => (
-              <div key={k} className="flex justify-between"><dt className="text-ink-2">{k}</dt><dd className="font-semibold">{v}</dd></div>
+          <h2 className="mb-2 flex items-center gap-2 font-semibold">
+            <Barcode size={17} className="text-brand" /> Scan
+          </h2>
+          <p className="mb-3 text-[0.82rem] text-ink-2">Scan the bin label, then each item (batch no., SKU or unit QR).</p>
+          <div className="flex h-11 items-center gap-2 rounded-xl border border-line px-3">
+            <input ref={input} value={code} onChange={e => setCode(e.target.value)} onKeyDown={e => e.key === 'Enter' && scan()} disabled={!counting || !canCount} placeholder={counting ? 'Scan or type a code' : 'Not counting'} aria-label="Scan code" className="min-w-0 flex-1 bg-transparent text-[0.9rem] outline-none" />
+            <button type="button" aria-label="Submit code" onClick={scan} disabled={!counting} className="grid size-7 place-items-center rounded-md border border-line">
+              <CornerDownLeft size={14} />
+            </button>
+          </div>
+          <p className="mt-3 text-[0.84rem]">
+            Current bin: <span className="font-mono font-semibold">{bin || '—'}</span>
+          </p>
+          {pending.length ? (
+            <div className="mt-3 rounded-lg bg-surface-2 p-2 text-[0.8rem]">
+              <p className="mb-1 font-semibold">Codes the server will match at submit ({pending.length})</p>
+              {pending.map(p => (
+                <p key={`${p.binCode}${p.code}`} className="font-mono">
+                  {p.binCode} · {p.code} × {p.countedQty}
+                </p>
+              ))}
+            </div>
+          ) : null}
+        </section>
+        <section className="rounded-[18px] border border-line bg-surface p-5 shadow-card">
+          <h2 className="mb-3 font-semibold">Progress</h2>
+          <p className="text-[2rem] font-bold">
+            {nf(done)} <span className="text-[1rem] font-normal text-ink-3">/ {nf(ls.length)} lines</span>
+          </p>
+          <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
+            <div className="h-full rounded-full bg-brand" style={{width: `${ls.length ? (done / ls.length) * 100 : 0}%`}} />
+          </div>
+          <p className="mt-3 text-[0.82rem] text-ink-2">
+            {c.itemsToCount === null ? 'Lines appear when the bins are frozen.' : `${nf(c.frozenBins)} bins frozen${c.frozenAt ? ` · ${timeText(c.frozenAt)}` : ''}`}
+          </p>
+        </section>
+        <section className="rounded-[18px] border border-line bg-surface p-5 shadow-card">
+          <h2 className="mb-3 font-semibold">Team</h2>
+          <ul className="space-y-1 text-[0.88rem]">
+            {c.counters.map((p, i) => (
+              <li key={p.id}>
+                {p.name ?? p.id} {i === 0 ? <span className="text-[0.74rem] font-semibold text-brand">Lead</span> : null}
+              </li>
             ))}
-            <div className="flex justify-between border-t border-line pt-2"><dt className="text-ink-2">Bin Type</dt><dd className="flex items-center gap-1.5 font-semibold"><Package size={13} />{d.binMeta.type}</dd></div>
-          </dl>
-        </section>
-
-        <section className="rounded-[18px] border border-line bg-surface p-5 shadow-card">
-          <p className="flex items-center gap-2 font-semibold"><Home size={15} className="text-brand" /> Cycle Count Progress</p>
-          <div className="mt-3 flex justify-between text-[0.84rem]"><span>Overall Progress</span><b className="text-brand">{overall}%</b></div>
-          <div className="mt-2 h-1.5 rounded-full bg-grey-soft"><div className="h-full rounded-full bg-brand" style={{width: `${overall}%`}} /></div>
-          <dl className="mt-8 space-y-2.5 border-t border-line pt-3 text-[0.82rem]">
-            <div className="flex items-center gap-2"><Box size={13} className="text-brand" /><dt className="flex-1 text-ink-2">Bins Completed</dt><dd className="font-semibold">{done} / {d.binsTotal}</dd></div>
-            <div className="flex items-center gap-2"><CheckCircle2 size={13} className="text-brand" /><dt className="flex-1 text-ink-2">Items Counted</dt><dd className="font-semibold">{fmt(itemsCounted)} / {fmt(d.itemsTotal)}</dd></div>
-            <div className="flex items-center gap-2"><Clock size={13} className="text-brand" /><dt className="flex-1 text-ink-2">Est. Time Remaining</dt><dd className="font-semibold">≈ {Math.max(2, 28 - binsDone * 4)} min</dd></div>
-          </dl>
+            {!c.counters.length ? <li className="text-ink-3">No counter assigned.</li> : null}
+          </ul>
+          {c.dueAt ? <p className="mt-3 text-[0.82rem] text-ink-2">Due {timeText(c.dueAt)}</p> : null}
         </section>
       </div>
-
-      <section className="flex flex-wrap items-center gap-5 rounded-[18px] border border-line bg-surface p-4 shadow-card">
-        <span className="flex items-center gap-2 text-[0.86rem] text-ink-2"><CheckCircle2 size={15} className="text-brand" /> Last Scanned</span>
-        {lastItem ? (
-          <>
-            <span className="flex flex-1 items-center gap-3">
-              <span className="grid size-10 place-items-center rounded-lg bg-surface-2 text-2xl">{lastItem.emoji}</span>
-              <span><span className="block font-semibold">{lastItem.name}</span><span className="text-[0.76rem] text-ink-2">SKU: {lastItem.sku}</span></span>
-            </span>
-            <span>
-              <span className="flex items-center gap-1.5 text-[0.74rem] text-ink-2"><Barcode size={13} className="text-brand" /> Scanned Code</span>
-              <button type="button" onClick={() => (navigator.clipboard?.writeText(lastItem.sku), toast.info('Copied', lastItem.sku))} className="mt-1 inline-flex items-center gap-2 rounded-lg bg-orange-soft px-3 py-1 text-[0.86rem] font-bold text-brand">
-                {lastItem.sku} <Copy size={12} />
-              </button>
-            </span>
-            <span><span className="block text-[0.74rem] text-ink-2">Counted (Current)</span><b>{fmt(lastItem.counted)}</b> <span className="text-[0.76rem] text-ink-2">{lastItem.uom}</span></span>
-            <span><span className="block text-[0.74rem] text-ink-2">System Qty</span><b>{fmt(lastItem.system)}</b> <span className="text-[0.76rem] text-ink-2">{lastItem.uom}</span></span>
-            <span>
-              <span className="flex items-center gap-1 text-[0.74rem] text-ink-2"><AlertTriangle size={12} className="text-brand" /> Variance</span>
-              <b className={cn('text-[1.05rem]', lastItem.counted !== lastItem.system ? 'text-red' : 'text-green')}>{sgn(lastItem.counted - lastItem.system)} {lastItem.uom}</b>
-            </span>
-          </>
-        ) : (
-          <span className="flex-1 text-[0.86rem] text-ink-3">Nothing scanned in this bin yet — scan or enter an item code above.</span>
-        )}
-      </section>
 
       <section className="rounded-[18px] border border-line bg-surface shadow-card">
-        <div className="flex flex-wrap items-center gap-3 p-4">
+        <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-3">
           <h2 className="flex flex-1 items-center gap-2 text-[1.05rem] font-semibold">
-            <ClipboardList size={17} className="text-brand" /> Counted Items in Bin <span className="font-normal text-ink-2">({bin})</span>
+            Count lines {c.blind ? <Lock size={14} className="text-ink-3" /> : null}
           </h2>
-          <Pill tone="orange">{fresh ? items.length : d.binItems} Items</Pill>
-          <label className="flex cursor-pointer items-center gap-2 text-[0.84rem]">
-            Show Variances Only
-            <button type="button" role="switch" aria-checked={varOnly} onClick={() => setVarOnly(v => !v)} className={cn('relative h-5 w-9 rounded-full transition', varOnly ? 'bg-brand' : 'bg-line-strong')}>
-              <span className={cn('absolute top-0.5 size-4 rounded-full bg-white transition-all', varOnly ? 'left-[18px]' : 'left-0.5')} />
-            </button>
-          </label>
-          <InvBtn className="h-9" onClick={exportCsv}><Download size={14} /> Export</InvBtn>
-          <button type="button" aria-label="Filter" aria-pressed={filterOpen} onClick={() => setFilterOpen(f => !f)} className={cn('grid size-9 place-items-center rounded-xl border', filterOpen ? 'border-brand text-brand' : 'border-line')}><Filter size={15} /></button>
-          {filterOpen ? <input autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder="Filter item or SKU…" className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-[0.84rem] outline-none focus:border-brand sm:w-56" /> : null}
+          {canCount && counting && !recountMode ? (
+            <InvBtn onClick={draft} disabled={save.busy}>
+              <Save size={15} /> Save progress
+            </InvBtn>
+          ) : null}
+          {canCount && counting ? (
+            <InvBtn variant="orange" onClick={send} disabled={submit.busy}>
+              <Send size={15} /> {recountMode ? 'Submit recount' : 'Submit count'}
+            </InvBtn>
+          ) : null}
         </div>
-        <div className="thin-scroll overflow-x-auto">
-          <table className="w-full min-w-[980px] text-left text-[0.86rem]">
-            <thead className="border-y border-line bg-table-head text-[0.72rem] font-semibold tracking-wider text-ink-2 uppercase">
-              <tr>
-                <th className="px-4 py-3"><input type="checkbox" aria-label="Select all" className="size-4 accent-brand" checked={shown.length > 0 && shown.every(i => sel.has(i.id))} onChange={e => setSel(new Set(e.target.checked ? shown.map(i => i.id) : []))} /></th>
-                <th className="px-2 py-3">#</th>
-                <th className="px-3 py-3">Item / SKU</th>
-                <th className="px-3 py-3">Scanned Code</th>
-                <th className="px-3 py-3">UOM</th>
-                <th className="px-3 py-3 text-right">System Qty</th>
-                <th className="px-3 py-3 text-center">Counted Qty</th>
-                <th className="px-3 py-3 text-center">Variance</th>
-                <th className="px-3 py-3 text-center">Status</th>
-                <th className="px-3 py-3 text-center">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="[&>tr]:border-b [&>tr]:border-line [&>tr:last-child]:border-0">
-              {shown.map((i, n) => {
-                const v = i.counted - i.system;
-                return (
-                  <tr key={i.id} className={cn(i.id === last && 'bg-orange-soft/40')}>
-                    <td className="px-4 py-3"><input type="checkbox" aria-label={`Select ${i.name}`} className="size-4 accent-brand" checked={sel.has(i.id)} onChange={() => setSel(s => (s.has(i.id) ? (s.delete(i.id), new Set(s)) : new Set(s.add(i.id))))} /></td>
-                    <td className="px-2 py-3 text-ink-2">{n + 1}</td>
-                    <td className="px-3 py-3">
-                      <span className="flex items-center gap-3">
-                        <span className="grid size-9 place-items-center rounded-lg bg-surface-2 text-xl">{i.emoji}</span>
-                        <span><span className="block font-semibold">{i.name}</span><span className="text-[0.74rem] text-ink-2">SKU: {i.sku}</span></span>
-                      </span>
-                    </td>
-                    <td className="px-3 py-3"><span className="inline-flex items-center gap-2 rounded-lg border border-line px-2.5 py-1 text-[0.8rem] font-medium"><Barcode size={13} className="text-brand" />{i.sku}</span></td>
-                    <td className="px-3 py-3">{i.uom}</td>
-                    <td className="px-3 py-3 text-right">{fmt(i.system)}</td>
-                    <td className="px-3 py-3">
-                      <div className="mx-auto flex h-8 w-[110px] items-center rounded-lg border border-line">
-                        <button type="button" aria-label="Decrease" onClick={() => setCount(i.id, i.counted - 1)} className="grid h-full w-7 place-items-center text-ink-2 hover:text-brand"><Minus size={12} /></button>
-                        <input ref={el => {
-                          inputs.current[i.id] = el;
-                        }} aria-label={`Counted ${i.name}`} inputMode="numeric" value={fmt(i.counted)} onChange={e => setCount(i.id, Number(e.target.value.replace(/\D/g, '')))} className="w-0 min-w-0 flex-1 border-x border-line bg-transparent text-center font-semibold outline-none" />
-                        <button type="button" aria-label="Increase" onClick={() => setCount(i.id, i.counted + 1)} className="grid h-full w-7 place-items-center text-ink-2 hover:text-brand"><Plus size={12} /></button>
-                      </div>
-                    </td>
-                    <td className="px-3 py-3 text-center">{v ? <span className="rounded-full bg-red-soft px-2 py-0.5 text-[0.78rem] font-semibold text-red">{sgn(v)}</span> : '0'}</td>
-                    <td className="px-3 py-3 text-center">{v ? <Pill tone="red">⚠ Variance</Pill> : <Pill tone="green">✓ Matched</Pill>}</td>
-                    <td className="px-3 py-3">
-                      <span className="flex justify-center gap-1 text-ink-2">
-                        <button type="button" aria-label={`View ${i.name}`} onClick={() => setView(i)} className="grid size-7 place-items-center rounded-md hover:bg-muted hover:text-ink"><Eye size={14} /></button>
-                        <button type="button" aria-label={`Edit ${i.name}`} onClick={() => inputs.current[i.id]?.select()} className="grid size-7 place-items-center rounded-md hover:bg-muted hover:text-ink"><Pencil size={14} /></button>
-                        <button type="button" aria-label={`Remove ${i.name}`} onClick={() => (setRemoved(r => new Set(r).add(i.id)), toast.info('Line removed', `${i.name} removed from this bin count.`))} className="grid size-7 place-items-center rounded-md hover:bg-red-soft hover:text-red"><Trash2 size={14} /></button>
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-              {!shown.length ? (
-                <tr>
-                  <td colSpan={10} className="py-8 text-center text-ink-3">{varOnly ? 'No variances in this bin.' : 'No items.'}</td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
+        <Block s={lines} h="h-60" className="m-5">
+          {() => <LinesTable lines={ls} qty={qty} setQty={(id, n) => setQty(s => ({...s, [id]: Math.max(0, n)}))} editable={counting && canCount} bin={bin} recount={recountMode} />}
+        </Block>
+        {Object.keys(submit.fieldErrors).length ? <p className="px-5 pb-4 text-[0.84rem] text-red">{Object.values(submit.fieldErrors).join(' · ')}</p> : null}
       </section>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <InvBtn href="/in-stock/cycle-count"><ChevronLeft size={15} /> Back to Cycle Count</InvBtn>
-        <InvBtn onClick={recount}><RefreshCw size={15} className="text-brand" /> Recount</InvBtn>
-        <InvBtn onClick={() => save()} disabled={busy}><Save size={15} className="text-brand" /> Save Count</InvBtn>
-        <span className="flex-1" />
-        <Link href="/in-stock/cycle-count/review" onClick={() => toast.success('Cycle count finished', `${d.cycle} sent for result review.`)} className="text-[0.88rem] font-semibold text-brand hover:underline">
-          Finish &amp; Review →
-        </Link>
-        {nextBin ? (
-          <InvBtn variant="orange" onClick={() => save(true)} disabled={busy}>
-            {busy ? <Loader2 size={15} className="animate-spin" /> : null} Next Bin <span className="font-normal opacity-90">({nextBin})</span> <ArrowRight size={15} />
-          </InvBtn>
-        ) : (
-          <InvBtn variant="orange" onClick={() => (save(), router.push('/in-stock/cycle-count/review'))} disabled={busy}>
-            Finish Count <ArrowRight size={15} />
-          </InvBtn>
-        )}
-      </div>
-
-      <Modal open={!!view} onClose={() => setView(null)} label="Item details" className="max-w-[440px]">
-        {view ? (
-          <div className="p-5">
-            <div className="flex items-center gap-3">
-              <span className="text-3xl">{view.emoji}</span>
-              <div className="flex-1"><p className="font-semibold">{view.name}</p><p className="text-[0.8rem] text-ink-2">SKU: {view.sku}</p></div>
-              <ModalClose onClick={() => setView(null)} />
-            </div>
-            <dl className="mt-4 space-y-2 text-[0.88rem]">
-              <div className="flex justify-between"><dt className="text-ink-2">Bin</dt><dd className="font-semibold">{bin}</dd></div>
-              <div className="flex justify-between"><dt className="text-ink-2">System Qty</dt><dd className="font-semibold">{fmt(view.system)} {view.uom}</dd></div>
-              <div className="flex justify-between"><dt className="text-ink-2">Counted Qty</dt><dd className="font-semibold">{fmt(counts[view.id] ?? view.counted)} {view.uom}</dd></div>
-              <div className="flex justify-between"><dt className="text-ink-2">Variance</dt><dd className="font-semibold text-red">{sgn((counts[view.id] ?? view.counted) - view.system)} {view.uom}</dd></div>
-            </dl>
-          </div>
-        ) : null}
-      </Modal>
+      {dialog === 'freeze' ? <FreezeModal count={c} onClose={() => setDialog(null)} onDone={() => (setDialog(null), reload())} /> : null}
+      {dialog === 'assign' ? <AssignModal count={c} onClose={() => setDialog(null)} onDone={() => (setDialog(null), reload())} /> : null}
+      {dialog === 'pause' ? (
+        <ReasonModal
+          title="Pause the count"
+          sub="Bins stay frozen; counting is locked until resume."
+          primary="Pause"
+          busy={act.busy}
+          onClose={() => setDialog(null)}
+          onSubmit={async reason => {
+            const r = await act.run(key => C.pause(countId, reason, key), {success: 'Count paused', reload});
+            if (r) {
+              setDialog(null);
+              reload();
+            }
+          }}
+        />
+      ) : null}
     </div>
+  );
+}
+
+function LinesTable({lines, qty, setQty, editable, bin, recount}: {lines: CountLine[]; qty: Record<string, number>; setQty: (id: string, n: number) => void; editable: boolean; bin: string; recount: boolean}) {
+  return (
+    <div className="thin-scroll overflow-x-auto">
+      <table className="w-full min-w-[900px] text-left text-[0.88rem]">
+        <thead className="bg-surface-2 text-[0.76rem] font-semibold tracking-[0.04em] text-ink-2 uppercase">
+          <tr>
+            {['#', 'Bin', 'Product', 'Batch', 'Status', 'System', recount ? 'First count' : null, recount ? 'Recount' : 'Counted', 'Variance'].filter(Boolean).map(h => (
+              <th key={h as string} className="px-3 py-3">
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-line">
+          {lines.map(l => {
+            const n = qty[l.id];
+            const varc = l.systemQty !== null && n !== undefined ? n - l.systemQty : null;
+            return (
+              <tr key={l.id} className={cn(l.bin.code === bin && 'bg-orange-soft/30')}>
+                <td className="px-3 py-2.5 text-ink-3">{l.lineNo}</td>
+                <td className="px-3 py-2.5 font-mono">{l.bin.code ?? '—'}</td>
+                <td className="px-3 py-2.5">
+                  {l.product.name ?? '—'}
+                  <span className="block font-mono text-[0.74rem] text-ink-3">{l.product.sku ?? ''}</span>
+                </td>
+                <td className="px-3 py-2.5">
+                  {l.batch.batchNo ?? '—'}
+                  {l.unexpected ? <span className="ml-1 rounded bg-amber-soft px-1 text-[0.7rem] text-amber">found</span> : null}
+                </td>
+                <td className="px-3 py-2.5">{label(l.status)}</td>
+                <td className="px-3 py-2.5">{l.systemQty === null ? '—' : nf(l.systemQty)}</td>
+                {recount ? <td className="px-3 py-2.5">{l.countedQty === null ? '—' : nf(l.countedQty)}</td> : null}
+                <td className="px-3 py-2.5">
+                  {editable ? (
+                    <span className="inline-flex h-8 items-center rounded-lg border border-line">
+                      <button type="button" aria-label="Decrease" onClick={() => setQty(l.id, (n ?? 0) - 1)} className="w-7">
+                        −
+                      </button>
+                      <input inputMode="numeric" value={n ?? ''} onChange={e => setQty(l.id, Number(e.target.value.replace(/\D/g, '') || 0))} aria-label={`Counted, line ${l.lineNo}`} className="w-14 bg-transparent text-center outline-none" />
+                      <button type="button" aria-label="Increase" onClick={() => setQty(l.id, (n ?? 0) + 1)} className="w-7">
+                        +
+                      </button>
+                    </span>
+                  ) : n === undefined ? (
+                    '—'
+                  ) : (
+                    nf(n)
+                  )}
+                </td>
+                <td className={cn('px-3 py-2.5 font-semibold', varc !== null && varc < 0 && 'text-red', varc !== null && varc > 0 && 'text-green')}>{varc === null ? '—' : sgn(varc)}</td>
+              </tr>
+            );
+          })}
+          {!lines.length ? (
+            <tr>
+              <td colSpan={9} className="py-10 text-center text-ink-3">
+                No lines yet. Freeze the bins to take the snapshot.
+              </td>
+            </tr>
+          ) : null}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function FreezeModal({count, onClose, onDone}: {count: CountDetail; onClose: () => void; onDone: () => void}) {
+  const prev = useLoad(sig => C.freezePreview({countId: count.id}, {signal: sig}), [count.id]);
+  const write = useWrite();
+  const go = async () => {
+    const r = await write.run(key => C.freeze(count.id, undefined, key), {success: 'Bins frozen · snapshot taken'});
+    if (r) onDone();
+  };
+  const p = prev.data;
+  return (
+    <FieldModal open title={`Freeze ${count.countNo}`} sub="Locks the bins and snapshots the system quantity. Picks and put-away skip frozen bins until the count is done." primary="Freeze bins" onPrimary={go} onClose={onClose} busy={write.busy} disabled={!p || p.blockers.length > 0} error={Object.values(write.fieldErrors).join(' · ')}>
+      <Block s={prev} h="h-28">
+        {d => (
+          <div className="grid grid-cols-2 gap-3 text-[0.88rem]">
+            {(
+              [
+                ['Bins', d.bins],
+                ['Active picks', d.activePicks],
+                ['Open allocations', d.openAllocations],
+                ['Open floor tasks', d.openFloorTasks],
+              ] as const
+            ).map(([k, v]) => (
+              <div key={k} className="rounded-lg bg-surface-2 p-2.5">
+                <p className="text-ink-2">{k}</p>
+                <p className="text-[1.2rem] font-bold">{nf(v)}</p>
+              </div>
+            ))}
+            {d.blockers.length ? <p className="col-span-2 text-red">{d.alreadyFrozen.length} bin(s) are already frozen by another count.</p> : null}
+            <p className="col-span-2 text-[0.82rem] text-ink-2">{d.note}</p>
+          </div>
+        )}
+      </Block>
+    </FieldModal>
+  );
+}
+
+function AssignModal({count, onClose, onDone}: {count: CountDetail; onClose: () => void; onDone: () => void}) {
+  const [team, setTeam] = useState<string[]>(count.counters.map(p => p.id));
+  const write = useWrite();
+  const go = async () => {
+    if (!team.length) return write.setFieldErrors({counterIds: 'Pick at least one counter.'});
+    const r = await write.run(key => C.assign(count.id, {counterId: team[0], counterIds: team}, key), {success: 'Team updated'});
+    if (r) onDone();
+  };
+  return (
+    <FieldModal open title="Count team" sub="Several counters can work one count; the first is the lead. Each is notified." primary="Save team" onPrimary={go} onClose={onClose} busy={write.busy} error={Object.values(write.fieldErrors).join(' · ')}>
+      <FlowField label="Counters (first = lead)" required>
+        <CounterPicker value={team} onChange={setTeam} />
+      </FlowField>
+    </FieldModal>
+  );
+}
+
+export default function CycleCountScannerPage() {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <ScannerPage />
+    </Suspense>
   );
 }

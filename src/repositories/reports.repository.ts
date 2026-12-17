@@ -1,48 +1,77 @@
-/** Planning & Reports: forecasts, report analytics and custom / scheduled report distribution. */
-import {isMockMode} from '@/constants/api';
-import * as M from '@/mocks/reports.mock';
-import {clone, get, mock, mockDb, post, wait} from './http';
+/**
+ * Module 12 Planning & Reports (Prompt 12). There is no report backend: this module lists the panel's real exports
+ * per area (direct CSV downloads, rate-limited 5/min on most routes) plus the async `exports` jobs
+ * (POD archive / delivered / fulfilled CSV: create → poll → download), a document finder for single-record PDFs
+ * (`GET /v1/wms/scan` resolves a document number to its id) and the one dashboard series (movement-trend).
+ * Forecasting, planning cycles, fill rate / OTIF / ETA (admin metrics) and report schedules have no panel route.
+ */
+import {op} from '@/api/op';
+import type {FileResult, Page} from '@/api/types';
+import {dashboardRepository, type MovementTrend} from './dashboard.repository';
+import {fulfilmentFlowRepository} from './fulfilment-flow.repository';
+import type {ExportJob, ExportType} from './fulfilment-flow.types';
+import {shellRepository, type ScanHit} from './shell.repository';
 
-const BASE = '/reports';
-const {db, save} = mockDb('reports', () => ({schedules: clone(M.MOCK_SCHEDULES), seq: 104}));
+type Sig = {signal?: AbortSignal};
+export type Query = Record<string, string | undefined>;
+const q = (o: Query) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== '')) as Record<string, string>;
+const T = {timeoutMs: 120_000};
 
-export type ReportsData = {
-  planItems: typeof M.MOCK_PLAN_ITEMS;
-  rows: typeof M.MOCK_REPORT_ROWS;
-  forecast: Record<string, number[]>;
-  days: string[];
-  throughput: [number, number][];
-  fillRate: number;
-  eta: number[];
-  inventoryTrend: number[];
-  scores: typeof M.MOCK_SCORES;
-  options: typeof M.MOCK_REPORT_OPTIONS;
-  schedules: M.ReportSchedule[];
-};
-export type NewSchedule = {type: string; frequency: string; warehouse: string; recipient: string};
+export type {ExportJob, ExportType, MovementTrend, ScanHit};
 
-const nextRun = (f: string) => (f === 'Daily' ? 'Tomorrow, 07:00' : f === 'Weekly' ? 'Mon, 07:00' : '1st of month, 07:00');
+/** Direct CSV exports by id (each bound to its exact contract op). */
+export const CSV = {
+  alerts: (x: Query) => op('GET /v1/wms/alerts/export.csv').file({query: q(x), ...T}),
+  orders: (x: Query) => op('GET /v1/wms/fulfilment/orders/export.csv').file({query: q(x), ...T}),
+  exceptions: (x: Query) => op('GET /v1/wms/fulfilment/exceptions/export.csv').file({query: q(x), ...T}),
+  exceptionAnalysis: (x: Query) => op('GET /v1/wms/fulfilment/exceptions/analysis/export.csv').file({query: q(x), ...T}),
+  printLog: (x: Query) => op('GET /v1/wms/labels/print-log/export.csv').file({query: q(x), ...T}),
+  routingRules: () => op('GET /v1/wms/routing/rules/export.csv').file({...T}),
+  complianceCases: (x: Query) => op('GET /v1/wms/compliance/audit/export.csv').file({query: q(x), ...T}),
+  myActivity: (x: Query) => op('GET /v1/auth/me/activity/export.csv').file({query: q(x), ...T}),
+  stockRecords: (x: Query) => op('GET /v1/wms/stock/records/export.csv').file({query: q(x), ...T}),
+  stockMovements: (x: Query) => op('GET /v1/wms/stock/movements/export.csv').file({query: q(x), ...T}),
+  stockProducts: (x: Query) => op('GET /v1/wms/stock/products/export.csv').file({query: q(x), ...T}),
+  atpItems: (x: Query) => op('GET /v1/wms/atp/items/export.csv').file({query: q(x), ...T}),
+  coldChainReport: (x: Query) => op('GET /v1/wms/coldchain/reports/export.csv').file({query: q(x), ...T}),
+  calibrationRegister: (x: Query) => op('GET /v1/wms/coldchain/calibrations/register.csv').file({query: q(x), ...T}),
+  bulkOrders: (x: Query) => op('GET /v1/wms/bulk/orders/export.csv').file({query: q(x), ...T}),
+  receiving: (x: Query) => op('GET /v1/wms/receiving/export.csv').file({query: q(x), ...T}),
+  paymentsLedger: (x: Query) => op('GET /v1/wms/payments-view/orders/export.csv').file({query: q(x), ...T}),
+} satisfies Record<string, (x: Query) => Promise<FileResult>>;
+export type CsvId = keyof typeof CSV;
+
+/** Single-record documents (id from the document finder). */
+export const DOCS = {
+  invoice: (id: string) => op('GET /v1/wms/fulfilment/shipments/{id}/invoice.pdf').file({params: {id}, ...T}),
+  manifest: (id: string) => op('GET /v1/wms/fulfilment/shipments/{id}/manifest.pdf').file({params: {id}, ...T}),
+  weighmentSlip: (id: string) => op('GET /v1/wms/gate/entries/{id}/weighment-slip.pdf').file({params: {id}, ...T}),
+  gatePass: (passNo: string) => op('GET /v1/wms/gate/passes/{passNo}/pdf').file({params: {passNo}, ...T}),
+  grn: (id: string) => op('GET /v1/wms/receiving/{id}/grn.pdf').file({params: {id}, ...T}),
+  debitNote: (id: string) => op('GET /v1/wms/receiving/debit-notes/{id}/pdf').file({params: {id}, ...T}),
+  po: (id: string) => op('GET /v1/wms/stock/restock-requests/{id}/po.pdf').file({params: {id}, ...T}),
+} satisfies Record<string, (id: string) => Promise<FileResult>>;
+export type DocId = keyof typeof DOCS;
+
+export interface DebitNoteRow {
+  id: string;
+  dnNo: string;
+  status: string;
+  receivingId?: string | null;
+}
 
 export const reportsRepository = {
-  data: (): Promise<ReportsData> =>
-    isMockMode()
-      ? mock({planItems: M.MOCK_PLAN_ITEMS, rows: M.MOCK_REPORT_ROWS, forecast: M.MOCK_FORECAST, days: M.MOCK_DAYS, throughput: M.MOCK_THROUGHPUT, fillRate: M.MOCK_FILL_RATE, eta: M.MOCK_ETA, inventoryTrend: M.MOCK_INVENTORY_TREND, scores: M.MOCK_SCORES, options: M.MOCK_REPORT_OPTIONS, schedules: db.schedules})
-      : get<ReportsData>(BASE),
-  saveSchedule: async (s: NewSchedule): Promise<M.ReportSchedule> => {
-    if (!isMockMode()) return post<M.ReportSchedule>(`${BASE}/schedules`, s);
-    await wait(450);
-    if (!s.recipient.trim()) throw new Error('Enter a recipient role.');
-    const dup = db.schedules.find(x => x.type === s.type && x.frequency === s.frequency && x.warehouse === s.warehouse && x.recipient === s.recipient.trim());
-    if (dup) throw new Error(`Already scheduled as ${dup.id}.`);
-    const row: M.ReportSchedule = {id: `RS-${++db.seq}`, ...s, recipient: s.recipient.trim(), next: nextRun(s.frequency)};
-    db.schedules.unshift(row);
-    save();
-    return clone(row);
-  },
-  removeSchedule: async (id: string): Promise<void> => {
-    if (!isMockMode()) return post<void>(`${BASE}/schedules/${encodeURIComponent(id)}`, {}, 'DELETE');
-    await wait(300);
-    db.schedules = db.schedules.filter(x => x.id !== id);
-    save();
-  },
+  movementTrend: (f: {warehouseId?: string; from?: string; to?: string}, o: Sig = {}) => dashboardRepository.movementTrend(f, o),
+
+  // Async exports (fulfilment.view)
+  createExport: (type: ExportType, filters: {warehouseId?: string; from?: string; to?: string}, idempotencyKey: string) =>
+    fulfilmentFlowRepository.createExport({type, filters: q(filters)}, {idempotencyKey}),
+  exports: (cursor: string | undefined, o: Sig = {}) => fulfilmentFlowRepository.exports(cursor ?? null, o.signal) as Promise<Page<ExportJob>>,
+  exportJob: (id: string, o: Sig = {}) => fulfilmentFlowRepository.exportJob(id, o.signal),
+  exportDownload: (id: string) => fulfilmentFlowRepository.exportDownload(id),
+
+  // Document finder
+  scan: (code: string, signal?: AbortSignal) => shellRepository.scan(code, signal),
+  debitNotesOf: (receivingId: string, o: Sig = {}) =>
+    op('GET /v1/wms/receiving/debit-notes').page<DebitNoteRow>({query: {receivingId, limit: 20}, signal: o.signal}) as Promise<Page<DebitNoteRow>>,
 };

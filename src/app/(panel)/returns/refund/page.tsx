@@ -1,94 +1,70 @@
 'use client';
 import {Suspense, useState} from 'react';
-import {useSearchParams} from 'next/navigation';
-import {GFCard, GFModal, GFPage} from '@/components/flow/GuidedFlowKit';
-import {MiniSelect, RTable, RTd, SmallBtn} from '@/components/refill/RefillKit';
-import {inr, RETURNS_FLOW, StatusTag, WithReturns} from '@/components/returns/ReturnsFlow';
-import {cn} from '@/lib/hooks';
-import type {ReturnCase} from '@/mocks/returns.mock';
-import {returnsRepository, type ReturnsData} from '@/repositories/returns.repository';
-import {toast} from '@/store';
+import {GFCard, GFPage} from '@/components/flow/GuidedFlowKit';
+import {RTable, RTd} from '@/components/refill/RefillKit';
+import {ComingSoon} from '@/components/ui/ApiStates';
+import {useLoad} from '@/api/useOp';
+import {dateText, humanize, ListState, nf, Note, paise, RETURNS_FLOW, StatusTag, Tabs, useReturns, useRtScope} from '@/components/returns/ReturnsFlow';
+import {returnsRepository as repo, type ReturnSummary} from '@/repositories/returns.repository';
 
-function Refund({d, reload}: {d: ReturnsData; reload: () => void}) {
-  const want = useSearchParams().get('id');
-  const list = d.returns.filter((r): r is ReturnCase & {credit: NonNullable<ReturnCase['credit']>} => !!r.credit);
-  const [view, setView] = useState<string | null>(null);
-  const cur = list.find(r => r.id === view);
-  const [mode, setMode] = useState(d.refundModes[0]!);
-  const [busy, setBusy] = useState(false);
-  const pending = cur?.credit.status === 'Pending';
-  const total = list.filter(r => r.credit.status === 'Pending').reduce((s, r) => s + r.credit.amount, 0);
+/** C51 `refund` block: order-service data, not mirrored yet (null → chip). Read-only. */
+function RefundCell({r}: {r: ReturnSummary}) {
+  const f = r.refund;
+  if (!f) return <ComingSoon />;
+  const status = typeof f.status === 'string' ? f.status : null;
+  const no = typeof f.creditNoteNo === 'string' ? f.creditNoteNo : typeof f.refundNo === 'string' ? f.refundNo : null;
+  return (
+    <span>
+      <StatusTag s={status} />
+      {no ? <span className="ml-1 text-[0.7rem] text-ink-3">{no}</span> : null}
+    </span>
+  );
+}
 
-  const openCn = (r: (typeof list)[number]) => {
-    setMode(r.credit.mode);
-    setView(r.id);
-  };
-  const confirm = async () => {
-    if (!cur) return;
-    if (!pending) {
-      setView(null);
-      return;
-    }
-    setBusy(true);
-    try {
-      await returnsRepository.issueCreditNote(cur.id, mode);
-      toast.success('Credit note issued', `${cur.credit.note} · ${inr(cur.credit.amount)} · ${mode}`);
-      setView(null);
-      reload();
-    } catch (e) {
-      toast.error('Could not issue credit note', e instanceof Error ? e.message : undefined);
-    } finally {
-      setBusy(false);
-    }
-  };
+const TABS = [
+  {key: 'CLOSED', label: 'Closed'},
+  {key: 'INSPECTED', label: 'Graded'},
+  {key: '', label: 'All'},
+] as const;
+
+function Refund() {
+  const {warehouseId, period} = useRtScope();
+  const [tab, setTab] = useState<(typeof TABS)[number]['key']>('CLOSED');
+  const list = useReturns({warehouseId, status: tab || undefined});
+  const kpis = useLoad(sig => repo.kpis({warehouseId, from: period.from, to: period.to}, {signal: sig}), [warehouseId, period.from, period.to]);
+  const credit = kpis.data?.refundCreditPaise;
 
   return (
-    <GFPage cfg={RETURNS_FLOW} slug="refund" section="Refund / Credit Note Status" sectionSub="Credit notes are raised automatically after disposition; Finance settles them as wallet credit, bank refund or credit against the next order." sectionSmall>
-      <GFCard title="Credit notes" action={<span className="text-[0.76rem] font-semibold text-ink-2">Pending value {inr(total)}</span>}>
-        <RTable head={['Credit note', 'Return / order', 'Customer', 'Amount', 'Mode', 'Status', 'Action']} minW={900}>
-          {list.map(r => (
-            <tr key={r.id} className={cn(r.id === want && 'bg-orange-soft/40')}>
-              <RTd className="font-semibold whitespace-nowrap">{r.credit.note}</RTd>
-              <RTd className="whitespace-nowrap">
-                {r.id}
-                <p className="text-[0.66rem] text-ink-3">{r.order}</p>
-              </RTd>
-              <RTd>
-                {r.customer}
-                <p className="text-[0.66rem] text-ink-3">
-                  {r.product} · {r.disposition}
-                </p>
-              </RTd>
-              <RTd className="font-semibold whitespace-nowrap">{inr(r.credit.amount)}</RTd>
-              <RTd>{r.credit.mode}</RTd>
-              <RTd>
-                <StatusTag s={r.credit.status} />
-              </RTd>
-              <RTd>
-                <SmallBtn onClick={() => openCn(r)} arrow>
-                  Credit note
-                </SmallBtn>
-              </RTd>
-            </tr>
-          ))}
-        </RTable>
+    <GFPage cfg={RETURNS_FLOW} slug="refund" section="Refund / Credit Note Status" sectionSub="Credit notes and refunds are raised by order-service from the accepted (credit-eligible) quantity the warehouse reports." sectionSmall>
+      <GFCard title="Credit notes" action={<span className="flex items-center gap-2 text-[0.76rem] font-semibold text-ink-2">Refund / credit value {credit === null || credit === undefined ? <ComingSoon /> : paise(credit)}</span>}>
+        <Note>Read-only. Refund and credit-note details live in order-service and are not mirrored to the warehouse yet; each return shows the Coming-soon chip until they are.</Note>
+        <div className="mt-3">
+          <Tabs tabs={TABS} value={tab} onChange={setTab} />
+        </div>
+        <ListState list={list} empty="No returns here yet.">
+          <RTable head={['Return', 'Order return', 'Product', 'Return value', 'Units', 'Closed', 'Status', 'Refund / credit note']} minW={1000}>
+            {list.items.map(r => (
+              <tr key={r.id}>
+                <RTd className="font-semibold whitespace-nowrap">
+                  {r.returnNo}
+                  <p className="text-[0.66rem] font-normal text-ink-3">{r.type === 'RTO' ? 'RTO' : 'Customer return'}</p>
+                </RTd>
+                <RTd className="whitespace-nowrap">{r.orderReturnNo ?? '—'}</RTd>
+                <RTd>{r.productSummary ?? '—'}</RTd>
+                <RTd className="whitespace-nowrap">{paise(r.valuePaise)}</RTd>
+                <RTd>{nf(r.receivedUnits)}</RTd>
+                <RTd className="whitespace-nowrap">{dateText(r.closedAt)}</RTd>
+                <RTd>
+                  <StatusTag s={r.status} label={r.statusLabel ?? humanize(r.status)} />
+                </RTd>
+                <RTd>
+                  <RefundCell r={r} />
+                </RTd>
+              </tr>
+            ))}
+          </RTable>
+        </ListState>
       </GFCard>
-      <GFModal
-        open={!!cur}
-        title="Credit Note"
-        busy={busy}
-        confirmLabel={pending ? 'Issue credit note' : 'Done'}
-        note={pending ? undefined : `${cur?.credit.note} is already ${cur?.credit.status.toLowerCase()}; no further action needed.`}
-        onClose={() => setView(null)}
-        onConfirm={confirm}
-        rows={cur ? [['Credit note', cur.credit.note], ['Return / order', `${cur.id} · ${cur.order}`], ['Customer', cur.customer], ['Item', `${cur.product} · ${cur.received} ${cur.unit}`], ['Disposition', cur.disposition ?? '—'], ['Amount', inr(cur.credit.amount)], ['Status', cur.credit.status]] : []}>
-        {pending ? (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-[0.88rem]">
-            <span>Refund mode</span>
-            <MiniSelect label="Refund mode" value={mode} options={d.refundModes} onChange={setMode} className="w-[260px]" />
-          </div>
-        ) : null}
-      </GFModal>
     </GFPage>
   );
 }
@@ -96,7 +72,7 @@ function Refund({d, reload}: {d: ReturnsData; reload: () => void}) {
 export default function RefundStatusPage() {
   return (
     <Suspense>
-      <WithReturns>{(d, reload) => <Refund d={d} reload={reload} />}</WithReturns>
+      <Refund />
     </Suspense>
   );
 }

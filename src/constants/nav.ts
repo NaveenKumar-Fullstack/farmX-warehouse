@@ -276,3 +276,173 @@ export const STOCK_TABS = [
   {label: 'Ownership', href: '/in-stock/ownership'},
   {label: 'Stock Status', href: '/in-stock/stock-status'},
 ] as const;
+
+/**
+ * D9 main menu frame: which permission keys (any of) and /me module flag show a module or a
+ * submenu. A module with children is shown when at least one child is. The backend still checks
+ * every call; this only hides what the user's role cannot open at the warehouse in scope.
+ * Keys: warehouse-service guards.ts (WAREHOUSE_PERMISSIONS) + quality-service.
+ */
+export type NavAccess = {perm?: readonly string[]; module?: string};
+
+const VIEW = ['warehouse.view'];
+const GATE = ['gate.view', 'gate.operate', 'gate.security'];
+const RECV = ['inventory.receive', 'receiving.inspect', 'receiving.grn'];
+const INV = ['inventory.view'];
+const FUL = ['fulfilment.view', 'fulfilment.manage'];
+const DISPATCH = ['logistics.dispatch_assign', 'logistics.consignment_view', 'fulfilment.view'];
+
+export const NAV_ACCESS: Record<string, NavAccess> = {
+  // Dashboard
+  '/dashboard': {perm: VIEW, module: 'dashboard'},
+  '/dashboard/stock': {perm: INV},
+  '/dashboard/order-status': {perm: FUL, module: 'orders'},
+  '/alerts': {perm: VIEW},
+  '/dashboard/team': {perm: ['warehouse.team_manage', 'warehouse.view'], module: 'team'},
+  '/dashboard/ownership': {perm: INV},
+  '/dashboard/sla': {perm: ['reports.view', 'fulfilment.view']},
+  // Inbound
+  '/inbound/dashboard': {perm: [...GATE, ...RECV]},
+  '/inbound/expected': {perm: GATE},
+  '/gate/asn': {perm: GATE},
+  '/gate': {perm: GATE},
+  '/gate/dock': {perm: GATE, module: 'docks'},
+  '/receiving': {perm: RECV},
+  '/receiving/variances': {perm: ['receiving.inspect', 'receiving.variance_approve']},
+  '/inbound': {perm: ['receiving.grn', 'receiving.grn_approve', 'inventory.receive']},
+  '/receiving/quality': {perm: ['receiving.inspect', 'quality.view']},
+  '/receiving/debit-note': {perm: ['receiving.debit_note_manage', 'receiving.debit_note_approve', 'vendors.view']},
+  '/qr-label': {perm: ['labels.manage', 'labels.reprint_approve']},
+  '/put-away': {perm: ['putaway.assign', 'putaway.approve', 'floor.move'], module: 'putaway'},
+  // Inventory
+  '/in-stock': {perm: INV},
+  '/in-stock/all': {perm: INV},
+  '/in-stock/physical': {perm: INV},
+  '/in-stock/accounting': {perm: ['inventory.view', 'accounting.verify', 'accounting.post']},
+  '/in-stock/batch': {perm: INV},
+  '/in-stock/movements': {perm: INV},
+  '/in-stock/reconciliation': {perm: ['inventory.adjust', 'counts.manage', 'inventory.adjust_major']},
+  '/in-stock/locations': {perm: INV, module: 'storage'},
+  '/in-stock/cycle-count': {perm: ['counts.manage', 'counts.count']},
+  // Refill
+  '/in-stock/restock': {perm: ['inventory.restock_request', 'inventory.restock_approve', 'inventory.view']},
+  '/in-stock/low-stock': {perm: INV},
+  '/in-stock/restock/monthly': {perm: ['inventory.restock_request', 'inventory.view']},
+  '/in-stock/restock/request': {perm: ['inventory.restock_request']},
+  '/in-stock/restock/planning': {perm: ['inventory.view'], module: 'stockStats'},
+  '/in-stock/restock/rules': {perm: ['inventory.configure', 'inventory.view']},
+  '/in-stock/restock/requests': {perm: ['inventory.restock_request', 'inventory.restock_approve']},
+  '/in-stock/restock/po': {perm: ['inventory.restock_request', 'inventory.restock_approve', 'inventory.view']},
+  '/in-stock/restock/expected': {perm: [...GATE, 'inventory.view']},
+  // Fulfilment
+  '/fulfilment': {perm: FUL, module: 'orders'},
+  '/fulfilment/new': {perm: FUL},
+  '/fulfilment/allocation': {perm: ['fulfilment.manage', 'fulfilment.reallocate']},
+  '/fulfilment/fefo': {perm: ['fulfilment.manage', 'fulfilment.fefo_override']},
+  '/fulfilment/tasks': {perm: ['fulfilment.manage', 'fulfilment.supervise']},
+  '/fulfilment/processing': {perm: FUL},
+  '/fulfilment/dispatched': {perm: FUL},
+  '/fulfilment/delivered': {perm: FUL},
+  '/fulfilment/exceptions': {perm: [...FUL, 'inventory.exception_raise']},
+  '/fulfilment/split': {perm: FUL},
+  '/fulfilment/holds': {perm: [...FUL, 'compliance.review']},
+  '/fulfilment/compliance': {perm: ['compliance.review', 'fulfilment.view']},
+  '/fulfilment/bulk': {perm: FUL},
+  // Picking & packing
+  '/pick-pack': {perm: ['inventory.pick', ...FUL]},
+  '/pick-pack/queue': {perm: ['inventory.pick', 'fulfilment.manage']},
+  '/pick-pack/packing': {perm: ['inventory.pick', 'fulfilment.manage']},
+  '/pick-pack/exceptions': {perm: ['inventory.pick', 'inventory.exception_raise', 'fulfilment.manage']},
+  // Dispatch
+  '/dispatch': {perm: DISPATCH},
+  '/dispatch/ready': {perm: DISPATCH},
+  '/dispatch/logistics': {perm: ['logistics.dispatch_assign']},
+  '/dispatch/schedule': {perm: DISPATCH},
+  '/dispatch/documents': {perm: [...DISPATCH, 'compliance.review']},
+  '/dispatch/scan-out': {perm: ['logistics.dispatch_assign', 'fulfilment.manage']},
+  '/dispatch/tracking': {perm: ['logistics.consignment_view', 'logistics.delivery_confirm']},
+  '/dispatch/failed': {perm: ['logistics.delivery_exception_manage', 'logistics.consignment_view']},
+  '/dispatch/gate-pass': {perm: [...GATE, 'logistics.dispatch_assign']},
+  // Transfers
+  '/transfer': {perm: ['inventory.transfer', 'inventory.view']},
+  '/transfer/create': {perm: ['inventory.transfer']},
+  '/transfer/approvals': {perm: ['inventory.transfer', 'inventory.restock_approve']},
+  '/transfer/pick': {perm: ['inventory.transfer', 'inventory.pick']},
+  '/transfer/in-transit': {perm: ['inventory.transfer', 'inventory.view']},
+  '/transfer/receiving': {perm: ['inventory.receive', 'inventory.transfer']},
+  '/transfer/completed': {perm: ['inventory.transfer', 'inventory.view']},
+  '/transfer/documents': {perm: ['inventory.transfer', 'inventory.view']},
+  '/transfer/replenishment': {perm: ['inventory.transfer', 'inventory.restock_request']},
+  '/transfer/variances': {perm: ['inventory.transfer', 'inventory.adjust']},
+  // Quality
+  '/quality': {perm: ['quality.view']},
+  '/quality/cold-chain': {perm: ['cold_chain.view', 'cold_chain.manage']},
+  '/quality/quarantine': {perm: ['quality.view', 'quality.hold_create', 'inventory.quarantine_release']},
+  '/quality/recall': {perm: ['quality.view']},
+  '/quality/exceptions': {perm: ['inventory.exception_raise', 'inventory.exception_approve', 'quality.view']},
+  '/quality/compliance': {perm: ['compliance.review']},
+  '/quality/invoices': {perm: ['compliance.review', 'fulfilment.view']},
+  '/quality/licences': {perm: ['compliance.review']},
+  '/quality/registers': {perm: ['compliance.review', 'quality.view', 'reports.view']},
+  // Returns
+  '/returns': {perm: ['returns.view', 'returns.manage']},
+  '/returns/pickup': {perm: ['returns.view', 'returns.manage']},
+  '/returns/receiving': {perm: ['inventory.receive', 'returns.manage']},
+  '/returns/qc': {perm: ['returns.manage', 'quality.view']},
+  '/returns/disposition': {perm: ['returns.manage']},
+  '/returns/refund': {perm: ['returns.view']},
+  '/returns/vendor': {perm: ['returns.manage', 'vendors.view']},
+  // Vendor & settlement
+  '/vendors': {perm: ['vendors.view', 'inventory.view']},
+  '/vendors/stock': {perm: ['vendors.view', 'inventory.view']},
+  '/vendors/ownership': {perm: ['vendors.view']},
+  '/vendors/payables': {perm: ['vendors.view', 'settlements.approve']},
+  '/vendors/settlement': {perm: ['vendors.view', 'settlements.approve']},
+  '/vendors/ageing': {perm: ['vendors.view', 'inventory.view']},
+  '/vendors/deductions': {perm: ['vendors.view']},
+  '/vendors/portal': {perm: ['vendors.view']},
+  // Reports
+  '/reports': {perm: ['reports.view', 'inventory.view']},
+  '/reports/dashboard': {perm: ['reports.view']},
+  '/reports/operational': {perm: ['reports.view']},
+  '/reports/inventory': {perm: ['reports.view', 'inventory.view']},
+  '/reports/logistics': {perm: ['reports.view', 'logistics.consignment_view']},
+  '/reports/vendor': {perm: ['reports.view', 'vendors.view']},
+  '/reports/finance': {perm: ['reports.view', 'accounting.verify', 'accounting.post']},
+  '/reports/custom': {perm: ['reports.view']},
+  // Team
+  '/team': {perm: ['warehouse.team_manage', 'warehouse.view'], module: 'team'},
+  '/team/members': {perm: ['warehouse.team_manage', 'warehouse.view']},
+  '/team/tasks': {perm: VIEW},
+  '/team/priorities': {perm: ['warehouse.team_manage']},
+  '/team/shifts': {perm: ['warehouse.team_manage', 'warehouse.view'], module: 'calendar'},
+  '/team/productivity': {perm: ['warehouse.team_manage', 'reports.view']},
+  '/team/incentives': {perm: ['warehouse.team_manage']},
+  '/team/reassign': {perm: ['warehouse.team_manage', 'fulfilment.supervise']},
+  '/team/approvals': {perm: VIEW},
+  // Setup
+  '/setup/storage': {perm: ['warehouse.view', 'warehouse.configure']},
+  '/setup': {perm: VIEW, module: 'multiWarehouse'},
+  '/setup/sku': {perm: ['catalogue.view', 'vendors.view', 'inventory.view']},
+  '/setup/logistics': {perm: ['warehouse.configure', 'routing.manage', 'warehouse.view'], module: 'serviceAreas'},
+  '/setup/reasons': {perm: VIEW},
+  '/setup/labels': {perm: ['labels.manage', 'warehouse.configure']},
+  '/setup/users': {perm: ['warehouse.team_manage', 'warehouse.view']},
+  '/setup/approvals': {perm: VIEW},
+  '/setup/audit': {perm: VIEW},
+  '/setup/notifications': {perm: VIEW},
+  '/setup/system': {perm: VIEW},
+  '/setup/integrations': {perm: VIEW},
+};
+
+/** Menu with only what `allowed` lets through (parents kept when a child is visible). */
+export function visibleNav(items: readonly NavItem[], allowed: (a: NavAccess | undefined) => boolean): NavItem[] {
+  return items.flatMap(it => {
+    if (!it.children) return allowed(NAV_ACCESS[it.href]) ? [it] : [];
+    const children = it.children.filter(c => allowed(NAV_ACCESS[c.href]));
+    if (!children.length) return [];
+    // The module row itself links to its first visible page when its own page is hidden.
+    const href = allowed(NAV_ACCESS[it.href]) ? it.href : children[0].href;
+    return [{...it, href, children}];
+  });
+}

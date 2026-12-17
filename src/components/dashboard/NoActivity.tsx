@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import {useState} from 'react';
 import {CalendarDays, ChevronDown, Plus} from 'lucide-react';
-import {MOCK_DATE_PRESETS} from '@/mocks/dashboards.mock';
+import {rangeOptions} from '@/lib/dateRange';
 import {cn} from '@/lib/hooks';
 import {useScope} from '@/store';
 import {AssetImage} from '../ui/AssetImage';
@@ -57,9 +57,9 @@ export function NoActivity({warehouseName}: {warehouseName: string}) {
           </button>
           {menu === 'calendar' ? (
             <div className="rise absolute right-0 top-full z-30 mt-2 w-64 rounded-2xl border border-line bg-surface p-1.5 text-left shadow-pop">
-              {MOCK_DATE_PRESETS.map(p => (
+              {rangeOptions().map(p => (
                 <button key={p.id} onClick={() => (setRange(p.id), setMenu(null))} className={cn('block w-full rounded-xl px-3 py-2 text-left text-[0.86rem] hover:bg-muted', range === p.id && 'bg-brand-soft font-semibold text-brand')}>
-                  {p.label}
+                  {p.label} <span className="text-ink-3">· {p.hint}</span>
                 </button>
               ))}
             </div>

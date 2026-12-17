@@ -1,33 +1,16 @@
-/** Vendor & Settlement overview dashboard (Figma W11.01). */
-import {isMockMode} from '@/constants/api';
-import * as M from '@/mocks/vendor-dashboard.mock';
-import {get, mock} from './http';
+/**
+ * Vendor & Settlement overview (Figma W11.01, Prompt 11). Panel reads only: stock/ownership/kpis (SOR / FarmX / JIT
+ * value split), receiving/top-vendors and receiving/vendor-scorecard, plus the latest title events. Supply trend,
+ * procurement by category and settlement status have no panel route (Future: shown with the Coming-soon chip).
+ */
+import {vendorFlowRepository as v, type DateRange, type OwnershipKpis, type Scorecard, type TitleEvent, type TopVendor} from './vendor-flow.repository';
 
-export type {TopVendor, VendorTxn, VendorTxnStatus, VendorTxnType} from '@/mocks/vendor-dashboard.mock';
-
-export type VendorDashboard = {
-  kpis: typeof M.MOCK_VENDOR_KPIS;
-  trend: typeof M.MOCK_SUPPLY_TREND;
-  performance: typeof M.MOCK_VENDOR_PERFORMANCE;
-  settlement: typeof M.MOCK_SETTLEMENT_STATUS;
-  categories: typeof M.MOCK_PROCUREMENT_CATEGORIES;
-  purchaseVsSor: typeof M.MOCK_PURCHASE_VS_SOR;
-  topVendors: M.TopVendor[];
-  transactions: M.VendorTxn[];
-};
+type Sig = {signal?: AbortSignal};
+export type {OwnershipKpis, Scorecard, TitleEvent, TopVendor};
 
 export const vendorDashboardRepository = {
-  dashboard: (): Promise<VendorDashboard> =>
-    isMockMode()
-      ? mock({
-          kpis: M.MOCK_VENDOR_KPIS,
-          trend: M.MOCK_SUPPLY_TREND,
-          performance: M.MOCK_VENDOR_PERFORMANCE,
-          settlement: M.MOCK_SETTLEMENT_STATUS,
-          categories: M.MOCK_PROCUREMENT_CATEGORIES,
-          purchaseVsSor: M.MOCK_PURCHASE_VS_SOR,
-          topVendors: M.MOCK_TOP_VENDORS,
-          transactions: M.MOCK_VENDOR_TXNS,
-        })
-      : get<VendorDashboard>('/vendors/dashboard'),
+  ownershipKpis: (warehouseId: string | undefined, o: Sig = {}) => v.ownershipKpis(warehouseId, o),
+  topVendors: (r: DateRange, o: Sig = {}) => v.topVendors({...r, limit: 5}, o),
+  scorecard: (r: DateRange, o: Sig = {}) => v.scorecard(r, o),
+  recentTitleEvents: (warehouseId: string | undefined, o: Sig = {}) => v.titleEvents({warehouseId}, undefined, o),
 };

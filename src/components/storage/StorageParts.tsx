@@ -1,9 +1,13 @@
 'use client';
 import Link from 'next/link';
 import {useState, type ReactNode} from 'react';
+import {useLoad} from '@/api/useOp';
+import {nf} from '@/components/dashboard/useDash';
+import {useWrite} from '@/components/dashboard/useWrite';
 import {FieldModal, FlowField, fieldCls} from '@/components/gate/FieldModal';
-import type {GridBin} from '@/mocks/storage.mock';
-import {binFree, binProduct, storageRepository} from '@/repositories/storage.repository';
+import {cn} from '@/lib/hooks';
+import {binTransferRepository} from '@/repositories/binTransfer.repository';
+import {gridBins, storageRepository, type BinException, type BinExceptionType, type BinState, type Grid} from '@/repositories/storage.repository';
 import {toast} from '@/store';
 
 export const storageCard = 'rounded-[18px] border border-line bg-surface p-4 shadow-card sm:p-5';
@@ -36,80 +40,127 @@ export function StorageHeader({page, title, sub, code, action}: {page: string; t
   );
 }
 
-/** Bin transfer: same storage class, same product (or an empty bin), within free space. */
-export function TransferModal({bins, initial, onClose, onDone}: {bins: GridBin[]; initial: string; onClose: () => void; onDone: () => void}) {
-  const [from, setFrom] = useState(initial);
+export const STATE_CLS: Record<BinState, string> = {
+  AVAILABLE: 'border-green/40 bg-green-soft text-green',
+  OCCUPIED: 'border-amber/40 bg-amber-soft text-amber',
+  FULL: 'border-red/40 bg-red-soft text-red',
+  RESERVED: 'border-blue/40 bg-blue-soft text-blue',
+  BLOCKED: 'border-ink-3/40 bg-muted text-ink-2',
+  FROZEN: 'border-sky/40 bg-sky-soft text-[#0e7490]',
+};
+export const STATE_DOT: Record<BinState, string> = {AVAILABLE: 'bg-green', OCCUPIED: 'bg-amber', FULL: 'bg-red', RESERVED: 'bg-blue', BLOCKED: 'bg-ink-3', FROZEN: 'bg-sky'};
+
+/**
+ * Bin transfer (BT-): pick the source bin, the batches and quantities to move (released stock only),
+ * and the destination. The server checks compatibility and capacity (422 / 409 with reasons).
+ */
+export function TransferModal({grid, initialBinId, onClose, onDone}: {grid: Grid; initialBinId?: string; onClose: () => void; onDone: () => void}) {
+  const bins = gridBins(grid);
+  const [from, setFrom] = useState(initialBinId && bins.some(b => b.id === initialBinId && b.usedUnits > 0) ? initialBinId : '');
   const [to, setTo] = useState('');
-  const [qty, setQty] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  const src = bins.find(b => b.code === from);
-  const targets = src ? bins.filter(b => b.code !== src.code && b.storageClass === src.storageClass && binFree(b) > 0 && (!b.used || binProduct(b) === binProduct(src))) : [];
+  const [qty, setQty] = useState<Record<string, string>>({});
+  const [remarks, setRemarks] = useState('');
+  const write = useWrite();
+  const src = useLoad(sig => (from ? storageRepository.bin(from, {signal: sig}) : Promise.resolve(null)), [from]);
+  const batches = (src.data?.stock ?? []).filter(r => r.qty.available > 0);
+  const lines = batches.map(r => ({batchId: r.batch.id, qty: Number(qty[r.batch.id] || 0), max: r.qty.available})).filter(l => l.qty > 0);
+  const over = lines.find(l => l.qty > l.max);
   const submit = async () => {
-    setBusy(true);
-    setErr('');
-    try {
-      const r = await storageRepository.transfer(from, to, Number(qty));
-      toast.success(`Transfer ${r.id} recorded`, `${qty} units ${from} to ${to}`);
-      onDone();
-      onClose();
-    } catch (e) {
-      setErr((e as Error).message);
-      setBusy(false);
-    }
+    if (!from || !to || !lines.length || over) return;
+    const body = lines.length === 1 ? {batchId: lines[0]!.batchId, qty: lines[0]!.qty} : {lines: lines.map(({batchId, qty: q}) => ({batchId, qty: q}))};
+    const r = await write.run(key => binTransferRepository.create({warehouseId: grid.warehouseId, sourceBinId: from, destBinId: to, ...body, ...(remarks.trim() ? {remarks: remarks.trim()} : {})}, key));
+    if (!r) return;
+    const tasks = 'lines' in r ? r.lines : [r];
+    toast.success(`${tasks.map(t => t.taskNo).join(', ')} created`, 'Scan the source and destination bins on the transfer page to finish.');
+    onDone();
+    onClose();
   };
+  const err = Object.values(write.fieldErrors).join(' · ');
   return (
-    <FieldModal open title="Bin transfer" sub="Move stock between two bins of the same storage class." primary="Transfer stock" onPrimary={submit} onClose={onClose} busy={busy} error={err} disabled={!from || !to || !qty}>
+    <FieldModal open title="Bin transfer" sub="Move released stock from one bin to another compatible bin." primary="Create transfer" onPrimary={submit} onClose={onClose} busy={write.busy} error={err || (over ? 'A quantity is above what is available.' : '')} disabled={!from || !to || !lines.length || !!over}>
       <FlowField label="From bin" required>
-        <select
-          value={from}
-          onChange={e => {
-            setFrom(e.target.value);
-            setTo('');
-            setErr('');
-          }}
-          className={fieldCls}
-          aria-label="From bin">
+        <select value={from} onChange={e => (setFrom(e.target.value), setTo(''), setQty({}))} className={fieldCls} aria-label="From bin">
           <option value="">Select source bin</option>
           {bins
-            .filter(b => b.used > 0)
+            .filter(b => b.usedUnits > 0)
             .map(b => (
-              <option key={b.code} value={b.code}>
-                {b.code} · {binProduct(b)} · {b.used} units
+              <option key={b.id} value={b.id}>
+                {b.code} · {b.zone.name} · {nf(b.usedUnits)} units
               </option>
             ))}
         </select>
       </FlowField>
+      {from ? (
+        <FlowField label="Batches to move" required>
+          <div className="w-full space-y-2">
+            {src.status === 'loading' ? <p className="text-[0.86rem] text-ink-3">Loading bin stock…</p> : null}
+            {src.status === 'success' && !batches.length ? <p className="text-[0.86rem] text-ink-3">No released stock in this bin.</p> : null}
+            {batches.slice(0, 20).map(r => (
+              <label key={r.batch.id} className="flex items-center gap-3 text-[0.88rem]">
+                <span className="min-w-0 flex-1">
+                  {r.product.name ?? r.product.sku ?? '—'} <span className="font-mono text-[0.76rem] text-ink-2">{r.batch.batchNo ?? ''}</span>
+                  <span className="block text-[0.76rem] text-ink-3">{nf(r.qty.available)} available</span>
+                </span>
+                <input value={qty[r.batch.id] ?? ''} onChange={e => setQty(x => ({...x, [r.batch.id]: e.target.value.replace(/\D/g, '')}))} inputMode="numeric" placeholder="0" aria-label={`Quantity of ${r.batch.batchNo ?? 'batch'}`} className={cn('h-9 w-24 rounded-md border bg-surface text-center', Number(qty[r.batch.id] || 0) > r.qty.available ? 'border-red' : 'border-line')} />
+              </label>
+            ))}
+          </div>
+        </FlowField>
+      ) : null}
       <FlowField label="To bin" required>
-        <select
-          value={to}
-          onChange={e => {
-            setTo(e.target.value);
-            setErr('');
-          }}
-          disabled={!src}
-          className={fieldCls}
-          aria-label="To bin">
-          <option value="">{src ? 'Select destination bin' : 'Choose a source bin first'}</option>
-          {targets.map(b => (
-            <option key={b.code} value={b.code}>
-              {b.code} · {binFree(b)} free{b.used ? ` · ${binProduct(b)}` : ''}
+        <select value={to} onChange={e => setTo(e.target.value)} disabled={!from} className={fieldCls} aria-label="To bin">
+          <option value="">{from ? 'Select destination bin' : 'Choose a source bin first'}</option>
+          {bins
+            .filter(b => b.id !== from && b.state !== 'BLOCKED' && b.state !== 'FROZEN' && b.state !== 'FULL')
+            .map(b => (
+              <option key={b.id} value={b.id}>
+                {b.code} · {b.zone.name} · {b.maxUnits === null ? 'no unit limit' : `${nf(Math.max(0, b.maxUnits - b.usedUnits))} free`}
+              </option>
+            ))}
+        </select>
+      </FlowField>
+      <FlowField label="Remarks">
+        <input value={remarks} onChange={e => setRemarks(e.target.value.slice(0, 500))} placeholder="Optional" aria-label="Remarks" className={fieldCls} />
+      </FlowField>
+    </FieldModal>
+  );
+}
+
+const EXC_TYPES: {value: BinExceptionType; label: string}[] = [
+  {value: 'CAPACITY', label: 'Capacity (bin over-full / wrong size)'},
+  {value: 'TEMPERATURE', label: 'Temperature out of range'},
+  {value: 'LOCATION', label: 'Location (bin missing / mislabelled)'},
+];
+
+
+/** Raise a bin exception (EX-): the bin is blocked for allocation while it is open. */
+export function ExceptionModal({binId, code, onClose, onDone}: {binId: string; code: string; onClose: () => void; onDone: (t: BinException) => void}) {
+  const [type, setType] = useState<BinExceptionType | ''>('');
+  const [note, setNote] = useState('');
+  const write = useWrite();
+  const submit = async () => {
+    if (!type || note.trim().length < 3) return;
+    const t = await write.run(key => storageRepository.raiseException(binId, {type, note: note.trim()}, key));
+    if (t) {
+      toast.success(`${t.exNo} raised`, `Bin ${t.binCode} is blocked until it is resolved`);
+      onDone(t);
+    }
+  };
+  return (
+    <FieldModal open title="Raise bin exception" sub="Record a capacity, temperature or location problem. One open exception per bin and type." primary="Submit exception" onPrimary={submit} onClose={onClose} busy={write.busy} error={Object.values(write.fieldErrors).join(' · ')} disabled={!type || note.trim().length < 3}>
+      <FlowField label="Bin">{code}</FlowField>
+      <FlowField label="Exception type" required>
+        <select value={type} onChange={e => setType(e.target.value as BinExceptionType)} className={fieldCls} aria-label="Exception type">
+          <option value="">Select exception type</option>
+          {EXC_TYPES.map(t => (
+            <option key={t.value} value={t.value}>
+              {t.label}
             </option>
           ))}
         </select>
       </FlowField>
-      <FlowField label="Quantity" required>
-        <input
-          value={qty}
-          onChange={e => {
-            setQty(e.target.value.replace(/\D/g, ''));
-            setErr('');
-          }}
-          inputMode="numeric"
-          placeholder={src ? `Up to ${src.used}` : 'Units'}
-          aria-label="Quantity"
-          className={fieldCls}
-        />
+      <FlowField label="Note" required>
+        <input value={note} onChange={e => setNote(e.target.value)} placeholder="What did you find?" aria-label="Note" className={fieldCls} />
       </FlowField>
     </FieldModal>
   );

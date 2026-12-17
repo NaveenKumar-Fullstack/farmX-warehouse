@@ -1,61 +1,60 @@
 'use client';
-import {useState} from 'react';
-import {X} from 'lucide-react';
-import {OutlineBtn, StatTile, StockHeader, StockTabs, recordHref} from '@/components/stock/StockShell';
-import {Modal} from '@/components/ui/Modal';
-import {Button, ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, fmt, useResource} from '@/lib/hooks';
-import {warehouseRepository} from '@/repositories/warehouse.repository';
-import {toast} from '@/store';
-import type {OrderReservation, ReservationState} from '@/types';
+import Link from 'next/link';
+import {useSearchParams} from 'next/navigation';
+import {Suspense, useEffect, useState} from 'react';
+import {Search} from 'lucide-react';
+import {useLoad} from '@/api/useOp';
+import {Block, label, nf, timeText, useDashScope} from '@/components/dashboard/useDash';
+import {PageNav} from '@/components/stock/PageNav';
+import {OutlineBtn, StatTile, StockHeader, StockTabs, productHref, recordHref} from '@/components/stock/StockShell';
+import {Modal, ModalClose} from '@/components/ui/Modal';
+import {Button, PageSkeleton} from '@/components/ui/primitives';
+import {cn} from '@/lib/hooks';
+import {stockRepository as S, type Reservation, type ResTab} from '@/repositories/stock.repository';
+import {useCan} from '@/store/shell';
 
-const TABS: {id: ReservationState; label: string}[] = [
-  {id: 'Reserved', label: 'Active reservations'},
-  {id: 'Picked', label: 'Picked'},
-  {id: 'Released', label: 'Released history'},
+const TABS: {id: ResTab; label: string}[] = [
+  {id: 'active', label: 'Active reservations'},
+  {id: 'picked', label: 'Picked'},
+  {id: 'released', label: 'Released history'},
 ];
-const STATE_TONE: Record<ReservationState, string> = {Reserved: 'bg-green-soft text-green', Picked: 'bg-blue-soft text-blue', Released: 'bg-muted text-ink-2'};
+const STATE_TONE: Record<string, string> = {RESERVED: 'bg-blue-soft text-blue', ALLOCATED: 'bg-blue-soft text-blue', PICKED: 'bg-green-soft text-green', PACKED: 'bg-green-soft text-green', RELEASED: 'bg-muted text-ink-2', CANCELLED: 'bg-muted text-ink-2'};
+const th = 'px-3 py-3.5';
 
-export default function ReservationsPage() {
-  const res = useResource(warehouseRepository.ledger.all);
-  const [tab, setTab] = useState<ReservationState>('Reserved');
-  const [view, setView] = useState<OrderReservation | null>(null);
-  const [busy, setBusy] = useState<'' | 'pick' | 'release'>('');
-  const d = res.data;
-  if (res.status === 'error' && !d) return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d) return <PageSkeleton />;
-  const active = d.reservations.filter(r => r.state === 'Reserved');
-  const rows = d.reservations.filter(r => r.state === tab);
-  const packs = active.reduce((t, r) => t + r.qty, 0);
-  const batches = new Set(active.map(r => r.recordId)).size;
-  const rec = view ? d.records.find(r => r.id === view.recordId) : undefined;
-
-  const act = async (action: 'pick' | 'release') => {
-    if (!view) return;
-    setBusy(action);
-    try {
-      const x = await warehouseRepository.ledger.reservationAction(view.id, action);
-      toast.success(action === 'pick' ? 'Marked as picked' : 'Reservation released', `${x.orderId} · ${fmt(x.qty)} packs ${action === 'pick' ? 'left the bin' : 'back to available'}`);
-      setView(null);
-      res.retry();
-    } catch (e) {
-      toast.error('Action failed', (e as Error).message);
-    } finally {
-      setBusy('');
-    }
-  };
+/** W4.05 Reserved Stock: stock held for customer orders (stock/reservations, read-only; release lives in Order fulfilment). */
+function ReservationsView() {
+  const sp = useSearchParams();
+  const can = useCan();
+  const {warehouseId} = useDashScope();
+  const [tab, setTab] = useState<ResTab>((['active', 'picked', 'released'] as const).find(t => t === sp.get('tab')) ?? 'active');
+  const [q, setQ] = useState(sp.get('q') ?? '');
+  const [query, setQuery] = useState(q);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [view, setView] = useState<Reservation | null>(null);
+  useEffect(() => {
+    const t = setTimeout(() => setQuery(q.trim()), 300);
+    return () => clearTimeout(t);
+  }, [q]);
+  useEffect(() => setPage(1), [tab, query, warehouseId]);
+  const kpis = useLoad(sig => S.reservationKpis(warehouseId, {signal: sig}), [warehouseId]);
+  const res = useLoad(sig => S.reservations({tab, warehouseId, q: query || undefined}, page, limit, {signal: sig}), [tab, warehouseId, query, page, limit]);
+  const k = kpis.data;
+  const v = (n: number | undefined) => (kpis.status === 'loading' ? '…' : nf(n));
 
   return (
     <div className="rise space-y-5">
       <StockHeader crumb="Reserved Stock" title="Reserved Stock" badge="W4.05" subtitle="Review stock reserved for FarmX customer orders." action={<OutlineBtn href="/in-stock/overview">Stock overview</OutlineBtn>} />
       <StockTabs />
-      <div className="grid gap-3 sm:grid-cols-3">
-        <StatTile label="Reserved packs" value={packs} hint="All linked reservations" color="green" />
-        <StatTile label="Reserved batches" value={batches} hint="Across selected warehouses" color="blue" />
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        <StatTile label="Reserved packs" value={v(k?.reservedPacks)} hint="Allocated + picked, not yet shipped" color="green" />
+        <StatTile label="Allocated" value={v(k?.allocatedPacks)} hint="Waiting to be picked" color="blue" />
+        <StatTile label="Picked" value={v(k?.pickedPacks)} hint="Left the bin" color="green" />
+        <StatTile label="Not allocated" value={v(k?.notAllocatedPacks)} hint="Order lines with no stock held" color="orange" />
         <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
           <p className="text-[0.84rem] text-ink-2">Stock release</p>
-          <p className="mt-1 text-[1.75rem] leading-tight font-bold tracking-tight text-[#5f6b66] dark:text-ink-2">Controlled</p>
-          <p className="text-[0.78rem] text-ink-3">Via OMS approval</p>
+          <p className="mt-1 text-[1.75rem] leading-tight font-bold tracking-tight text-[#5f6b66] dark:text-ink-2">{k ? (k.releasePolicy === 'AUTO' ? 'Automatic' : 'Controlled') : '—'}</p>
+          <p className="text-[0.78rem] text-ink-3">{k ? `${nf(k.reservedBatches)} batches held` : ''}</p>
         </div>
       </div>
 
@@ -68,140 +67,170 @@ export default function ReservationsPage() {
               </button>
             ))}
           </div>
+          <label className="flex h-10 min-w-[220px] items-center gap-2 rounded-lg border border-line px-3">
+            <Search size={15} className="text-ink-3" />
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Order, shipment, SKU" aria-label="Search reservations" className="min-w-0 flex-1 bg-transparent text-[0.88rem] outline-none" />
+          </label>
           <OutlineBtn href="/in-stock/all">Back to stock</OutlineBtn>
         </div>
-        {tab !== 'Reserved' ? <h2 className="px-5 pt-5 pb-3 text-[1.05rem] font-semibold">{tab === 'Picked' ? 'Picked reservations' : 'Released history'}</h2> : null}
-        <div className="thin-scroll overflow-x-auto">
-          {tab === 'Reserved' ? (
-            <table className="w-full min-w-[860px] text-left text-[0.9rem]">
-              <thead className="bg-surface-2 text-[0.74rem] font-semibold tracking-[0.04em] text-ink-2 uppercase">
-                <tr>
-                  <th className="px-3 py-3.5 pl-5">Order ID</th>
-                  <th className="px-3 py-3.5">Product Name</th>
-                  <th className="px-3 py-3.5">Warehouse</th>
-                  <th className="px-3 py-3.5">Batch / Bin</th>
-                  <th className="px-3 py-3.5 text-center">Reserved Qty</th>
-                  <th className="px-3 py-3.5 text-center">Status</th>
-                  <th className="px-3 py-3.5 pr-5 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {rows.map(r => (
-                  <tr key={r.id} className="hover:bg-surface-2">
-                    <td className="px-3 py-3.5 pl-5 font-medium">{r.orderId}</td>
-                    <td className="px-3 py-3.5">{r.product}</td>
-                    <td className="px-3 py-3.5">{r.warehouse}</td>
-                    <td className="px-3 py-3.5">
-                      {r.batch} / {r.bin}
-                    </td>
-                    <td className="px-3 py-3.5 text-center font-bold">{fmt(r.qty)}</td>
-                    <td className="px-3 py-3.5 text-center">
-                      <span className={cn('rounded-md px-2 py-0.5 text-[0.76rem] font-semibold', STATE_TONE[r.state])}>{r.state}</span>
-                    </td>
-                    <td className="px-3 py-3.5 pr-5 text-right">
-                      <Button size="sm" onClick={() => setView(r)}>
-                        View reservation
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-                {!rows.length ? (
-                  <tr>
-                    <td colSpan={7} className="py-14 text-center text-ink-2">
-                      No records match your selection.
-                    </td>
-                  </tr>
-                ) : null}
-              </tbody>
-            </table>
-          ) : (
-            <table className="w-full min-w-[640px] text-left text-[0.9rem]">
-              <thead className="bg-surface-2 text-[0.86rem] font-semibold">
-                <tr>
-                  <th className="px-3 py-3 pl-7">Order ID</th>
-                  <th className="px-3 py-3">Product</th>
-                  <th className="px-3 py-3">Quantity</th>
-                  <th className="px-3 py-3">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {rows.map(r => (
-                  <tr key={r.id}>
-                    <td className="px-3 py-3.5 pl-7 font-medium">{r.orderId}</td>
-                    <td className="px-3 py-3.5">
-                      {r.product} <span className="text-[0.8rem] text-ink-3">· {r.warehouse}</span>
-                    </td>
-                    <td className="px-3 py-3.5">{fmt(r.qty)}</td>
-                    <td className="px-3 py-3.5">
-                      <span className={cn('rounded-md px-2 py-0.5 text-[0.76rem] font-semibold', STATE_TONE[r.state])}>{r.state}</span>
-                      {r.closedOn ? <span className="ml-2 text-[0.8rem] text-ink-3">{r.closedOn}</span> : null}
-                    </td>
-                  </tr>
-                ))}
-                {!rows.length ? (
-                  <tr>
-                    <td colSpan={4} className="py-16 text-center text-ink-2">
-                      No records match your selection.
-                    </td>
-                  </tr>
-                ) : null}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </section>
-
-      <Modal open={!!view} onClose={() => !busy && setView(null)} label="Reservation" className="max-w-[580px] p-6 sm:p-8">
-        {view && rec ? (
-          <>
-            <div className="flex items-start gap-3">
-              <div className="flex-1">
-                <p className="text-[1.45rem] font-bold tracking-tight">Reservation {view.orderId}</p>
-                <p className="text-[0.86rem] text-ink-2">FarmX · In-stock Management</p>
+        <Block s={res} h="h-64" className="m-4">
+          {d => (
+            <>
+              <div className="thin-scroll overflow-x-auto">
+                <table className="w-full min-w-[960px] text-left text-[0.9rem]">
+                  <thead className="bg-surface-2 text-[0.74rem] font-semibold tracking-[0.04em] text-ink-2 uppercase">
+                    <tr>
+                      <th className={`${th} pl-5`}>Order / Shipment</th>
+                      <th className={th}>Product</th>
+                      <th className={th}>Warehouse</th>
+                      <th className={th}>Batch / Bin</th>
+                      <th className={`${th} text-center`}>Qty</th>
+                      <th className={`${th} text-center`}>Status</th>
+                      <th className={th}>{tab === 'released' ? 'Released' : 'Reserved'}</th>
+                      <th className={`${th} pr-5 text-right`}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {d.items.map(r => (
+                      <tr key={r.allocationId} className="hover:bg-surface-2">
+                        <td className={`${th} pl-5`}>
+                          <p className="font-medium">{r.orderNo}</p>
+                          <p className="font-mono text-[0.74rem] text-ink-3">
+                            {r.shipmentNo}
+                            {r.customer ? ` · ${r.customer}` : ''}
+                          </p>
+                        </td>
+                        <td className={th}>
+                          <Link href={productHref(r.variantId)} className="hover:text-brand">
+                            {r.productName ?? '—'}
+                          </Link>
+                          <p className="font-mono text-[0.74rem] text-ink-3">{r.sku ?? ''}</p>
+                        </td>
+                        <td className={th}>{r.warehouse.name ?? '—'}</td>
+                        <td className={th}>
+                          {r.batch ? (
+                            <Link href={recordHref(r.batch.id)} className="hover:text-brand">
+                              {r.batch.batchNo}
+                            </Link>
+                          ) : (
+                            '—'
+                          )}{' '}
+                          / {r.bin?.code ?? '—'}
+                          {r.isFefo ? null : <span className="ml-1 rounded bg-amber-soft px-1 text-[0.7rem] text-amber">FEFO override</span>}
+                        </td>
+                        <td className={`${th} text-center font-bold`}>
+                          {nf(r.qty)}
+                          {r.pickedQty ? <span className="block text-[0.74rem] font-normal text-ink-3">{nf(r.pickedQty)} picked</span> : null}
+                        </td>
+                        <td className={`${th} text-center`}>
+                          <span className={cn('rounded-md px-2 py-0.5 text-[0.76rem] font-semibold', STATE_TONE[r.status] ?? 'bg-muted text-ink-2')}>{label(r.status)}</span>
+                          {r.heldOrder ? <span className="ml-1 text-[0.72rem] text-red">order held</span> : null}
+                        </td>
+                        <td className={`${th} text-[0.84rem]`}>
+                          {timeText(r.releasedAt ?? r.reservedAt)}
+                          {r.releaseReason ? <span className="block text-ink-3">{r.releaseReason}</span> : null}
+                        </td>
+                        <td className={`${th} pr-5 text-right`}>
+                          {can('fulfilment.view') ? (
+                            <Button size="sm" onClick={() => setView(r)}>
+                              View reservation
+                            </Button>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                    {!d.items.length ? (
+                      <tr>
+                        <td colSpan={8} className="py-14 text-center text-ink-2">
+                          No reservations here.
+                        </td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
               </div>
-              <button onClick={() => setView(null)} aria-label="Close" className="grid size-9 place-items-center rounded-full bg-surface-2 hover:bg-muted">
-                <X size={16} />
-              </button>
-            </div>
-            <dl className="mt-7 grid grid-cols-2 gap-x-8 gap-y-5">
-              {(
-                [
-                  ['SKU', rec.sku],
-                  ['Product', rec.product],
-                  ['Warehouse', view.warehouse],
-                  ['Batch', view.batch],
-                  ['Bin', view.bin],
-                  ['Available', fmt(rec.available)],
-                  ['Reserved', fmt(view.qty)],
-                  ['Ownership', rec.ownership],
-                ] as const
-              ).map(([k, v]) => (
-                <div key={k}>
-                  <dt className="text-[0.74rem] font-semibold tracking-[0.06em] text-ink-2 uppercase">{k}</dt>
-                  <dd className="mt-1 font-semibold">{v}</dd>
+              <div className="px-1">
+                <PageNav meta={d.meta} page={page} limit={limit} rows={d.items.length} onPage={setPage} onLimit={setLimit} />
+              </div>
+              {tab === 'active' && d.meta.notAllocated?.length ? (
+                <div className="mt-2 rounded-xl border border-amber/30 bg-amber-soft/50 p-4">
+                  <h2 className="mb-2 text-[0.95rem] font-semibold">Order lines with no stock reserved ({d.meta.notAllocated.length})</h2>
+                  <ul className="space-y-1 text-[0.86rem]">
+                    {d.meta.notAllocated.map(n => (
+                      <li key={`${n.shipmentId}${n.variantId}`}>
+                        <span className="font-medium">{n.orderNo}</span> · {n.productName ?? n.sku ?? '—'} · {nf(n.qty)} · <span className="text-amber">{n.label}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-              ))}
-            </dl>
-            <div className="mt-8 flex flex-wrap items-center gap-3">
-              <div className="flex flex-1 gap-3 text-[0.86rem]">
-                <button disabled={!!busy} onClick={() => act('pick')} className="font-semibold text-blue hover:underline disabled:opacity-50">
-                  {busy === 'pick' ? 'Picking…' : 'Mark picked'}
-                </button>
-                <button disabled={!!busy} onClick={() => act('release')} className="font-semibold text-red hover:underline disabled:opacity-50">
-                  {busy === 'release' ? 'Releasing…' : 'Release stock'}
-                </button>
-                <a href={recordHref(view.recordId)} className="font-semibold text-ink-2 hover:text-brand">
-                  Open batch
-                </a>
-              </div>
-              <Button variant="outline" onClick={() => setView(null)}>
-                Cancel
-              </Button>
-              <Button onClick={() => setView(null)}>Done</Button>
-            </div>
-          </>
-        ) : null}
-      </Modal>
+              ) : null}
+            </>
+          )}
+        </Block>
+      </section>
+      <ReservationModal row={view} onClose={() => setView(null)} />
     </div>
+  );
+}
+
+function ReservationModal({row, onClose}: {row: Reservation | null; onClose: () => void}) {
+  return (
+    <Modal open={!!row} onClose={onClose} label="Reservation" className="max-w-lg p-6">
+      {row ? <ResBody row={row} onClose={onClose} /> : null}
+    </Modal>
+  );
+}
+function ResBody({row, onClose}: {row: Reservation; onClose: () => void}) {
+  const res = useLoad(sig => S.reservation(row.allocationId, {signal: sig}), [row.allocationId]);
+  return (
+    <>
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-[1.2rem] font-semibold">{row.orderNo}</p>
+          <p className="text-[0.86rem] text-ink-2">
+            {row.productName ?? '—'} · {nf(row.qty)} packs
+          </p>
+        </div>
+        <ModalClose onClick={onClose} />
+      </div>
+      <Block s={res} h="h-48" className="mt-4">
+        {r => (
+          <dl className="mt-4 space-y-2 text-[0.88rem]">
+            {(
+              [
+                ['Shipment', r.shipment ? `${r.shipment.shipmentNo} · ${label(r.shipment.status)}` : '—'],
+                ['SLA due', r.shipment?.slaDueAt ? timeText(r.shipment.slaDueAt) : '—'],
+                ['Line', `#${r.lineNo}`],
+                ['Status', `${label(r.status)}${r.soft ? ' (soft hold)' : ''}`],
+                ['Picked / pack-scanned', `${nf(r.pickedQty)} / ${nf(r.packScannedQty)}`],
+                ['Bin', r.bin ? `${r.bin.binCode} · ${r.bin.zoneCode} ${r.bin.zoneName} · rack ${r.bin.rackCode}` : '—'],
+                ['FEFO', r.isFefo ? 'Yes' : `Override${r.overrideReason ? `: ${r.overrideReason}` : ''}`],
+                ['Reserved at', timeText(r.createdAt)],
+                ['Released', r.releasedAt ? `${timeText(r.releasedAt)}${r.releaseReason ? ` · ${r.releaseReason}` : ''}` : '—'],
+              ] as const
+            ).map(([kk, v]) => (
+              <div key={kk} className="flex justify-between gap-3 border-b border-line pb-1.5">
+                <dt className="text-ink-2">{kk}</dt>
+                <dd className="text-right font-semibold">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </Block>
+      <div className="mt-5 flex justify-end gap-2">
+        <Button variant="outline" href={recordHref(row.batch?.id ?? '')} disabled={!row.batch}>
+          Open batch
+        </Button>
+        <Button href={`/fulfilment?q=${encodeURIComponent(row.shipmentNo)}`}>Open in fulfilment</Button>
+      </div>
+    </>
+  );
+}
+
+export default function ReservationsPage() {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <ReservationsView />
+    </Suspense>
   );
 }

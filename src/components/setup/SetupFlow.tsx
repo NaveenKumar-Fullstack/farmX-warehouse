@@ -1,15 +1,27 @@
 'use client';
+import Link from 'next/link';
 import {useRouter} from 'next/navigation';
-import {useRef, useState} from 'react';
-import {Check, ChevronDown, FileUp} from 'lucide-react';
-import {type FlowConfig, GFCard, GFModal, GFPage} from '@/components/flow/GuidedFlowKit';
+import {useState} from 'react';
+import {Check, ChevronDown, Plus, Search} from 'lucide-react';
+import {type FlowConfig, GFCard, GFPage} from '@/components/flow/GuidedFlowKit';
 import {orangeBtn, RTable, RTd, SmallBtn, Tag} from '@/components/refill/RefillKit';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, useResource} from '@/lib/hooks';
-import type {Access, DeviceStatus, IntegrationStatus, MasterRow} from '@/mocks/setup-flow.mock';
-import {setupRepository} from '@/repositories/setup.repository';
-import {setupFlowRepository} from '@/repositories/setup-flow.repository';
-import {toast} from '@/store';
+import {NeedWarehouse} from '@/components/team/TeamKit';
+import {useDashScope} from '@/components/dashboard/useDash';
+import {useWrite} from '@/components/dashboard/useWrite';
+import {ApiErrorState, ComingSoon, Pager} from '@/components/ui/ApiStates';
+import {PageSkeleton} from '@/components/ui/primitives';
+import {useLoad} from '@/api/useOp';
+import {useKeyset} from '@/api/useKeyset';
+import {cn} from '@/lib/hooks';
+import {qrRepository} from '@/repositories/qr.repository';
+import {qualityRepository} from '@/repositories/quality.repository';
+import {setupRepository, TEMP_LABEL, TYPE_LABEL, type WarehouseStatus, type WarehouseType} from '@/repositories/setup.repository';
+import {setupFlowRepository, type FleetRow, type IntegrationState, type NotifChannel, type NotifPref} from '@/repositories/setup-flow.repository';
+import {stockRepository} from '@/repositories/stock.repository';
+import {teamRepository} from '@/repositories/team.repository';
+import {vendorRepository} from '@/repositories/ledger.repository';
+import {useScope} from '@/store';
+import {useCan} from '@/store/shell';
 import type {StatusTone} from '@/types';
 
 /** Figma "Warehouse Setup" guided flow (14 / 1 – 12). Step 2 (/setup/storage) is the Warehouses Setup dashboard. */
@@ -35,316 +47,613 @@ export const SETUP_FLOW: FlowConfig = {
   nextOut: null,
 };
 
-const useFlow = () => useResource(setupFlowRepository.data);
-const Loading = ({res}: {res: {status: string; error?: unknown; retry: () => void}}) => (res.status === 'error' ? <ErrorState error={res.error as Error} onRetry={res.retry} /> : <PageSkeleton />);
-const wrapCode = (s: string) => s.replace(/^FX-(?=(FD|BIO))/, 'FX-\n').replace(/^(SCN|TEMP)-/, '$1-\n').replace(/^PLT-0/, 'PLT-0\n');
+const humanize = (s: string) => s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, ' ');
+const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString('en-IN', {day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'}) : '—');
+const kg = (v: string | null) => (v === null ? '—' : `${Math.round(Number(v)).toLocaleString('en-IN')} kg`);
+const field = 'h-10 rounded-xl border border-line bg-surface px-3 text-[0.84rem] outline-none focus:border-brand';
+
+function Box<T>({res, children}: {res: {status: string; data?: T; error?: unknown; retry: () => void}; children: (d: T) => React.ReactNode}) {
+  if (res.status === 'error' && res.data === undefined) return <ApiErrorState error={res.error} onRetry={res.retry} />;
+  if (res.data === undefined) return <PageSkeleton />;
+  return <>{children(res.data)}</>;
+}
+function Empty({cols, text}: {cols: number; text: string}) {
+  return (
+    <tr>
+      <td colSpan={cols} className="py-6 text-center text-[0.82rem] text-ink-3">
+        {text}
+      </td>
+    </tr>
+  );
+}
 
 /* ---------------- 14 / 1 All Warehouses ---------------- */
-const DOCS = ['GST registration', 'Address proof', 'Warehouse agreement', 'Banking proof'];
+const STATUS_TONE: Record<WarehouseStatus, StatusTone> = {SETUP: 'orange', ACTIVE: 'green', LIMITED: 'amber', INACTIVE: 'grey'};
 export function AllWarehousesScreen() {
+  const can = useCan();
   const router = useRouter();
-  const res = useResource(setupRepository.warehouses);
-  const [form, setForm] = useState({name: 'New C&F Branch', type: 'C&F', pins: '534001, 534002, 534003', gstin: ''});
-  const [files, setFiles] = useState<Record<string, string>>({});
-  const [err, setErr] = useState('');
-  const pick = useRef<string | null>(null);
-  const input = useRef<HTMLInputElement>(null);
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
-  const configure = () => {
-    const pins = form.pins.split(',').map(p => p.trim()).filter(Boolean);
-    if (!form.name.trim()) return setErr('Enter the warehouse name.');
-    if (!pins.length || pins.some(p => !/^\d{6}$/.test(p))) return setErr('Service PIN codes must be 6-digit numbers, comma separated.');
-    if (form.gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(form.gstin.toUpperCase())) return setErr('GSTIN must be a valid 15-character GST number.');
-    setErr('');
-    const q = new URLSearchParams({name: form.name.trim(), type: form.type, pins: pins.join(','), ...(form.gstin ? {gstin: form.gstin.toUpperCase()} : {})});
-    router.push(`/setup/add?${q}`);
-  };
-  const field = 'h-11 w-full rounded-xl border border-line bg-surface px-3 text-[0.86rem] outline-none focus:border-brand';
+  const setWarehouse = useScope(x => x.setWarehouse);
+  const [q, setQ] = useState('');
+  const [type, setType] = useState<WarehouseType | ''>('');
+  const [status, setStatus] = useState<WarehouseStatus | ''>('');
+  const query = q.trim() || undefined;
+  const list = useKeyset((cursor, sig) => setupRepository.list({q: query, ...(type ? {type} : {}), ...(status ? {status} : {})}, cursor, {signal: sig}), [query, type, status]);
+  const sum = useLoad(sig => setupRepository.summary({signal: sig}), []);
+  const s = sum.data;
   return (
-    <GFPage cfg={SETUP_FLOW} slug="" section="All Warehouses" sectionSub="Register and filter Mother Warehouse / C&F locations and service PIN codes.">
-      <GFCard title="Warehouse list">
-        <RTable head={['Warehouse', 'Type', 'Service PINs', 'Capacity', 'Status']}>
-          {d.warehouses.map(w => (
-            <tr key={w.name}>
-              <RTd>{w.name}</RTd>
-              <RTd>{w.type}</RTd>
-              <RTd>{w.pins.join(', ')}</RTd>
-              <RTd>{w.capacity}</RTd>
-              <RTd>
-                <Tag tone={w.status === 'Active' ? 'blue' : 'orange'}>{w.status}</Tag>
-              </RTd>
-            </tr>
-          ))}
-        </RTable>
-      </GFCard>
-      <GFCard title="Add / configure warehouse">
-        <div className="grid gap-x-3 gap-y-3 md:grid-cols-2">
-          <label className="block">
-            <span className="mb-1.5 block text-[0.72rem] font-semibold">Warehouse name</span>
-            <input value={form.name} onChange={e => setForm(f => ({...f, name: e.target.value}))} className={field} />
-          </label>
-          <label className="block">
-            <span className="mb-1.5 block text-[0.72rem] font-semibold">Type</span>
-            <span className="relative block">
-              <select value={form.type} onChange={e => setForm(f => ({...f, type: e.target.value}))} className={cn(field, 'appearance-none pr-9')}>
-                {['C&F', 'Mother Warehouse', 'Regional hub', 'Cold store'].map(o => (
-                  <option key={o}>{o}</option>
-                ))}
-              </select>
-              <ChevronDown size={15} className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-ink-2" />
-            </span>
-          </label>
-          <label className="block">
-            <span className="mb-1.5 block text-[0.72rem] font-semibold">Service PIN codes (comma separated)</span>
-            <input value={form.pins} onChange={e => setForm(f => ({...f, pins: e.target.value}))} className={field} />
-          </label>
-          <label className="block">
-            <span className="mb-1.5 block text-[0.72rem] font-semibold">GSTIN / firm ID</span>
-            <input value={form.gstin} placeholder="GSTIN / firm ID" onChange={e => setForm(f => ({...f, gstin: e.target.value}))} className={field} />
-          </label>
-        </div>
-        <p className="mt-3 rounded-xl border border-[#ffe0c7] bg-[#fff8f2] px-3.5 py-4 text-[0.6rem] text-[#c2410c] dark:border-line dark:bg-muted">Upload firm documents: GST, address proof, agreement and banking information. These are separate from ASN / GRN documents.</p>
-        <input
-          ref={input}
-          type="file"
-          hidden
-          accept=".pdf,.jpg,.jpeg,.png"
-          onChange={e => {
-            const f = e.target.files?.[0];
-            const key = pick.current;
-            e.target.value = '';
-            if (!f || !key) return;
-            if (f.size > 10 * 1024 * 1024) return toast.error('File too large', 'Maximum 10 MB per document.');
-            setFiles(x => ({...x, [key]: f.name}));
-            toast.success('Document attached', `${key} · ${f.name}`);
-          }}
-        />
-        <div className="mt-2 grid md:grid-cols-2 md:gap-x-3">
-          {DOCS.map(doc => (
-            <button
-              key={doc}
-              type="button"
-              onClick={() => ((pick.current = doc), input.current?.click())}
-              className="flex h-[78px] items-center gap-2 border-b border-line px-3 text-left text-[0.86rem] hover:bg-muted/40">
-              <span className="flex-1">{doc}</span>
-              {files[doc] ? (
-                <span className="inline-flex max-w-[55%] items-center gap-1 truncate text-[0.74rem] text-green">
-                  <Check size={13} /> {files[doc]}
-                </span>
-              ) : (
-                <FileUp size={15} className="text-ink-3" />
-              )}
-            </button>
-          ))}
-        </div>
-        {err ? <p className="mt-3 rounded-lg bg-red-soft px-3 py-2 text-[0.8rem] text-red">{err}</p> : null}
-        <button type="button" onClick={configure} className={cn(orangeBtn, 'mt-3 px-6')}>
-          Configure racks / cold storage
-        </button>
+    <GFPage cfg={SETUP_FLOW} slug="" section="All Warehouses" sectionSub="Mother warehouses and depots, their status and setup progress.">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+        {[
+          ['Warehouses', s?.total],
+          ['Active', s?.byStatus.ACTIVE],
+          ['In setup', s?.byStatus.SETUP],
+          ['Limited / inactive', s ? s.byStatus.LIMITED + s.byStatus.INACTIVE : undefined],
+          ['Capacity used', s ? (s.capacityUsedPct === null ? '—' : `${s.capacityUsedPct}%`) : undefined],
+        ].map(([l, v]) => (
+          <div key={String(l)} className="rounded-2xl border border-line bg-surface p-3.5 shadow-card">
+            <p className="text-[0.76rem] text-ink-3">{l}</p>
+            <p className="text-[1.35rem] font-bold">{v ?? '—'}</p>
+          </div>
+        ))}
+      </div>
+      <GFCard
+        title="Warehouse list"
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="relative">
+              <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-3" />
+              <input aria-label="Search warehouses" value={q} onChange={e => setQ(e.target.value)} placeholder="Code, name or city" className={cn(field, 'w-[180px] pl-8')} />
+            </label>
+            <select aria-label="Type" value={type} onChange={e => setType(e.target.value as WarehouseType | '')} className={field}>
+              <option value="">All types</option>
+              <option value="MOTHER">Mother</option>
+              <option value="DEPOT">Depot</option>
+            </select>
+            <select aria-label="Status" value={status} onChange={e => setStatus(e.target.value as WarehouseStatus | '')} className={field}>
+              <option value="">All statuses</option>
+              {(['SETUP', 'ACTIVE', 'LIMITED', 'INACTIVE'] as const).map(x => (
+                <option key={x} value={x}>
+                  {humanize(x)}
+                </option>
+              ))}
+            </select>
+            {can('warehouse.create') ? (
+              <Link href="/setup/add" className={cn(orangeBtn, 'inline-flex items-center gap-1.5 px-4')}>
+                <Plus size={15} /> Add warehouse
+              </Link>
+            ) : null}
+          </div>
+        }>
+        {list.status === 'error' && !list.items.length ? (
+          <ApiErrorState error={list.error} onRetry={list.retry} />
+        ) : list.status === 'loading' && !list.items.length ? (
+          <PageSkeleton />
+        ) : (
+          <>
+            <RTable head={['Warehouse', 'Type', 'City / state', 'Manager', 'Capacity', 'Setup', 'Status', '']}>
+              {list.items.map(w => (
+                <tr key={w.id}>
+                  <RTd>
+                    <b>{w.name}</b>
+                    <p className="text-[0.7rem] text-ink-3">{w.code}</p>
+                  </RTd>
+                  <RTd>{TYPE_LABEL[w.type]}</RTd>
+                  <RTd>
+                    {w.city}
+                    {w.stateName ? `, ${w.stateName}` : ''}
+                  </RTd>
+                  <RTd>{w.manager?.fullName ?? '—'}</RTd>
+                  <RTd>{kg(w.capacityKg)}</RTd>
+                  <RTd>
+                    {w.setup.done}/{w.setup.total}
+                    {w.reviewPending ? <p className="text-[0.7rem] text-amber">Imported data to confirm</p> : null}
+                  </RTd>
+                  <RTd>
+                    <Tag tone={STATUS_TONE[w.status]}>{humanize(w.status)}</Tag>
+                  </RTd>
+                  <RTd>
+                    {w.status === 'SETUP' && can('warehouse.configure') ? <SmallBtn href={`/setup/add?id=${w.id}`}>Continue setup</SmallBtn> : <SmallBtn onClick={() => (setWarehouse(w.id), router.push('/setup/storage'))}>Configure</SmallBtn>}
+                  </RTd>
+                </tr>
+              ))}
+              {!list.items.length ? <Empty cols={8} text="No warehouses match." /> : null}
+            </RTable>
+            {list.next ? (
+              <button type="button" disabled={list.status === 'loading'} onClick={list.loadMore} className="mt-3 w-full rounded-xl border border-line py-2 text-[0.82rem] font-semibold text-ink-2 hover:border-brand hover:text-brand">
+                {list.status === 'loading' ? 'Loading…' : 'Load more'}
+              </button>
+            ) : null}
+          </>
+        )}
       </GFCard>
     </GFPage>
   );
 }
 
 /* ---------------- 14 / 3 – 5 master data ---------------- */
-export function MasterScreen({slug}: {slug: 'sku' | 'logistics' | 'reasons'}) {
-  const res = useFlow();
-  const [row, setRow] = useState<MasterRow | null>(null);
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
-  const title = {sku: 'SKU & Vendor Master - View', logistics: 'Logistics / Bin Master', reasons: 'Reason Codes / Numbering'}[slug];
-  const sku = slug === 'sku';
+const fleetName = (r: FleetRow) => String(r.name ?? r.regNo ?? r.code ?? r.id);
+const fleetCode = (r: FleetRow) => String(r.code ?? r.regNo ?? '—');
+const fleetKind = (r: FleetRow) => String(r.type ?? r.vehicleClass ?? r.corridorName ?? '—');
+const fleetStatus = (r: FleetRow) => String(r.availability ?? r.status ?? (r.active === false ? 'INACTIVE' : r.active === true ? 'ACTIVE' : '—'));
+
+function SkuMaster() {
+  const {warehouseId} = useDashScope();
+  const [q, setQ] = useState('');
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const text = q.trim().length >= 2 ? q.trim() : undefined;
+  const products = useLoad(sig => stockRepository.products({q: text, warehouseId, sort: 'name'}, page, limit, {signal: sig}), [text, warehouseId, page, limit]);
+  const vendors = useKeyset((cursor, sig) => vendorRepository.list({}, cursor, {signal: sig}), []);
   return (
-    <GFPage cfg={SETUP_FLOW} slug={slug} section={title} sectionSub="Master records are visible for reference; sensitive changes require authorized role." sectionSmall>
-      <GFCard title="Master data">
-        <RTable head={sku ? ['Code', 'Name', 'Vendor', 'UOM', 'Category / class', 'Status', 'Action'] : ['Code', 'Name', 'Category / class', 'Status', 'Action']}>
-          {d.master.map(m => (
-            <tr key={m.code}>
-              <RTd className="whitespace-pre-line">{wrapCode(m.code)}</RTd>
-              <RTd>{m.name}</RTd>
-              {sku ? <RTd>{m.vendor}</RTd> : null}
-              {sku ? <RTd>{m.uom}</RTd> : null}
-              <RTd>{m.category}</RTd>
-              <RTd>
-                <Tag>{m.status}</Tag>
-              </RTd>
-              <RTd>
-                <SmallBtn onClick={() => setRow(m)}>View</SmallBtn>
-              </RTd>
-            </tr>
-          ))}
-        </RTable>
+    <>
+      <GFCard
+        title="SKU master"
+        action={
+          <input
+            aria-label="Search SKUs"
+            value={q}
+            onChange={e => {
+              setQ(e.target.value);
+              setPage(1);
+            }}
+            placeholder="SKU or name"
+            className={cn(field, 'w-[180px]')}
+          />
+        }>
+        <Box res={products}>
+          {d => (
+            <>
+              <RTable head={['SKU', 'Name', 'Brand', 'Pack', 'Available', 'Reorder level']}>
+                {d.items.map(p => (
+                  <tr key={p.variantId}>
+                    <RTd>{p.sku}</RTd>
+                    <RTd>{p.name}</RTd>
+                    <RTd>{p.brandName ?? '—'}</RTd>
+                    <RTd>{p.packLabel}</RTd>
+                    <RTd>{p.available}</RTd>
+                    <RTd>{p.reorderLevel}</RTd>
+                  </tr>
+                ))}
+                {!d.items.length ? <Empty cols={6} text="No SKUs match." /> : null}
+              </RTable>
+              <Pager meta={d.meta} page={page} limit={limit} onPage={setPage} onLimit={n => (setLimit(n), setPage(1))} sizes={[20, 50, 100]} />
+            </>
+          )}
+        </Box>
       </GFCard>
-      <GFModal
-        open={!!row}
-        title="Master Record"
-        confirmLabel="Close"
-        note="Read-only for the Warehouse Manager. Changes to master data require an authorized Super Admin role."
-        onClose={() => setRow(null)}
-        onConfirm={() => setRow(null)}
-        rows={row ? [['Code', row.code], ['Name', row.name], ['Vendor', row.vendor ?? '—'], ['UOM', row.uom ?? '—'], ['Category / class', row.category], ['Status', row.status]] : []}
-      />
+      <GFCard title="Vendor master">
+        {vendors.status === 'error' && !vendors.items.length ? (
+          <ApiErrorState error={vendors.error} onRetry={vendors.retry} />
+        ) : (
+          <>
+            <RTable head={['Code', 'Name', 'GSTIN', 'Phone', 'Ownership']}>
+              {vendors.items.map(v => (
+                <tr key={v.id}>
+                  <RTd>{v.code}</RTd>
+                  <RTd>{v.name}</RTd>
+                  <RTd>{v.gstin ?? '—'}</RTd>
+                  <RTd>{v.phone ?? '—'}</RTd>
+                  <RTd>{humanize(v.ownership)}</RTd>
+                </tr>
+              ))}
+              {vendors.status !== 'loading' && !vendors.items.length ? <Empty cols={5} text="No vendors." /> : null}
+            </RTable>
+            {vendors.next ? (
+              <button type="button" onClick={vendors.loadMore} className="mt-3 w-full rounded-xl border border-line py-2 text-[0.82rem] font-semibold text-ink-2 hover:border-brand">
+                Load more
+              </button>
+            ) : null}
+          </>
+        )}
+      </GFCard>
+    </>
+  );
+}
+function FleetCard({title, res}: {title: string; res: {status: string; data?: FleetRow[]; error?: unknown; retry: () => void}}) {
+  return (
+    <GFCard title={title}>
+      <Box res={res}>
+        {rows => (
+          <RTable head={['Code', 'Name', 'Class / type', 'Status']}>
+            {rows.map(r => (
+              <tr key={String(r.id)}>
+                <RTd>{fleetCode(r)}</RTd>
+                <RTd>{fleetName(r)}</RTd>
+                <RTd>{humanize(fleetKind(r))}</RTd>
+                <RTd>
+                  <Tag>{humanize(fleetStatus(r))}</Tag>
+                </RTd>
+              </tr>
+            ))}
+            {!rows.length ? <Empty cols={4} text="None yet." /> : null}
+          </RTable>
+        )}
+      </Box>
+    </GFCard>
+  );
+}
+function LogisticsMaster() {
+  const {warehouseId} = useDashScope();
+  const carriers = useLoad(sig => setupFlowRepository.carriers({signal: sig}), []);
+  const vehicles = useLoad(sig => setupFlowRepository.vehicles(warehouseId, {signal: sig}), [warehouseId]);
+  const routes = useLoad(sig => setupFlowRepository.routes(warehouseId, {signal: sig}), [warehouseId]);
+  return (
+    <>
+      <FleetCard title="Carriers" res={carriers} />
+      <FleetCard title="Vehicles" res={vehicles} />
+      <FleetCard title="Routes" res={routes} />
+      <GFCard title="Bin master">
+        <NeedWarehouse what="The bin master">{id => <BinMaster warehouseId={id} />}</NeedWarehouse>
+      </GFCard>
+    </>
+  );
+}
+function BinMaster({warehouseId}: {warehouseId: string}) {
+  const bins = useKeyset((cursor, sig) => setupRepository.bins(warehouseId, {}, cursor, {signal: sig}), [warehouseId]);
+  if (bins.status === 'error' && !bins.items.length) return <ApiErrorState error={bins.error} onRetry={bins.retry} />;
+  return (
+    <>
+      <RTable head={['Bin', 'Zone / rack', 'Type', 'Temperature', 'Units', 'Free', 'Status']}>
+        {bins.items.map(b => (
+          <tr key={b.id}>
+            <RTd>{b.code}</RTd>
+            <RTd>
+              {b.zoneCode} / {b.rackCode}
+            </RTd>
+            <RTd>{humanize(b.binType)}</RTd>
+            <RTd>{TEMP_LABEL[b.temperatureClass] ?? b.temperatureClass}</RTd>
+            <RTd>
+              {b.usedUnits}
+              {b.maxUnits === null ? '' : ` / ${b.maxUnits}`}
+            </RTd>
+            <RTd>{Math.round(b.availablePct)}%</RTd>
+            <RTd>
+              <Tag tone={b.status === 'ACTIVE' ? 'green' : 'grey'}>{humanize(b.status)}</Tag>
+            </RTd>
+          </tr>
+        ))}
+        {bins.status !== 'loading' && !bins.items.length ? <Empty cols={7} text="No bins yet." /> : null}
+      </RTable>
+      {bins.next ? (
+        <button type="button" onClick={bins.loadMore} className="mt-3 w-full rounded-xl border border-line py-2 text-[0.82rem] font-semibold text-ink-2 hover:border-brand">
+          Load more
+        </button>
+      ) : null}
+    </>
+  );
+}
+function ReasonsMaster() {
+  const look = useLoad(sig => setupFlowRepository.stockLookups({signal: sig}), []);
+  const nums = useLoad(sig => setupFlowRepository.numbering({signal: sig}), []);
+  return (
+    <>
+      <GFCard title="Reason codes">
+        <Box res={look}>
+          {d => (
+            <RTable head={['Code', 'Label', 'Used for']}>
+              {(
+                [
+                  ['Stock adjustment', d.adjustmentReasons],
+                  ['Quality review', d.qualityReviewReasons],
+                  ['Relabel', d.relabelReasons],
+                  ['Variance resolution', d.varianceResolutions],
+                ] as const
+              ).flatMap(([use, list]) =>
+                list.map(c => (
+                  <tr key={use + c.code}>
+                    <RTd>{c.code}</RTd>
+                    <RTd>{c.label}</RTd>
+                    <RTd>{use}</RTd>
+                  </tr>
+                )),
+              )}
+            </RTable>
+          )}
+        </Box>
+      </GFCard>
+      <GFCard title="Document numbering">
+        <Box res={nums}>
+          {rows => (
+            <RTable head={['Series', 'Prefix', 'Next number (example)', 'Resets']}>
+              {rows.map(n => (
+                <tr key={n.key}>
+                  <RTd>{n.label}</RTd>
+                  <RTd>{n.prefix}</RTd>
+                  <RTd className="font-mono">{n.example}</RTd>
+                  <RTd>{n.resetsEvery === 'DAY' ? 'Daily' : 'Monthly'}</RTd>
+                </tr>
+              ))}
+            </RTable>
+          )}
+        </Box>
+      </GFCard>
+    </>
+  );
+}
+export function MasterScreen({slug}: {slug: 'sku' | 'logistics' | 'reasons'}) {
+  const title = {sku: 'SKU & Vendor Master - View', logistics: 'Logistics / Bin Master', reasons: 'Reason Codes / Numbering'}[slug];
+  return (
+    <GFPage cfg={SETUP_FLOW} slug={slug} section={title} sectionSub="Master records are visible for reference; changes are made in the central console." sectionSmall>
+      {slug === 'sku' ? <SkuMaster /> : slug === 'logistics' ? <LogisticsMaster /> : <ReasonsMaster />}
     </GFPage>
   );
 }
 
 /* ---------------- 14 / 6 Labels / Printers / Devices ---------------- */
-const DEVICE_TONE: Record<DeviceStatus, StatusTone> = {Ready: 'green', Available: 'green', Disconnected: 'blue'};
-export function DevicesScreen() {
-  const router = useRouter();
-  const res = useFlow();
-  const [busy, setBusy] = useState('');
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
+function DevicesBody({warehouseId}: {warehouseId: string}) {
+  const can = useCan();
+  const print = useLoad(sig => (can('inventory.view') ? qrRepository.settings(warehouseId, {signal: sig}) : Promise.resolve(null)), [warehouseId]);
+  const sensors = useLoad(sig => (can('cold_chain.view') ? qualityRepository.devices({warehouseId, limit: 100}, {signal: sig}) : Promise.resolve(null)), [warehouseId]);
+  const scales = useLoad(sig => (can('gate.view') ? setupRepository.scales(warehouseId, {signal: sig}) : Promise.resolve(null)), [warehouseId]);
   return (
-    <GFPage cfg={SETUP_FLOW} slug="labels" section="Labels / Printers / Devices" sectionSub="Printer connectivity, QR configuration, Bluetooth sensors and scanner health." sectionSmall>
-      <div>
-        <GFCard title="Connected hardware">
-          <RTable head={['Device', 'Type', 'Location', 'Status']}>
-            {d.devices.map(x => (
-              <tr
-                key={x.id}
-                className={cn(x.status === 'Disconnected' && 'cursor-pointer hover:bg-muted/40')}
-                title={x.status === 'Disconnected' ? 'Click to reconnect' : undefined}
-                onClick={async () => {
-                  if (x.status !== 'Disconnected' || busy) return;
-                  setBusy(x.id);
-                  try {
-                    await setupFlowRepository.reconnect(x.id);
-                    toast.success('Device reconnected', `${x.id} · ${x.type}`);
-                    res.retry();
-                  } finally {
-                    setBusy('');
-                  }
-                }}>
-                <RTd className="whitespace-pre-line">{wrapCode(x.id)}</RTd>
-                <RTd>{x.type}</RTd>
-                <RTd>{x.location}</RTd>
-                <RTd>
-                  <Tag tone={DEVICE_TONE[x.status]}>{busy === x.id ? 'Reconnecting…' : x.status}</Tag>
-                </RTd>
-              </tr>
-            ))}
-          </RTable>
-        </GFCard>
-        <button type="button" onClick={() => router.push('/qr-label')} className={cn(orangeBtn, 'px-5')}>
-          QR generation
-        </button>
-      </div>
+    <>
+      <GFCard title="Label printers" action={can('labels.manage') ? <SmallBtn href="/qr-label/settings">Print settings</SmallBtn> : null}>
+        <Box res={print}>
+          {p =>
+            p === null ? (
+              <p className="text-[0.82rem] text-ink-3">Needs inventory.view.</p>
+            ) : (
+              <RTable head={['Printer', 'Format', 'Default']}>
+                {(p.print.printers ?? []).map(x => (
+                  <tr key={x.id}>
+                    <RTd>{x.name}</RTd>
+                    <RTd>{x.format.toUpperCase()}</RTd>
+                    <RTd>{p.print.defaultPrinterId === x.id ? <Check size={14} className="text-green" /> : '—'}</RTd>
+                  </tr>
+                ))}
+                {!(p.print.printers ?? []).length ? <Empty cols={3} text="No printers configured." /> : null}
+              </RTable>
+            )
+          }
+        </Box>
+      </GFCard>
+      <GFCard title="Cold-chain sensors and gateways">
+        <Box res={sensors}>
+          {s =>
+            s === null ? (
+              <p className="text-[0.82rem] text-ink-3">Needs cold_chain.view.</p>
+            ) : (
+              <RTable head={['Device', 'Kind', 'Model', 'Last reading', 'Calibrated until', 'Status']}>
+                {s.items.map(d => (
+                  <tr key={d.id}>
+                    <RTd>
+                      <b>{d.name}</b>
+                      <p className="text-[0.7rem] text-ink-3">{d.code}</p>
+                    </RTd>
+                    <RTd>{humanize(d.kind)}</RTd>
+                    <RTd>{d.model ?? '—'}</RTd>
+                    <RTd>
+                      {when(d.lastReadingAt)}
+                      {d.lastTempC === null ? '' : ` · ${d.lastTempC} °C`}
+                    </RTd>
+                    <RTd>{d.calibratedUntil ? new Date(d.calibratedUntil).toLocaleDateString('en-IN') : '—'}</RTd>
+                    <RTd>
+                      <Tag tone={d.status === 'ACTIVE' ? 'green' : 'grey'}>{humanize(d.status)}</Tag>
+                    </RTd>
+                  </tr>
+                ))}
+                {!s.items.length ? <Empty cols={6} text="No sensors registered." /> : null}
+              </RTable>
+            )
+          }
+        </Box>
+      </GFCard>
+      <GFCard title="Weighbridge scales">
+        <Box res={scales}>
+          {rows =>
+            rows === null ? (
+              <p className="text-[0.82rem] text-ink-3">Needs gate.view.</p>
+            ) : (
+              <RTable head={['Scale', 'Max capacity', 'Capture', 'Calibration', 'Last weighed', 'Status']}>
+                {rows.map(x => (
+                  <tr key={x.id}>
+                    <RTd>
+                      <b>{x.name}</b>
+                      <p className="text-[0.7rem] text-ink-3">{x.code}</p>
+                    </RTd>
+                    <RTd>{x.maxCapacityKg.toLocaleString('en-IN')} kg</RTd>
+                    <RTd>{x.captureMethodLabel}</RTd>
+                    <RTd>
+                      <Tag tone={x.calibration === 'VALID' ? 'green' : 'red'}>{humanize(x.calibration)}</Tag>
+                    </RTd>
+                    <RTd>{when(x.lastWeighedAt)}</RTd>
+                    <RTd>{humanize(x.status)}</RTd>
+                  </tr>
+                ))}
+                {!rows.length ? <Empty cols={6} text="No scales configured." /> : null}
+              </RTable>
+            )
+          }
+        </Box>
+      </GFCard>
+      <p className="text-[0.74rem] text-ink-3">Scanner health and live device connectivity have no route yet.</p>
+    </>
+  );
+}
+export function DevicesScreen() {
+  return (
+    <GFPage cfg={SETUP_FLOW} slug="labels" section="Labels / Printers / Devices" sectionSub="Label printers, cold-chain sensors and weighbridge scales." sectionSmall>
+      <NeedWarehouse what="Devices">{id => <DevicesBody warehouseId={id} />}</NeedWarehouse>
+      <Link href="/qr-label" className={cn(orangeBtn, 'inline-flex px-5')}>
+        QR generation
+      </Link>
     </GFPage>
   );
 }
 
 /* ---------------- 14 / 7 & 8 Users & Permissions / Approval Rules ---------------- */
-export function AccessScreen({slug}: {slug: 'users' | 'approvals'}) {
-  const res = useFlow();
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
-  const title = slug === 'users' ? 'Users & Permissions - View' : 'Approval Rules - View';
-  const T = ({a}: {a: Access}) => <Tag tone="blue">{a}</Tag>;
+function RolesMatrix() {
+  const res = useLoad(sig => teamRepository.roles({signal: sig}), []);
   return (
-    <GFPage cfg={SETUP_FLOW} slug={slug} section={title} sectionSub="Permission-based view of Warehouse Manager, Picker, QC and Super Admin controls." sectionSmall>
-      <GFCard title="Access matrix">
-        <RTable head={['Action', 'Warehouse Manager', 'Picker', 'Super Admin']}>
-          {d.access.map(a => (
-            <tr key={a.action}>
-              <RTd>{a.action}</RTd>
-              <RTd>
-                <T a={a.manager} />
-              </RTd>
-              <RTd>
-                <T a={a.picker} />
-              </RTd>
-              <RTd>
-                <T a={a.admin} />
-              </RTd>
-            </tr>
-          ))}
-        </RTable>
-      </GFCard>
+    <Box res={res}>
+      {d => (
+        <>
+          <GFCard title="Access matrix">
+            <RTable head={['Module', ...d.roles.map(r => r.name)]}>
+              {d.moduleCatalog.map(m => (
+                <tr key={m.module}>
+                  <RTd>{m.label}</RTd>
+                  {d.roles.map(r => (
+                    <RTd key={r.id}>{r.modules[m.module] ? <Tag tone="green">Allowed</Tag> : <span className="text-ink-3">—</span>}</RTd>
+                  ))}
+                </tr>
+              ))}
+            </RTable>
+          </GFCard>
+          <GFCard title="Role templates">
+            <RTable head={['Role', 'Description', 'Permissions', 'Staff', 'Warehouses']}>
+              {d.roles.map(r => (
+                <tr key={r.id}>
+                  <RTd className="font-semibold">{r.name}</RTd>
+                  <RTd>{r.description ?? '—'}</RTd>
+                  <RTd>{r.permissions.length}</RTd>
+                  <RTd>{r.usage.staffCount}</RTd>
+                  <RTd>{r.usage.warehouseCount}</RTd>
+                </tr>
+              ))}
+            </RTable>
+            <p className="mt-3 text-[0.74rem] text-ink-3">{d.editInCentralConsole ? 'Roles are edited in the central console.' : 'Roles are read-only here.'}</p>
+          </GFCard>
+        </>
+      )}
+    </Box>
+  );
+}
+export function AccessScreen({slug}: {slug: 'users' | 'approvals'}) {
+  const title = slug === 'users' ? 'Users & Permissions - View' : 'Approval Rules - View';
+  return (
+    <GFPage cfg={SETUP_FLOW} slug={slug} section={title} sectionSub={slug === 'users' ? 'Which modules each warehouse role can use.' : 'Who approves what, and above which value.'} sectionSmall>
+      {slug === 'users' ? (
+        <RolesMatrix />
+      ) : (
+        <GFCard title="Approval rules">
+          <div className="grid place-items-center gap-2 py-12 text-center">
+            <ComingSoon />
+            <p className="max-w-[440px] text-[0.8rem] text-ink-2">The approval matrix is managed in the central console; a panel view of it has no route yet.</p>
+          </div>
+        </GFCard>
+      )}
     </GFPage>
   );
 }
 
 /* ---------------- 14 / 9 Audit Log ---------------- */
+const ymd = (d: Date) => d.toISOString().slice(0, 10);
 export function AuditScreen() {
-  const res = useFlow();
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
+  const {warehouseId} = useDashScope();
+  const [from, setFrom] = useState(() => ymd(new Date(Date.now() - 29 * 864e5)));
+  const [to, setTo] = useState(() => ymd(new Date()));
+  const [entityType, setEntityType] = useState('');
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const et = entityType.trim() || undefined;
+  const res = useLoad(sig => setupFlowRepository.audit({warehouseId, from, to, entityType: et, page, limit}, {signal: sig}), [warehouseId, from, to, et, page, limit]);
+  const reset = () => setPage(1);
   return (
-    <GFPage cfg={SETUP_FLOW} slug="audit" section="Audit Log" sectionSub="Record stock exceptions, document updates, user actions and approvals.">
-      <GFCard title="System audit">
-        <RTable head={['Time', 'Actor', 'Event', 'Reference']}>
-          {d.audit.map((a, i) => (
-            <tr key={`${a.ref}-${i}`}>
-              <RTd>{a.time}</RTd>
-              <RTd>{a.actor}</RTd>
-              <RTd>{a.event}</RTd>
-              <RTd className="whitespace-pre-line">{wrapCode(a.ref)}</RTd>
-            </tr>
-          ))}
-        </RTable>
+    <GFPage cfg={SETUP_FLOW} slug="audit" section="Audit Log" sectionSub="Who changed what, when, across the warehouses you can see (at most 92 days at a time).">
+      <GFCard
+        title="System audit"
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <input aria-label="From" type="date" value={from} max={to} onChange={e => (setFrom(e.target.value), reset())} className={field} />
+            <input aria-label="To" type="date" value={to} min={from} onChange={e => (setTo(e.target.value), reset())} className={field} />
+            <input aria-label="Entity type" value={entityType} onChange={e => (setEntityType(e.target.value), reset())} placeholder="Entity type, e.g. warehouse" className={cn(field, 'w-[190px]')} />
+          </div>
+        }>
+        <Box res={res}>
+          {d => (
+            <>
+              <RTable head={['Time', 'Actor', 'Event', 'Entity', 'Reference', 'Reason']}>
+                {d.items.map(a => (
+                  <tr key={a.id}>
+                    <RTd>{when(a.at)}</RTd>
+                    <RTd>{a.actor?.name ?? (a.actor ? '—' : 'System')}</RTd>
+                    <RTd>{a.event}</RTd>
+                    <RTd>{a.entityType}</RTd>
+                    <RTd className="font-mono text-[0.72rem]">{a.entityRef ?? '—'}</RTd>
+                    <RTd>{a.reason ?? '—'}</RTd>
+                  </tr>
+                ))}
+                {!d.items.length ? <Empty cols={6} text="No audit events in this range." /> : null}
+              </RTable>
+              <Pager meta={d.meta} page={page} limit={limit} onPage={setPage} onLimit={n => (setLimit(n), setPage(1))} sizes={[20, 50, 100]} />
+            </>
+          )}
+        </Box>
       </GFCard>
     </GFPage>
   );
 }
 
 /* ---------------- 14 / 10 Notifications & Language ---------------- */
-export function NotificationsScreen() {
-  const res = useFlow();
-  const [lang, setLang] = useState<string | null>(null);
-  const [on, setOn] = useState<string[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
-  const language = lang ?? d.language;
-  const enabled = on ?? d.enabled;
+const CHANNELS: {key: 'push' | 'email' | 'sms'; ch: NotifChannel; label: string}[] = [
+  {key: 'push', ch: 'PUSH', label: 'Push'},
+  {key: 'email', ch: 'EMAIL', label: 'Email'},
+  {key: 'sms', ch: 'SMS', label: 'SMS'},
+];
+function Toggle({on, disabled, onChange, label}: {on: boolean; disabled?: boolean; onChange: () => void; label: string}) {
   return (
-    <GFPage cfg={SETUP_FLOW} slug="notifications" section="Notifications & Language" sectionSub="Manage system notifications, email / WhatsApp preferences and display language." sectionSmall>
+    <label className={cn('inline-flex items-center', disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
+      <input type="checkbox" aria-label={label} checked={on} disabled={disabled} onChange={onChange} className="peer sr-only" />
+      <span className={cn('grid size-[18px] place-items-center rounded-[5px] border transition peer-focus-visible:ring-2 peer-focus-visible:ring-brand', on ? 'border-brand bg-brand text-white' : 'border-line-strong bg-surface')}>
+        {on ? <Check size={12} strokeWidth={3} /> : null}
+      </span>
+    </label>
+  );
+}
+export function NotificationsScreen() {
+  const res = useLoad(sig => setupFlowRepository.notifPrefs({signal: sig}), []);
+  const [edits, setEdits] = useState<Record<string, boolean>>({});
+  const w = useWrite();
+  const val = (p: NotifPref, k: 'push' | 'email' | 'sms') => edits[`${p.category}.${k}`] ?? p[k];
+  const changes = (res.data ?? []).flatMap(p => CHANNELS.filter(c => edits[`${p.category}.${c.key}`] !== undefined && edits[`${p.category}.${c.key}`] !== p[c.key]).map(c => ({category: p.category, channel: c.ch, enabled: edits[`${p.category}.${c.key}`]!})));
+  return (
+    <GFPage cfg={SETUP_FLOW} slug="notifications" section="Notifications & Language" sectionSub="Your own alert channels per category. In-app notifications are always on." sectionSmall>
       <GFCard title="Preferences">
-        <label className="block">
+        <label className="block max-w-[320px]">
           <span className="mb-1.5 block text-[0.72rem] font-semibold">Language</span>
           <span className="relative block">
-            <select value={language} onChange={e => setLang(e.target.value)} className="h-10 w-full appearance-none rounded-lg border border-line bg-surface px-3 pr-9 text-[0.84rem] outline-none focus:border-brand">
-              {d.languages.map(o => (
-                <option key={o}>{o}</option>
-              ))}
+            <select value="en" disabled className="h-10 w-full appearance-none rounded-lg border border-line bg-surface px-3 pr-9 text-[0.84rem] outline-none">
+              <option value="en">English</option>
             </select>
             <ChevronDown size={14} className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-ink-2" />
           </span>
+          <span className="mt-1 block text-[0.7rem] text-ink-3">Only English is offered for now.</span>
         </label>
-        <ul className="mt-4 space-y-2.5">
-          {d.items.map(item => {
-            const c = enabled.includes(item);
-            return (
-              <li key={item}>
-                <label className="flex cursor-pointer items-center gap-3 text-[0.84rem]">
-                  <input type="checkbox" checked={c} onChange={() => setOn(c ? enabled.filter(x => x !== item) : [...enabled, item])} className="peer sr-only" />
-                  <span className={cn('grid size-[18px] place-items-center rounded-[5px] border transition peer-focus-visible:ring-2 peer-focus-visible:ring-brand', c ? 'border-brand bg-brand text-white' : 'border-line-strong bg-surface')}>{c ? <Check size={12} strokeWidth={3} /> : null}</span>
-                  {item}
-                </label>
-              </li>
-            );
-          })}
-        </ul>
+        <div className="mt-5">
+          <Box res={res}>
+            {rows => (
+              <RTable head={['Category', ...CHANNELS.map(c => c.label)]}>
+                {rows.map(p => (
+                  <tr key={p.category}>
+                    <RTd>
+                      {humanize(p.category)}
+                      {p.mandatory ? <p className="text-[0.7rem] text-ink-3">Always delivered</p> : null}
+                    </RTd>
+                    {CHANNELS.map(c => (
+                      <RTd key={c.key}>
+                        <Toggle label={`${p.category} ${c.label}`} on={val(p, c.key)} disabled={p.mandatory || w.busy} onChange={() => setEdits(e => ({...e, [`${p.category}.${c.key}`]: !val(p, c.key)}))} />
+                      </RTd>
+                    ))}
+                  </tr>
+                ))}
+              </RTable>
+            )}
+          </Box>
+          <p className="mt-2 text-[0.7rem] text-ink-3">SMS is only used for high and critical alerts.</p>
+        </div>
         <button
           type="button"
-          disabled={busy}
+          disabled={w.busy || !changes.length}
           onClick={async () => {
-            setBusy(true);
-            try {
-              await setupFlowRepository.savePrefs(language, enabled);
-              toast.success('Preferences saved', `${language} · ${enabled.length} alert types on`);
-              setLang(null);
-              setOn(null);
+            const r = await w.run(k => setupFlowRepository.saveNotifPrefs(changes, k), {success: 'Preferences saved', reload: res.retry});
+            if (r) {
+              setEdits({});
               res.retry();
-            } finally {
-              setBusy(false);
             }
           }}
           className={cn(orangeBtn, 'mt-4 px-5')}>
-          {busy ? 'Saving…' : 'Save preferences'}
+          {w.busy ? 'Saving…' : changes.length ? `Save ${changes.length} change${changes.length > 1 ? 's' : ''}` : 'Save preferences'}
         </button>
       </GFCard>
     </GFPage>
@@ -352,45 +661,63 @@ export function NotificationsScreen() {
 }
 
 /* ---------------- 14 / 11 & 12 System / Offline Status, Integration Status ---------------- */
-const INT_TONE: Record<IntegrationStatus, StatusTone> = {Connected: 'blue', Demo: 'blue', Pending: 'orange', Ready: 'green'};
+const INT_TONE: Record<IntegrationState, StatusTone> = {CONNECTED: 'green', DEGRADED: 'amber', NOT_CONFIGURED: 'grey', NOT_AVAILABLE: 'grey'};
+function SyncCard() {
+  const res = useLoad(sig => setupFlowRepository.sync({signal: sig}), []);
+  return (
+    <GFCard title="Sync status" action={<SmallBtn onClick={res.retry}>Refresh</SmallBtn>}>
+      <Box res={res}>
+        {s => (
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            {[
+              ['Health', <Tag key="h" tone={s.healthy ? 'green' : 'red'}>{s.healthy ? 'Healthy' : 'Lagging'}</Tag>],
+              ['Events waiting', s.eventsPending],
+              ['Oldest waiting', s.oldestPendingAgeSec ? `${s.oldestPendingAgeSec}s` : '—'],
+              ['Storefront stock published', when(s.storefrontPublishedAt)],
+            ].map(([l, v]) => (
+              <div key={String(l)} className="rounded-xl border border-line p-3">
+                <p className="text-[0.72rem] text-ink-3">{l}</p>
+                <div className="mt-1 text-[1rem] font-bold">{v}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Box>
+      <p className="mt-3 text-[0.72rem] text-ink-3">Offline scan queues live on each handheld; the panel has no view of them yet.</p>
+    </GFCard>
+  );
+}
 export function IntegrationScreen({slug}: {slug: 'system' | 'integrations'}) {
-  const res = useFlow();
-  const [busy, setBusy] = useState('');
-  const d = res.data;
-  if (!d) return <Loading res={res} />;
+  const can = useCan();
+  const {warehouseId} = useDashScope();
+  const res = useLoad(sig => setupFlowRepository.integrations(warehouseId, {signal: sig}), [warehouseId]);
   return (
     <GFPage
       cfg={SETUP_FLOW}
       slug={slug}
       section={slug === 'system' ? 'System / Offline Status' : 'System / Offline / Integration Status'}
-      sectionSub="Monitor sync status, offline scans, ERP, payments, gateway and IoT connectivity."
+      sectionSub="Sync status, ERP, payments, e-way bills, IoT sensors, printers and messaging."
       sectionSmall>
-      <GFCard title="Integration health">
-        <RTable head={['Integration', 'Purpose', 'Status']}>
-          {d.integrations.map(x => (
-            <tr
-              key={x.name}
-              className="cursor-pointer hover:bg-muted/40"
-              title="Click to test the connection"
-              onClick={async () => {
-                if (busy) return;
-                setBusy(x.name);
-                try {
-                  const s = await setupFlowRepository.testIntegration(x.name);
-                  toast.success('Connection test passed', `${x.name} · ${s}`);
-                  res.retry();
-                } finally {
-                  setBusy('');
-                }
-              }}>
-              <RTd>{x.name}</RTd>
-              <RTd>{x.purpose}</RTd>
-              <RTd>
-                <Tag tone={INT_TONE[x.status]}>{busy === x.name ? 'Testing…' : x.status}</Tag>
-              </RTd>
-            </tr>
-          ))}
-        </RTable>
+      {can('fulfilment.view') ? <SyncCard /> : null}
+      <GFCard title="Integration health" action={<SmallBtn onClick={res.retry}>Refresh</SmallBtn>}>
+        <Box res={res}>
+          {rows => (
+            <RTable head={['Integration', 'Purpose', 'Last OK', 'Note', 'Status']}>
+              {rows.map(x => (
+                <tr key={x.key}>
+                  <RTd className="font-semibold">{x.label}</RTd>
+                  <RTd>{x.purpose}</RTd>
+                  <RTd>{when(x.lastOkAt)}</RTd>
+                  <RTd className="text-ink-2">{x.note ?? '—'}</RTd>
+                  <RTd>
+                    <Tag tone={INT_TONE[x.state]}>{humanize(x.state)}</Tag>
+                  </RTd>
+                </tr>
+              ))}
+            </RTable>
+          )}
+        </Box>
+        <p className="mt-3 text-[0.72rem] text-ink-3">Connection tests have no route yet; states are read live.</p>
       </GFCard>
     </GFPage>
   );

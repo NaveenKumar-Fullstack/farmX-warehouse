@@ -1,209 +1,338 @@
-/** Warehouse Transfers: dashboard (Figma 190) + guided flow (Figma W12.01 – W12.10). */
-import {isMockMode} from '@/constants/api';
-import * as M from '@/mocks/transfer.mock';
-import {clone, get, mock, mockDb, post, wait} from './http';
+/**
+ * Module 08 Warehouse Transfers (Prompt 08, D-77 W12 / W21.08). Transfer requests are restock requests of type
+ * TRANSFER (raised by the destination, `inventory.restock_request`); the source dispatches (FEFO), packs and scans
+ * out (`inventory.transfer`); the destination scans in, receives, completes and claims (`inventory.receive`).
+ * Request approve / reject / send-back / close and claim approve / reject are admin-only (not called here).
+ * Writes send an Idempotency-Key; version-checked writes send expectedVersion. Money from the server in paise.
+ */
+import {op} from '@/api/op';
+import type {Page} from '@/api/types';
 
-const BASE = '/wms/transfers';
-const {db, save} = mockDb('transfer-flow', () => ({
-  overview: clone(M.MOCK_TRF_OVERVIEW),
-  approvals: clone(M.MOCK_TRF_APPROVALS),
-  completed: clone(M.MOCK_TRF_COMPLETED),
-  documents: clone(M.MOCK_TRF_DOCUMENTS),
-  variances: [] as M.TrVariance[],
-  created: [] as string[],
-  seq: 7763,
-  varSeq: 0,
-}));
+type Sig = {signal?: AbortSignal};
+const q = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== '' && v !== null)) as Partial<T>;
+export type Wh = {id: string; code: string | null; name: string | null};
 
-export type TransferDashboard = {
-  kpis: typeof M.MOCK_TR_KPIS;
-  trend: typeof M.MOCK_TR_TREND;
-  byType: typeof M.MOCK_TR_BY_TYPE;
-  topProducts: typeof M.MOCK_TR_TOP_PRODUCTS;
-  byWarehouse: Record<M.WhCode, number>;
-  warehouses: M.TransferWarehouse[];
-  recent: M.RecentTransfer[];
+/** ₹ from integer paise (display only). */
+export const paise = (p: number | null | undefined) => (p === null || p === undefined ? '—' : `₹${(p / 100).toLocaleString('en-IN', {maximumFractionDigits: 2})}`);
+
+// ── transfers ──
+export const TRANSFER_STATUSES = ['PICKING', 'READY', 'IN_TRANSIT', 'PARTIALLY_RECEIVED', 'RECEIVED', 'COMPLETED', 'CANCELLED'] as const;
+export type TransferStatus = (typeof TRANSFER_STATUSES)[number];
+export const TRANSFER_TYPES = ['REFILL', 'MANUAL', 'RULE', 'ENGINE'] as const;
+export interface TransferSummary {
+  id: string;
+  trNo: string;
+  restockRequestId: string | null;
+  source: Wh;
+  destination: Wh;
+  status: TransferStatus;
+  statusLabel: string;
+  origin: string;
+  reason: string | null;
+  tripId: string | null;
+  createdAt: string;
+  dispatchedAt: string | null;
+  departedAt: string | null;
+  etaAt: string | null;
+  receivedAt: string | null;
+  completedAt: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  units: number;
+  scannedOutUnits: number;
+  scannedInUnits: number;
+  receivedUnits: number;
+  claimedUnits: number;
+  version: number;
+}
+export interface TransferRow extends TransferSummary {
+  type: string;
+  itemsCount: number;
+  firstProduct: {variantId: string; sku: string | null; name: string | null; moreCount: number} | null;
+}
+export interface TransferLine {
+  lineNo: number;
+  variantId: string;
+  sku: string | null;
+  name: string | null;
+  batchId: string;
+  batchNo: string | null;
+  ownerType: string;
+  vendorId: string | null;
+  qty: number;
+  receivedQty: number;
+  scannedOutQty: number;
+  scannedInQty: number;
+  shortOutQty: number;
+  claimedQty: number;
+  openQty: number;
+}
+export interface Transfer extends TransferSummary {
+  lines: TransferLine[];
+  sorNote: string | null;
+}
+export type TransferFilter = {
+  warehouseId?: string;
+  direction?: 'in' | 'out';
+  status?: TransferStatus;
+  type?: string;
+  q?: string;
+  from?: string;
+  to?: string;
 };
-export type TransferFlowData = {
-  kpis: typeof M.MOCK_TRF_KPIS;
-  overview: M.FlowTransfer[];
-  approvals: M.FlowTransfer[];
-  completed: M.FlowTransfer[];
-  stock: M.TrStockLine[];
-  documents: M.TrDocument[];
-  replenishment: M.TrReplenishment[];
-  variances: M.TrVariance[];
-};
-export type NewTransfer = {purpose: string; asn: string; vehicle: string; driver: string; weight: number; from: string; to: string; lines: M.TrLine[]};
+export interface TransferKpis {
+  from: string;
+  to: string;
+  total: number;
+  completed: number;
+  exceptions: number;
+  delta: {previous: {total: number; completed: number; exceptions: number}; changePct: {total: number | null; completed: number | null}; basis: string} | null;
+  pendingApproval: number;
+  picking: number;
+  readyToShip: number;
+  inTransit: number;
+  receivedToday: number;
+  toComplete: number;
+  openClaims: number;
+  valueInTransitPaise: number;
+}
+export interface TransferAnalytics {
+  from: string;
+  to: string;
+  trend: {month: string; inUnits: number; outUnits: number}[];
+  byType: {type: string; count: number; pct: number}[];
+  topProducts: {variantId: string; sku: string | null; name: string | null; units: number; pct: number}[];
+  byWarehouse: {warehouse: Wh; inUnits: number; outUnits: number}[];
+}
+export interface TransferPreview {
+  variantId: string;
+  sku: string;
+  name: string;
+  source: {warehouseId: string; available: number; safetyStock: number; vendorOwnedUnits: number};
+  destination: {warehouseId: string; available: number; inbound: number; reorderLevel: number | null; targetStock: number | null; suggestedQty: number; capacity: 'NOT_AVAILABLE' | number};
+  sorNote: string | null;
+}
+export interface ScanResult {
+  stage: 'OUT' | 'IN';
+  code: string;
+  lineNo: number;
+  added: number;
+  scanned: number;
+  qty: number;
+}
+export interface Timeline {
+  transfer: Transfer;
+  milestones: {key: string; label: string; at: string | null}[];
+  documents: {id: string; kind: 'DC' | 'STI'; docNo: string; status: 'ISSUED' | 'CANCELLED'; ewayRequired: boolean; ewayNo: string | null; issuedAt: string}[];
+  claims: {id: string; claimNo: string; status: ClaimStatus; units: number}[];
+  events: {id: string; action: string; actorUserId: string | null; at: string; reason: string | null}[];
+}
+export const PACKAGE_TYPES = ['BAG', 'BOX', 'PALLET', 'DRUM', 'CAN', 'CASK', 'TANK'] as const;
+export type PackageInput = {packageType: (typeof PACKAGE_TYPES)[number]; shipperTag?: string | null; loggerSerial?: string | null; sealNo?: string | null; coolantCount?: number; tempMinC?: number | null; tempMaxC?: number | null};
+export type ReceiveLine = {lineNo: number; receivedQty: number; damagedQty?: number; binId?: string | null};
+export const LIABLE_PARTIES = ['CARRIER', 'SOURCE', 'DESTINATION'] as const;
+export type LiableParty = (typeof LIABLE_PARTIES)[number];
 
-const today = () => new Date().toLocaleDateString('en-GB', {day: '2-digit', month: 'short', year: 'numeric'});
-const nodeLabel = (n: string) => (n === 'Mother WH' ? 'Mother WH – Eluru' : n);
-const inTransit = () => db.overview.filter(t => t.status === 'In transit').length;
-const seedInTransit = M.MOCK_TRF_OVERVIEW.filter(t => t.status === 'In transit').length;
-const pendingCreated = () => db.approvals.filter(t => t.status === 'Pending' && db.created.includes(t.id)).length;
-const received = () => db.completed.length - M.MOCK_TRF_COMPLETED.length;
+// ── documents ──
+export interface TransferDocument {
+  id: string;
+  transferId: string;
+  kind: 'DC' | 'STI';
+  kindLabel: string;
+  docNo: string;
+  sourceGstin: string;
+  destGstin: string;
+  treatment: 'SAME_GSTIN' | 'INTER_GSTIN';
+  valuePaise: number;
+  taxPaise: number;
+  lines: Record<string, unknown>[];
+  ewayRequired: boolean;
+  ewayNo: string | null;
+  status: 'ISSUED' | 'CANCELLED';
+  issuedBy: string;
+  issuedAt: string;
+  cancelReason: string | null;
+  cancelledAt: string | null;
+  pdfPath: string;
+}
 
-/** Finds the stock line a scanned code refers to (SKU, batch, ASN or bin location). */
-const lineFor = (code: string) => {
-  const c = code.trim().toUpperCase();
-  return M.MOCK_TRF_STOCK.find(l => [l.sku, l.batch, l.asn, l.loc].some(x => x.toUpperCase() === c));
+// ── transfer requests (restock type TRANSFER) ──
+export const REQUEST_STATUSES = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'CANCELLED', 'IN_TRANSIT', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CLOSED'] as const;
+export type RequestStatus = (typeof REQUEST_STATUSES)[number];
+export const PRIORITIES = ['LOW', 'NORMAL', 'HIGH', 'URGENT'] as const;
+export type Priority = (typeof PRIORITIES)[number];
+export interface TransferRequestRow {
+  id: string;
+  requestNo: string;
+  type: 'PROCUREMENT' | 'TRANSFER';
+  typeLabel: string;
+  destination: Wh;
+  source: Wh | null;
+  requiredBy: string | null;
+  periodMonth: string | null;
+  status: RequestStatus;
+  statusLabel: string;
+  priority: Priority;
+  products: number;
+  requestedPacks: number;
+  createdAt: string;
+}
+export interface TransferRequest extends TransferRequestRow {
+  notes: string | null;
+  decisionNote: string | null;
+  submittedAt: string | null;
+  decidedAt: string | null;
+  version: number;
+  lines: {variantId: string; sku: string | null; name: string | null; available: number | null; suggestedQty: number | null; requestedQty: number; approvedQty: number | null; dispatchedQty: number | null; receivedQty: number | null; acceptedQty: number | null}[];
+}
+export type RequestInput = {
+  destWarehouseId: string;
+  sourceWarehouseId: string;
+  requiredBy: string;
+  priority?: Priority;
+  notes?: string | null;
+  lines: {variantId: string; requestedQty: number}[];
 };
-const hasSku = (t: M.FlowTransfer, sku: string) => t.sku === sku || !!t.lines?.some(l => l.sku === sku);
+
+// ── claims ──
+export const CLAIM_STATUSES = ['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'CANCELLED'] as const;
+export type ClaimStatus = (typeof CLAIM_STATUSES)[number];
+export interface ClaimRow {
+  id: string;
+  claimNo: string;
+  transferId: string;
+  trNo: string | null;
+  sourceWarehouseId: string | null;
+  destWarehouseId: string | null;
+  status: ClaimStatus;
+  statusLabel: string;
+  liableParty: LiableParty;
+  reason: string;
+  auto: boolean;
+  shortUnits: number;
+  damagedUnits: number;
+  createdAt: string;
+  decidedAt: string | null;
+  version: number;
+}
+export interface Claim extends ClaimRow {
+  evidenceKeys: string[];
+  createdBy: string;
+  submittedBy: string | null;
+  submittedAt: string | null;
+  decidedBy: string | null;
+  decisionNote: string | null;
+  approval: {permission: string; label: string};
+  lines: {lineNo: number; type: 'SHORT' | 'DAMAGED'; qty: number; variantId: string | null; sku: string | null; name: string | null; batchNo: string | null; ownerType: string | null}[];
+}
+export type ClaimInput = {transferId: string; lines: {lineNo: number; type: 'SHORT' | 'DAMAGED'; qty: number}[]; liableParty: LiableParty; reason: string};
+
+// ── lanes & replenishment ──
+export interface Lane {
+  id: string;
+  sourceWarehouseId: string;
+  destWarehouseId: string;
+  variantId: string;
+  sourceMinQty: number;
+  destReorderPoint: number;
+  destTargetQty: number;
+  ruleType: 'REORDER_POINT' | 'DEMAND';
+  ruleLabel: string;
+  coverDays: number;
+  active: boolean;
+  version: number;
+  updatedBy: string | null;
+  updatedAt: string;
+  source: Wh | null;
+  destination: Wh | null;
+  sku: string | null;
+  name: string | null;
+}
+export const SUGGESTION_STATUSES = ['OPEN', 'APPROVED', 'FLAGGED', 'DISMISSED'] as const;
+export type SuggestionStatus = (typeof SUGGESTION_STATUSES)[number];
+export interface Suggestion {
+  id: string;
+  laneId: string;
+  runDate: string;
+  source: Wh | null;
+  destination: Wh | null;
+  variantId: string;
+  sku: string | null;
+  name: string | null;
+  destAvailable: number;
+  inboundQty: number;
+  sourceAvailable: number;
+  targetQty: number;
+  suggestedQty: number;
+  status: SuggestionStatus;
+  flagReason: string | null;
+  restockRequestId: string | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+}
 
 export const transferRepository = {
-  /** /transfer dashboard (Figma numbers + whatever changed in the guided flow this session). */
-  dashboard: (): Promise<TransferDashboard> => {
-    if (!isMockMode()) return get<TransferDashboard>(`${BASE}/dashboard`);
-    const k = M.MOCK_TR_KPIS;
-    const mine: M.RecentTransfer[] = db.created
-      .map(id => db.overview.find(t => t.id === id))
-      .filter((t): t is M.FlowTransfer => !!t)
-      .map(t => ({id: t.id, from: nodeLabel(t.from), to: nodeLabel(t.to), items: t.lines?.length ?? 1, qty: (t.lines ?? [t]).reduce((s, l) => s + l.qty, 0), mine: t.to === 'Mother WH'}));
-    return mock({
-      kpis: {
-        total: k.total + db.created.length,
-        inTransit: k.inTransit + inTransit() - seedInTransit,
-        completed: k.completed + received(),
-        pending: k.pending + pendingCreated(),
-        exceptions: k.exceptions + db.variances.length,
-      },
-      trend: M.MOCK_TR_TREND,
-      byType: M.MOCK_TR_BY_TYPE,
-      topProducts: M.MOCK_TR_TOP_PRODUCTS,
-      byWarehouse: M.MOCK_TR_BY_WAREHOUSE,
-      warehouses: M.MOCK_TR_WAREHOUSES,
-      recent: [...mine, ...M.MOCK_TR_RECENT].slice(0, 5),
-    });
-  },
+  kpis: (f: {warehouseId?: string; from?: string; to?: string}, o: Sig = {}) => op('GET /v1/wms/stock/transfers/kpis').call<TransferKpis>({query: q(f), signal: o.signal}),
+  analytics: (f: {warehouseId?: string; from?: string; to?: string}, o: Sig = {}) => op('GET /v1/wms/stock/transfers/analytics').call<TransferAnalytics>({query: q(f), signal: o.signal}),
+  preview: (f: {sourceWarehouseId: string; destWarehouseId: string; variantId: string}, o: Sig = {}) => op('GET /v1/wms/stock/transfers/preview').call<TransferPreview>({query: f, signal: o.signal}),
+  /** Keyset list (cursor; no total). */
+  list: (f: TransferFilter, cursor?: string, limit = 20, o: Sig = {}): Promise<Page<TransferRow>> =>
+    op('GET /v1/wms/stock/transfers').page<TransferRow>({query: q({...f, cursor, limit}), signal: o.signal}),
+  get: (id: string, o: Sig = {}) => op('GET /v1/wms/stock/transfers/{id}').call<Transfer>({params: {id}, signal: o.signal}),
+  timeline: (id: string, o: Sig = {}) => op('GET /v1/wms/stock/transfers/{id}/timeline').call<Timeline>({params: {id}, signal: o.signal}),
 
-  /** Every guided-flow screen reads from this. */
-  flow: (): Promise<TransferFlowData> => {
-    if (!isMockMode()) return get<TransferFlowData>(BASE);
-    const k = M.MOCK_TRF_KPIS;
-    return mock({
-      kpis: {requests: k.requests + db.created.length, inTransit: k.inTransit + inTransit() - seedInTransit, received: k.received + received(), variance: k.variance + db.variances.length},
-      overview: db.overview,
-      approvals: db.approvals,
-      completed: db.completed,
-      stock: M.MOCK_TRF_STOCK,
-      documents: db.documents,
-      replenishment: M.MOCK_TRF_REPLENISHMENT,
-      variances: db.variances,
-    });
-  },
+  /** Source: reserve FEFO lots and open the pick (APPROVED request → transfer PICKING). */
+  dispatch: (requestId: string, body: {etaAt?: string; lines?: {variantId: string; qty: number}[]}, idempotencyKey: string) =>
+    op('POST /v1/wms/stock/restock-requests/{id}/dispatch').call<Transfer>({params: {id: requestId}, body: q(body), idempotencyKey}),
+  scanOut: (id: string, body: {code: string; qty?: number}, idempotencyKey: string) => op('POST /v1/wms/stock/transfers/{id}/scan/out').call<ScanResult>({params: {id}, body: q(body), idempotencyKey}),
+  confirmScanOut: (id: string, expectedVersion: number, reason: string | null, idempotencyKey: string) =>
+    op('POST /v1/wms/stock/transfers/{id}/scan-out').call<Transfer>({params: {id}, body: {expectedVersion, reason}, idempotencyKey}),
+  pack: (id: string, packages: PackageInput[], idempotencyKey: string) => op('POST /v1/wms/stock/transfers/{id}/packages').call<Transfer>({params: {id}, body: {packages}, idempotencyKey}),
+  cancel: (id: string, expectedVersion: number, reason: string, idempotencyKey: string) =>
+    op('POST /v1/wms/stock/transfers/{id}/cancel').call<Transfer>({params: {id}, body: {expectedVersion, reason}, idempotencyKey}),
+  /** Destination. */
+  scanIn: (id: string, body: {code: string; qty?: number}, idempotencyKey: string) => op('POST /v1/wms/stock/transfers/{id}/scan/in').call<ScanResult>({params: {id}, body: q(body), idempotencyKey}),
+  receive: (id: string, body: {lines: ReceiveLine[]; notes?: string | null; close?: boolean; liableParty?: LiableParty}, idempotencyKey: string) =>
+    op('POST /v1/wms/stock/transfers/{id}/receive').call<Transfer>({params: {id}, body: q(body), idempotencyKey}),
+  complete: (id: string, expectedVersion: number, idempotencyKey: string) => op('POST /v1/wms/stock/transfers/{id}/complete').call<Transfer>({params: {id}, body: {expectedVersion}, idempotencyKey}),
 
-  /** W12.02 — raise a transfer; it lands in the approval queue as Pending. */
-  create: async (r: NewTransfer): Promise<M.FlowTransfer> => {
-    if (!isMockMode()) return post<M.FlowTransfer>(BASE, r);
-    await wait(500);
-    const from = M.TR_NODES.find(n => n === r.from);
-    const to = M.TR_NODES.find(n => n === r.to);
-    if (!from || !to) throw new Error('Choose the source and receiving warehouse.');
-    if (from === to) throw new Error('Source and receiving warehouse must be different.');
-    if (!r.vehicle.trim()) throw new Error('Enter the vehicle number.');
-    if (!/^\d{10}$/.test(r.driver)) throw new Error('Driver mobile must be 10 digits.');
-    const lines = r.lines.filter(l => l.qty > 0);
-    if (!lines.length) throw new Error('Add a quantity for at least one item.');
-    for (const l of lines) {
-      const s = M.MOCK_TRF_STOCK.find(x => x.sku === l.sku);
-      if (!s) throw new Error(`Unknown SKU ${l.sku}.`);
-      if (!Number.isInteger(l.qty) || l.qty > s.stock) throw new Error(`${s.name}: quantity must be a whole number up to ${s.stock}.`);
-    }
-    const first = M.MOCK_TRF_STOCK.find(x => x.sku === lines[0]!.sku)!;
-    const t: M.FlowTransfer = {
-      id: `TRF-${++db.seq}`,
-      from,
-      to,
-      sku: first.sku,
-      qty: lines[0]!.qty,
-      unit: first.unit,
-      status: 'Pending',
-      reason: r.purpose,
-      event: today(),
-      lines,
-      asn: r.asn,
-      vehicle: r.vehicle.trim(),
-      driver: r.driver,
-      weight: r.weight,
-    };
-    db.overview.unshift(clone(t));
-    db.approvals.unshift(clone(t));
-    db.created.unshift(t.id);
-    save();
-    return clone(t);
-  },
+  documents: async (id: string, o: Sig = {}) => (await op('GET /v1/wms/stock/transfers/{id}/documents').call<{items: TransferDocument[]}>({params: {id}, signal: o.signal})).items,
+  issueDocument: (id: string, idempotencyKey: string) => op('POST /v1/wms/stock/transfers/{id}/documents').call<TransferDocument>({params: {id}, body: {}, idempotencyKey}),
+  cancelDocument: (id: string, docId: string, reason: string, idempotencyKey: string) =>
+    op('POST /v1/wms/stock/transfers/{id}/documents/{docId}/cancel').call<TransferDocument>({params: {id, docId}, body: {reason}, idempotencyKey}),
+  setEway: (id: string, docId: string, ewayNo: string, idempotencyKey: string) =>
+    op('POST /v1/wms/stock/transfers/{id}/documents/{docId}/eway').call<TransferDocument>({params: {id, docId}, body: {ewayNo}, idempotencyKey}),
+  documentPdf: (id: string, docId: string) => op('GET /v1/wms/stock/transfers/{id}/documents/{docId}/pdf').file({params: {id, docId}}),
 
-  /** W12.03 — approve / reject a Pending request. */
-  decide: async (id: string, decision: 'Approved' | 'Rejected'): Promise<M.FlowTransfer> => {
-    if (!isMockMode()) return post<M.FlowTransfer>(`${BASE}/${encodeURIComponent(id)}/decision`, {decision});
-    await wait(400);
-    const a = db.approvals.find(t => t.id === id);
-    if (!a) throw new Error(`Transfer ${id} not found.`);
-    if (a.status !== 'Pending') throw new Error(`${id} is already ${a.status.toLowerCase()}.`);
-    a.status = decision;
-    const o = db.overview.find(t => t.id === id && t.status === 'Pending');
-    if (o) o.status = decision;
-    save();
-    return clone(a);
-  },
+  // transfer requests (restock type TRANSFER; page + total)
+  requests: (f: {warehouseId?: string; status?: RequestStatus; priority?: Priority; mine?: boolean; q?: string}, page: number, limit: number, o: Sig = {}) =>
+    op('GET /v1/wms/stock/restock-requests').page<TransferRequestRow>({query: q({...f, type: 'TRANSFER', page, limit}), signal: o.signal}),
+  request: (id: string, o: Sig = {}) => op('GET /v1/wms/stock/restock-requests/{id}').call<TransferRequest>({params: {id}, signal: o.signal}),
+  prefill: (warehouseId: string, variantIds: string[], o: Sig = {}) =>
+    op('GET /v1/wms/stock/restock-requests/prefill').call<{variantId: string; suggestedQty: number; available: number}[]>({query: {warehouseId, variantIds: variantIds.join(',')}, signal: o.signal}),
+  createRequest: (body: RequestInput, idempotencyKey: string) => op('POST /v1/wms/stock/restock-requests').call<TransferRequest>({body: q({...body, type: 'TRANSFER'}), idempotencyKey}),
+  updateRequest: (id: string, expectedVersion: number, body: Partial<Omit<RequestInput, 'destWarehouseId'>>, idempotencyKey: string) =>
+    op('PATCH /v1/wms/stock/restock-requests/{id}').call<TransferRequest>({params: {id}, body: q({...body, expectedVersion}), idempotencyKey}),
+  submitRequest: (id: string, idempotencyKey: string) => op('POST /v1/wms/stock/restock-requests/{id}/submit').call<TransferRequest>({params: {id}, idempotencyKey}),
+  cancelRequest: (id: string, note: string | null, idempotencyKey: string) => op('POST /v1/wms/stock/restock-requests/{id}/cancel').call<TransferRequest>({params: {id}, body: q({note}), idempotencyKey}),
 
-  /** W12.04 — scan-out: the code must match a product / batch / ASN / location; an approved transfer for that SKU departs. */
-  scanPick: async (code: string): Promise<{line: M.TrStockLine; transfer?: M.FlowTransfer}> => {
-    if (!isMockMode()) return post(`${BASE}/scan-out`, {code});
-    await wait(300);
-    if (!code.trim()) throw new Error('Scan or type a QR / barcode.');
-    const line = lineFor(code);
-    if (!line) throw new Error(`“${code.trim()}” does not match any product, ASN or location.`);
-    const t = db.overview.find(x => x.status === 'Approved' && hasSku(x, line.sku));
-    if (t) {
-      t.status = 'In transit';
-      t.event = today();
-      save();
-    }
-    return clone({line, transfer: t});
-  },
+  // claims (keyset)
+  claims: (f: {warehouseId?: string; status?: ClaimStatus; transferId?: string}, cursor?: string, o: Sig = {}): Promise<Page<ClaimRow>> =>
+    op('GET /v1/wms/stock/transfer-claims').page<ClaimRow>({query: q({...f, cursor, limit: 20}), signal: o.signal}),
+  claim: (id: string, o: Sig = {}) => op('GET /v1/wms/stock/transfer-claims/{id}').call<Claim>({params: {id}, signal: o.signal}),
+  createClaim: (body: ClaimInput, idempotencyKey: string) => op('POST /v1/wms/stock/transfer-claims').call<Claim>({body, idempotencyKey}),
+  submitClaim: (id: string, expectedVersion: number, idempotencyKey: string) => op('POST /v1/wms/stock/transfer-claims/{id}/submit').call<Claim>({params: {id}, body: {expectedVersion}, idempotencyKey}),
+  cancelClaim: (id: string, expectedVersion: number, reason: string, idempotencyKey: string) =>
+    op('POST /v1/wms/stock/transfer-claims/{id}/cancel').call<Claim>({params: {id}, body: {expectedVersion, reason}, idempotencyKey}),
 
-  /** W12.06 — destination scan: matching in-transit transfer is received and closed. */
-  scanReceive: async (code: string): Promise<{line?: M.TrStockLine; transfer?: M.FlowTransfer}> => {
-    if (!isMockMode()) return post(`${BASE}/receive`, {code});
-    await wait(300);
-    if (!code.trim()) throw new Error('Scan or type a QR / barcode.');
-    const c = code.trim().toUpperCase();
-    const byId = db.overview.find(x => x.id === c && x.status === 'In transit');
-    const line = lineFor(code) ?? (byId ? M.MOCK_TRF_STOCK.find(l => l.sku === byId.sku) : undefined);
-    if (!line && !byId) throw new Error(`“${code.trim()}” does not match any product, ASN, location or transfer.`);
-    const t = byId ?? db.overview.find(x => x.status === 'In transit' && hasSku(x, line!.sku));
-    if (t) {
-      t.status = 'Received';
-      t.event = today();
-      db.completed.unshift({...clone(t), status: 'Completed'});
-      save();
-    }
-    return clone({line, transfer: t});
-  },
-
-  /** W12.08 — ask the vendor to upload a missing document. */
-  requestDocument: async (id: string): Promise<M.TrDocument> => {
-    if (!isMockMode()) return post<M.TrDocument>(`${BASE}/documents/${encodeURIComponent(id)}/request`, {});
-    await wait(350);
-    const d = db.documents.find(x => x.id === id);
-    if (!d) throw new Error('Document not found.');
-    d.status = 'Requested';
-    save();
-    return clone(d);
-  },
-
-  /** W12.10 — record a stock count exception. */
-  recordVariance: async (v: Omit<M.TrVariance, 'id' | 'date'>): Promise<M.TrVariance> => {
-    if (!isMockMode()) return post<M.TrVariance>(`${BASE}/variances`, v);
-    await wait(400);
-    if (!v.tr) throw new Error('Choose the transfer.');
-    if (!M.MOCK_TRF_STOCK.some(s => s.sku === v.sku)) throw new Error('Scan or choose the product.');
-    if (!Number.isInteger(v.counted) || v.counted < 0) throw new Error('Counted quantity must be a whole number.');
-    if (v.counted === v.expected) throw new Error('Counted quantity matches expected — no variance to report.');
-    const rec: M.TrVariance = {...v, id: `VAR-${String(++db.varSeq).padStart(4, '0')}`, date: today()};
-    db.variances.unshift(rec);
-    save();
-    return clone(rec);
-  },
+  // lanes (read) & replenishment suggestions (keyset)
+  lanes: (f: {sourceWarehouseId?: string; destWarehouseId?: string; variantId?: string; active?: boolean}, cursor?: string, o: Sig = {}): Promise<Page<Lane>> =>
+    op('GET /v1/wms/stock/transfer-lanes').page<Lane>({query: q({...f, cursor, limit: 50}), signal: o.signal}),
+  suggestions: (f: {warehouseId?: string; status?: SuggestionStatus; runDate?: string}, cursor?: string, o: Sig = {}): Promise<Page<Suggestion>> =>
+    op('GET /v1/wms/stock/replenishment/suggestions').page<Suggestion>({query: q({...f, cursor, limit: 20}), signal: o.signal}),
+  approveSuggestion: (id: string, qty: number | undefined, idempotencyKey: string) =>
+    op('POST /v1/wms/stock/replenishment/suggestions/{id}/approve').call<Record<string, unknown>>({params: {id}, body: q({qty}), idempotencyKey}),
+  flagSuggestion: (id: string, reason: string, idempotencyKey: string) => op('POST /v1/wms/stock/replenishment/suggestions/{id}/flag').call<Suggestion>({params: {id}, body: {reason}, idempotencyKey}),
+  dismissSuggestion: (id: string, reason: string | null, idempotencyKey: string) =>
+    op('POST /v1/wms/stock/replenishment/suggestions/{id}/dismiss').call<Suggestion>({params: {id}, body: q({reason}), idempotencyKey}),
 };

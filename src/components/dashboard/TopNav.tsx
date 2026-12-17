@@ -4,10 +4,10 @@ import {usePathname, useRouter} from 'next/navigation';
 import {useState} from 'react';
 import {CalendarDays, Menu, Search, Warehouse} from 'lucide-react';
 import {TOP_NAV} from '@/constants/nav';
-import {MOCK_WAREHOUSES} from '@/constants/mockData';
 import {cn, useHydrated} from '@/lib/hooks';
-import {MOCK_DAY_OPTIONS, type DayId} from '@/mocks/dashboards.mock';
+import {dayOptions, type DayId} from '@/lib/dateRange';
 import {useScope, useShell} from '@/store';
+import {useWarehouseOptions} from '@/store/shell';
 import {Notifications, UserMenu} from '../layout/Topbar';
 import {Dropdown} from '../ui/Dropdown';
 import {Icon} from '../ui/Icon';
@@ -74,7 +74,7 @@ export function TopNav({wordmark, dark, menuAlways}: {wordmark?: boolean; dark?:
 export function DashboardHeading({subtitle, day, onDay}: {subtitle: string; day: DayId; onDay: (d: DayId) => void}) {
   const {warehouse, setWarehouse} = useScope();
   const hydrated = useHydrated();
-  const options = [{id: 'all', label: 'Main Warehouse', hint: 'All nodes'}, ...MOCK_WAREHOUSES.map(w => ({id: w.id, label: w.short, hint: w.location}))];
+  const options = useWarehouseOptions();
   return (
     <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
       <div className="min-w-0">
@@ -83,8 +83,8 @@ export function DashboardHeading({subtitle, day, onDay}: {subtitle: string; day:
         <p className="mt-1 text-[0.98rem] text-ink-2">{subtitle}</p>
       </div>
       <div className="flex flex-wrap gap-3">
-        <Dropdown value={hydrated ? warehouse : 'all'} options={options} onChange={setWarehouse} icon={<Warehouse size={18} />} ariaLabel="Warehouse" className="h-11 min-w-48 justify-between" />
-        <Dropdown value={day} options={MOCK_DAY_OPTIONS} onChange={onDay} align="right" icon={<CalendarDays size={18} />} ariaLabel="Day" className="h-11 min-w-36 justify-between" />
+        <Dropdown value={hydrated ? warehouse : ''} options={options} onChange={setWarehouse} icon={<Warehouse size={18} />} ariaLabel="Warehouse" className="h-11 min-w-48 justify-between" />
+        <Dropdown value={day} options={dayOptions()} onChange={onDay} align="right" icon={<CalendarDays size={18} />} ariaLabel="Day" className="h-11 min-w-36 justify-between" />
       </div>
     </div>
   );

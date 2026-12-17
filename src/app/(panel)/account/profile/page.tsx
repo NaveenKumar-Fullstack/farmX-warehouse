@@ -1,55 +1,59 @@
 'use client';
-import {useEffect, useRef, useState} from 'react';
+import {useRef, useState} from 'react';
 import Link from 'next/link';
 import {Briefcase, CalendarDays, Copy, Home, Mail, MapPin, Pencil, Phone, UserRound, Warehouse} from 'lucide-react';
 import {ACard, AccountPage, AR, Avatar, dmy, photoError, Row} from '@/components/account/AccountKit';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
+import {ApiErrorState} from '@/components/ui/ApiStates';
+import {PageSkeleton} from '@/components/ui/primitives';
 import {pbtn} from '@/components/pickpack/PickKit';
-import {useResource} from '@/lib/hooks';
+import {useWrite} from '@/components/dashboard/useWrite';
+import {useLoad} from '@/api/useOp';
 import {toast} from '@/store';
-import {accountRepository as repo, type ProfileData} from '@/repositories/account.repository';
+import {useMe} from '@/store/shell';
+import {accountRepository as repo, type AccountMe, type Address} from '@/repositories/account.repository';
+
+const addressText = (a?: Address | null) => (a ? [a.line1, a.line2, a.city, a.district, a.pinCode].filter(Boolean).join(', ') : '—');
+const human = (s: string | null | undefined) => (s ? s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, ' ') : '—');
 
 export default function MyProfilePage() {
-  const {status, data, error, retry} = useResource(repo.profile);
-  if (status === 'error') return <ErrorState error={error} onRetry={retry} />;
-  if (!data) return <PageSkeleton />;
-  return <Profile data={data} />;
+  const res = useLoad(sig => repo.me({signal: sig}), []);
+  if (res.status === 'error' && !res.data) return <ApiErrorState error={res.error} onRetry={res.retry} />;
+  if (!res.data) return <PageSkeleton />;
+  return <Profile p={res.data} reload={res.retry} />;
 }
 
-function Profile({data}: {data: ProfileData}) {
-  const [p, setP] = useState(data.profile);
+function Profile({p, reload}: {p: AccountMe; reload: () => void}) {
+  const shell = useMe();
+  const w = useWrite();
+  const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
-  const urlRef = useRef<string | null>(null);
-  useEffect(() => () => void (urlRef.current && URL.revokeObjectURL(urlRef.current)), []);
+  const primary = shell?.warehouses.find(x => x.id === shell.defaultWarehouseId) ?? shell?.warehouses[0];
+  const code = shell?.user.employeeCode ?? p.employeeCode;
 
   const copyId = async () => {
+    if (!code) return;
     try {
-      await navigator.clipboard.writeText(p.employeeId);
-      toast.success('Employee ID copied', p.employeeId);
+      await navigator.clipboard.writeText(code);
+      toast.success('Employee ID copied', code);
     } catch {
       toast.error('Could not copy', 'Clipboard access was blocked by the browser.');
     }
   };
-
   const onPhoto = async (f?: File) => {
     if (!f) return;
     const err = photoError(f);
     if (err) return toast.error('Photo not updated', err);
-    const url = URL.createObjectURL(f);
-    urlRef.current = url;
-    try {
-      setP(await repo.updateProfile({...p, photo: url}));
-      toast.success('Profile photo updated', f.name);
-    } catch (e) {
-      toast.error('Photo not updated', (e as Error).message);
-    }
+    setUploading(true);
+    const r = await w.run(async k => repo.updateMe({avatarUrl: await repo.uploadPhoto(f)}, k), {success: 'Profile photo updated', reload});
+    setUploading(false);
+    if (r) reload();
   };
 
   return (
     <AccountPage crumb="My Profile" title="My Profile" subtitle="View and manage your personal and work information">
       <section className="relative flex flex-wrap items-center gap-6 overflow-hidden rounded-[20px] border border-line bg-surface p-4 pr-3 shadow-card sm:pr-3">
         <span aria-hidden className="pointer-events-none absolute inset-y-0 right-0 w-2/3 bg-[radial-gradient(ellipse_at_60%_100%,#fff1e6,transparent_70%)] dark:opacity-20" />
-        <Avatar name={p.name} photo={p.photo} onCamera={() => fileRef.current?.click()} />
+        <Avatar name={p.fullName} photo={p.avatarUrl ?? undefined} onCamera={uploading ? undefined : () => fileRef.current?.click()} />
         <input
           ref={fileRef}
           type="file"
@@ -62,18 +66,21 @@ function Profile({data}: {data: ProfileData}) {
         />
         <div className="relative min-w-0 flex-1 space-y-1.5">
           <p className="flex flex-wrap items-center gap-3">
-            <span className="text-[1.55rem] leading-tight font-bold">{p.name}</span>
-            <span className="rounded-full border border-green/30 bg-green-soft px-2.5 py-0.5 text-[0.76rem] font-semibold text-[#128a5c]">{p.status}</span>
+            <span className="text-[1.55rem] leading-tight font-bold">{p.fullName}</span>
+            <span className="rounded-full border border-green/30 bg-green-soft px-2.5 py-0.5 text-[0.76rem] font-semibold text-[#128a5c]">{human(p.status)}</span>
+            {uploading ? <span className="text-[0.78rem] text-ink-3">Uploading photo…</span> : null}
           </p>
-          <p className="text-[0.95rem] text-ink-2">{p.designation}</p>
+          <p className="text-[0.95rem] text-ink-2">{shell?.user.jobTitle ?? p.roles[0]?.roleName ?? '—'}</p>
           <p className="flex items-center gap-2 text-[0.92rem] text-ink-2">
-            <Warehouse size={15} /> {p.primaryWarehouse}
+            <Warehouse size={15} /> {primary?.name ?? '—'}
           </p>
           <p className="flex items-center gap-2 text-[0.92rem] text-ink-2">
-            <CalendarDays size={15} /> Employee ID: <b className="text-ink">{p.employeeId}</b>
-            <button type="button" onClick={copyId} aria-label="Copy employee ID" className="grid size-6 place-items-center rounded text-ink-3 hover:text-brand">
-              <Copy size={14} />
-            </button>
+            <CalendarDays size={15} /> Employee ID: <b className="text-ink">{code ?? '—'}</b>
+            {code ? (
+              <button type="button" onClick={copyId} aria-label="Copy employee ID" className="grid size-6 place-items-center rounded text-ink-3 hover:text-brand">
+                <Copy size={14} />
+              </button>
+            ) : null}
           </p>
         </div>
         <Link href={AR.edit} className={pbtn('orange', 'relative')}>
@@ -84,33 +91,34 @@ function Profile({data}: {data: ProfileData}) {
       <div className="grid gap-6 lg:grid-cols-2">
         <ACard title="Personal Information" icon={<UserRound size={20} />}>
           <div className="px-2">
-            <Row k="Full Name" v={p.name} />
-            <Row k="Date of Birth" v={dmy(p.dob).replace(/^0/, '')} />
-            <Row k="Gender" v={p.gender} />
-            <Row k="Contact Number" v={p.phone} icon={<Phone size={15} />} />
-            <Row k="Email Address" v={<span className="break-all">{p.email}</span>} icon={<Mail size={15} />} />
+            <Row k="Full Name" v={p.fullName} />
+            <Row k="Date of Birth" v={p.dateOfBirth ? dmy(p.dateOfBirth).replace(/^0/, '') : '—'} />
+            <Row k="Gender" v={human(p.gender)} />
+            <Row k="Contact Number" v={p.phone ? `${p.phone}${p.phoneVerified ? '' : ' (not verified)'}` : '—'} icon={<Phone size={15} />} />
+            <Row k="Email Address" v={<span className="break-all">{p.email ?? '—'}</span>} icon={<Mail size={15} />} />
           </div>
         </ACard>
         <ACard title="Work Information" icon={<Briefcase size={20} />}>
           <div className="px-2">
-            <Row k="Designation" v={p.designation} />
-            <Row k="Department" v={p.department} />
-            <Row k="Reporting To" v={p.reportingTo} />
-            <Row k="Date of Joining" v={dmy(p.joined)} />
-            <Row k="Employment Type" v={p.employmentType} />
+            <Row k="Designation" v={shell?.user.jobTitle ?? '—'} />
+            <Row k="Department" v={p.department ?? '—'} />
+            <Row k="Reporting To" v={p.reportingTo?.fullName ?? '—'} />
+            <Row k="Date of Joining" v={p.joinedAt ? dmy(p.joinedAt) : '—'} />
+            <Row k="Employment Type" v={human(p.employmentType)} />
           </div>
         </ACard>
         <ACard title="Warehouse Assignment" icon={<Home size={20} />}>
           <div className="px-2">
-            <Row k="Primary Warehouse" v={<span className="rounded-md bg-purple-soft px-3 py-1 text-[0.82rem] font-semibold text-purple">{p.primaryWarehouse}</span>} />
-            <Row k="Access Role" v={p.accessRole} />
-            <Row k="Location" v={p.location} />
+            <Row k="Primary Warehouse" v={primary ? <span className="rounded-md bg-purple-soft px-3 py-1 text-[0.82rem] font-semibold text-purple">{primary.name}</span> : '—'} />
+            <Row k="Access Role" v={p.roles.map(r => r.roleName).join(', ') || '—'} />
+            <Row k="Location" v={primary ? [primary.city, primary.stateName].filter(Boolean).join(', ') || '—' : '—'} />
+            <Row k="Shift" v={shell?.user.shift ? `${shell.user.shift.name} · ${shell.user.shift.startsAt}–${shell.user.shift.endsAt}` : '—'} />
           </div>
         </ACard>
         <ACard title="Address Information" icon={<MapPin size={20} />}>
           <div className="px-2">
-            <Row k="Current Address" v={<span className="block max-w-[230px] leading-relaxed">{p.currentAddress}</span>} />
-            <Row k="Permanent Address" v={<span className="block max-w-[230px] leading-relaxed">{p.permanentAddress}</span>} />
+            <Row k="Current Address" v={<span className="block max-w-[230px] leading-relaxed">{addressText(p.addresses?.current)}</span>} />
+            <Row k="Permanent Address" v={<span className="block max-w-[230px] leading-relaxed">{addressText(p.addresses?.permanent)}</span>} />
           </div>
         </ACard>
       </div>

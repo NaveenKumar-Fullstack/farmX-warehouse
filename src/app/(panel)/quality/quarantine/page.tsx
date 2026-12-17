@@ -1,6 +1,6 @@
 'use client';
-import {HeldScreen} from '@/components/quality/QualityFlow';
+import {QuarantineScreen} from '@/components/quality/screens/QuarantineScreen';
 
 export default function QuarantineExpiryPage() {
-  return <HeldScreen slug="quarantine" />;
+  return <QuarantineScreen />;
 }

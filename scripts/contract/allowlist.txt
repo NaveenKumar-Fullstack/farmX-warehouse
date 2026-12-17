@@ -1,0 +1,180 @@
+# check:api allowlist: one route per line, "METHOD /path  # reason". Routes here are deliberately unbound.
+GET /v1/admin/warehouses/{id}/bank-account                             # admin-only: the panel never calls /v1/admin/*
+PATCH /v1/admin/warehouses/{id}/bins/{binId}                           # admin-only: the panel never calls /v1/admin/*
+GET /v1/admin/warehouses/{id}/dock-bookings                            # admin-only: the panel never calls /v1/admin/*
+POST /v1/admin/warehouses/{id}/dock-doors/{doorId}/bookings            # admin-only: the panel never calls /v1/admin/*
+GET /v1/admin/warehouses/{id}/gate-settings                            # admin-only: the panel never calls /v1/admin/*
+PUT /v1/admin/warehouses/{id}/gate-settings                            # admin-only: the panel never calls /v1/admin/*
+GET /v1/admin/warehouses/{id}/orders                                   # admin-only: the panel never calls /v1/admin/*
+GET /v1/admin/warehouses/{id}/overview                                 # admin-only: the panel never calls /v1/admin/*
+GET /v1/admin/warehouses/{id}/putaway-strategy                         # admin-only: the panel never calls /v1/admin/*
+PUT /v1/admin/warehouses/{id}/putaway-strategy                         # admin-only: the panel never calls /v1/admin/*
+DELETE /v1/admin/warehouses/{id}/service-areas                         # admin-only: the panel never calls /v1/admin/*
+GET /v1/admin/warehouses/{id}/service-areas/{areaId}                   # admin-only: the panel never calls /v1/admin/*
+POST /v1/admin/warehouses/{id}/service-areas/{areaId}/reassign         # admin-only: the panel never calls /v1/admin/*
+POST /v1/admin/warehouses/{id}/staging-areas                           # admin-only: the panel never calls /v1/admin/*
+DELETE /v1/admin/warehouses/{id}/staging-areas/{stagingId}             # admin-only: the panel never calls /v1/admin/*
+PATCH /v1/admin/warehouses/{id}/staging-areas/{stagingId}              # admin-only: the panel never calls /v1/admin/*
+GET /v1/admin/warehouses/{id}/stock-by-category                        # admin-only: the panel never calls /v1/admin/*
+POST /v1/admin/warehouses/{id}/storage-rules                           # admin-only: the panel never calls /v1/admin/*
+DELETE /v1/admin/warehouses/{id}/storage-rules/{ruleId}                # admin-only: the panel never calls /v1/admin/*
+PATCH /v1/admin/warehouses/{id}/storage-rules/{ruleId}                 # admin-only: the panel never calls /v1/admin/*
+GET /v1/admin/warehouses/{id}/storage/layout                           # admin-only: the panel never calls /v1/admin/*
+POST /v1/admin/warehouses/{id}/weigh-scales                            # admin-only: the panel never calls /v1/admin/*
+DELETE /v1/admin/warehouses/{id}/weigh-scales/{scaleId}                # admin-only: the panel never calls /v1/admin/*
+PATCH /v1/admin/warehouses/{id}/weigh-scales/{scaleId}                 # admin-only: the panel never calls /v1/admin/*
+POST /v1/admin/warehouses/{id}/yard-slots                              # admin-only: the panel never calls /v1/admin/*
+DELETE /v1/admin/warehouses/{id}/yard-slots/{slotId}                   # admin-only: the panel never calls /v1/admin/*
+PATCH /v1/admin/warehouses/{id}/yard-slots/{slotId}                    # admin-only: the panel never calls /v1/admin/*
+POST /v1/admin/warehouses/{id}/yard-slots/{slotId}/occupy              # admin-only: the panel never calls /v1/admin/*
+POST /v1/admin/warehouses/{id}/yard-slots/{slotId}/release             # admin-only: the panel never calls /v1/admin/*
+GET /v1/admin/warehouses/coverage/{pinCode}                            # admin-only: the panel never calls /v1/admin/*
+GET /v1/admin/warehouses/export.csv                                    # admin-only: the panel never calls /v1/admin/*
+POST /v1/auth/auth/account-recovery/cancel-deletion                    # customer / mobile account flow; the panel uses /auth/admin/session and logout-all
+POST /v1/auth/auth/account-recovery/otp                                # customer / mobile account flow; the panel uses /auth/admin/session and logout-all
+POST /v1/auth/auth/account-recovery/verify                             # customer / mobile account flow; the panel uses /auth/admin/session and logout-all
+POST /v1/auth/auth/admin/login                                         # legacy admin login; the panel signs in with /auth/admin/session
+POST /v1/auth/auth/admin/session/refresh                               # used by src/api/session.ts (REFRESH_PATH), outside repositories
+POST /v1/auth/auth/logout                                              # customer / mobile account flow; the panel uses /auth/admin/session and logout-all
+POST /v1/auth/auth/mfa/sms/send                                        # customer / mobile account flow; the panel uses /auth/admin/session and logout-all
+POST /v1/auth/auth/mfa/verify                                          # customer / mobile account flow; the panel uses /auth/admin/session and logout-all
+POST /v1/auth/auth/otp/send                                            # customer / mobile account flow; the panel uses /auth/admin/session and logout-all
+POST /v1/auth/auth/otp/verify                                          # customer / mobile account flow; the panel uses /auth/admin/session and logout-all
+POST /v1/auth/auth/refresh                                             # customer / mobile account flow; the panel uses /auth/admin/session and logout-all
+GET /v1/auth/me/deletion-request                                       # customer / mobile account flow; the panel uses /auth/admin/session and logout-all
+POST /v1/auth/me/deletion-request                                      # customer / mobile account flow; the panel uses /auth/admin/session and logout-all
+POST /v1/auth/me/deletion-request/otp                                  # customer / mobile account flow; the panel uses /auth/admin/session and logout-all
+GET /v1/notifications/{id}                                             # Future: the panel inbox lists and marks read; detail / acknowledge not in its design
+POST /v1/notifications/{id}/acknowledge                                # Future: the panel inbox lists and marks read; detail / acknowledge not in its design
+GET /v1/notifications/devices                                          # mobile push-device registration; not a panel action
+POST /v1/notifications/devices                                         # mobile push-device registration; not a panel action
+DELETE /v1/notifications/devices/{id}                                  # mobile push-device registration; not a panel action
+POST /v1/quality/coas/{id}/review                                      # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+GET /v1/quality/coas/sla                                               # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+GET /v1/quality/coas/stats                                             # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+GET /v1/quality/decisions                                              # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/quality/labs                                                  # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+PUT /v1/quality/labs/{id}                                              # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/quality/recalls/{id}/approve                                  # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/quality/recalls/{id}/reject                                   # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+PUT /v1/quality/specs/{variantId}                                      # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+GET /v1/wms/assets                                                     # Future: asset register has no panel page
+POST /v1/wms/assets                                                    # Future: asset register has no panel page
+GET /v1/wms/assets/{id}                                                # Future: asset register has no panel page
+POST /v1/wms/assets/{id}/calibrations                                  # Future: asset register has no panel page
+POST /v1/wms/assets/move                                               # Future: asset register has no panel page
+POST /v1/wms/assets/transition                                         # Future: asset register has no panel page
+GET /v1/wms/atp/categories                                             # Future: ATP is a control-tower view; no panel page
+GET /v1/wms/atp/items                                                  # Future: ATP is a control-tower view; no panel page
+GET /v1/wms/atp/kpis                                                   # Future: ATP is a control-tower view; no panel page
+GET /v1/wms/atp/node-distribution                                      # Future: ATP is a control-tower view; no panel page
+GET /v1/wms/atp/settings                                               # Future: ATP is a control-tower view; no panel page
+PUT /v1/wms/atp/settings                                               # Future: ATP is a control-tower view; no panel page
+POST /v1/wms/atp/sync                                                  # Future: ATP is a control-tower view; no panel page
+GET /v1/wms/compliance/cases/sla                                       # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/wms/compliance/eway-bills/{id}/extend                         # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/wms/compliance/eway-bills/{id}/part-b                         # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+PUT /v1/wms/compliance/inspectors/{userId}                             # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/wms/compliance/reviews                                        # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/wms/compliance/rules                                          # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+PATCH /v1/wms/compliance/rules/{id}                                    # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/wms/compliance/rules/{id}/approve                             # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/wms/compliance/rules/{id}/reject                              # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/wms/compliance/rules/{id}/submit                              # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+PUT /v1/wms/counts/settings                                            # settings write is admin-side; the panel shows these read-only
+PUT /v1/wms/dashboard/sla/targets                                      # settings write is admin-side; the panel shows these read-only
+PUT /v1/wms/fulfilment/exception-rules/{type}/{severity}               # fulfilment settings write/read is admin-side (05A handover); no panel screen
+GET /v1/wms/fulfilment/settings                                        # fulfilment settings write/read is admin-side (05A handover); no panel screen
+PUT /v1/wms/fulfilment/settings                                        # fulfilment settings write/read is admin-side (05A handover); no panel screen
+GET /v1/wms/fulfilment/shelf-life-rules                                # fulfilment settings write/read is admin-side (05A handover); no panel screen
+POST /v1/wms/fulfilment/shelf-life-rules                               # fulfilment settings write/read is admin-side (05A handover); no panel screen
+DELETE /v1/wms/fulfilment/shelf-life-rules/{id}                        # fulfilment settings write/read is admin-side (05A handover); no panel screen
+PATCH /v1/wms/fulfilment/shelf-life-rules/{id}                         # fulfilment settings write/read is admin-side (05A handover); no panel screen
+POST /v1/wms/labels/reprint-requests/{id}/approve                      # approval is a supervisor/admin action outside Prompt 02C scope; Future
+POST /v1/wms/labels/reprint-requests/{id}/reject                       # approval is a supervisor/admin action outside Prompt 02C scope; Future
+GET /v1/wms/ops/jobs                                                   # platform ops (jobs, DLQ, reconcile); not a warehouse-panel screen
+POST /v1/wms/ops/jobs/dlq/{id}/replay                                  # platform ops (jobs, DLQ, reconcile); not a warehouse-panel screen
+GET /v1/wms/ops/maintenance                                            # platform ops (jobs, DLQ, reconcile); not a warehouse-panel screen
+GET /v1/wms/ops/reconcile                                              # platform ops (jobs, DLQ, reconcile); not a warehouse-panel screen
+GET /v1/wms/ops/reconcile/allocation                                   # platform ops (jobs, DLQ, reconcile); not a warehouse-panel screen
+GET /v1/wms/putaway/approvals/{id}                                     # Future: put-away approvals inbox not in the Prompt 02D design
+POST /v1/wms/putaway/approvals/{id}/approve                            # Future: put-away approvals inbox not in the Prompt 02D design
+POST /v1/wms/putaway/approvals/{id}/reject                             # Future: put-away approvals inbox not in the Prompt 02D design
+GET /v1/wms/putaway/approvals/sla                                      # Future: put-away approvals inbox not in the Prompt 02D design
+POST /v1/wms/quarantine/holds/{id}/cancel                              # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/wms/quarantine/vendor-returns/{id}/approve                    # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/wms/quarantine/write-offs/{id}/finance-approve                # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/wms/quarantine/write-offs/{id}/qa-approve                     # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+POST /v1/wms/quarantine/write-offs/{id}/reject                         # Prompt 09: action or report not in the quality panel design (see warehouse-prompt09 handover)
+GET /v1/wms/routing/audit                                              # Future: no order-routing rules page in the panel design
+GET /v1/wms/routing/condition-catalog                                  # Future: no order-routing rules page in the panel design
+GET /v1/wms/routing/fallback                                           # Future: no order-routing rules page in the panel design
+PUT /v1/wms/routing/fallback                                           # Future: no order-routing rules page in the panel design
+GET /v1/wms/routing/history                                            # Future: no order-routing rules page in the panel design
+GET /v1/wms/routing/node-load                                          # Future: no order-routing rules page in the panel design
+POST /v1/wms/routing/republish                                         # Future: no order-routing rules page in the panel design
+GET /v1/wms/routing/rules                                              # Future: no order-routing rules page in the panel design
+POST /v1/wms/routing/rules                                             # Future: no order-routing rules page in the panel design
+DELETE /v1/wms/routing/rules/{id}                                      # Future: no order-routing rules page in the panel design
+GET /v1/wms/routing/rules/{id}                                         # Future: no order-routing rules page in the panel design
+PATCH /v1/wms/routing/rules/{id}                                       # Future: no order-routing rules page in the panel design
+POST /v1/wms/routing/rules/{id}/disable                                # Future: no order-routing rules page in the panel design
+POST /v1/wms/routing/rules/{id}/duplicate                              # Future: no order-routing rules page in the panel design
+POST /v1/wms/routing/rules/{id}/enable                                 # Future: no order-routing rules page in the panel design
+GET /v1/wms/routing/rules/{id}/history                                 # Future: no order-routing rules page in the panel design
+PUT /v1/wms/routing/rules/order                                        # Future: no order-routing rules page in the panel design
+POST /v1/wms/routing/simulate                                          # Future: no order-routing rules page in the panel design
+POST /v1/wms/routing/simulate-matrix                                   # Future: no order-routing rules page in the panel design
+GET /v1/wms/routing/summary                                            # Future: no order-routing rules page in the panel design
+PUT /v1/wms/routing/throttles/{warehouseId}                            # Future: no order-routing rules page in the panel design
+PUT /v1/wms/settings/sop                                               # settings write is admin-side; the panel shows these read-only
+POST /v1/wms/stock/adjustments/{id}/approve                            # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/adjustments/{id}/reject                             # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+GET /v1/wms/stock/adjustments/sla                                      # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+GET /v1/wms/stock/cutover                                              # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/cutover/abort                                       # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/cutover/freeze                                      # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/cutover/rollback                                    # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/cutover/run                                         # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/damage-incidents                                    # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/lifecycle/proposals/{id}/approve                    # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/lifecycle/proposals/{id}/reject                     # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+GET /v1/wms/stock/lifecycle/proposals/sla                              # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+GET /v1/wms/stock/receipts                                             # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/receipts                                            # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+GET /v1/wms/stock/receipts/{id}                                        # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/replenishment/run                                   # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+GET /v1/wms/stock/restock-plan                                         # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+GET /v1/wms/stock/restock-plan/item                                    # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/restock-requests/{id}/approve                       # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/restock-requests/{id}/close                         # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/restock-requests/{id}/reject                        # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/restock-requests/{id}/send-back                     # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+GET /v1/wms/stock/restock-requests/kpis                                # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+GET /v1/wms/stock/restock-requests/sla                                 # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+GET /v1/wms/stock/settings                                             # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+PUT /v1/wms/stock/settings                                             # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+GET /v1/wms/stock/thresholds                                           # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+PUT /v1/wms/stock/thresholds/bulk                                      # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/transfer-claims/{id}/approve                        # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/transfer-claims/{id}/reject                         # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+POST /v1/wms/stock/transfer-lanes                                      # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+DELETE /v1/wms/stock/transfer-lanes/{id}                               # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+PATCH /v1/wms/stock/transfer-lanes/{id}                                # Prompt 03A/03B: stock route with no panel screen or action (see handovers)
+GET /v1/wms/valuation/periods                                          # Future: valuation periods / runs have no panel screen (Prompt 03B)
+GET /v1/wms/valuation/periods/{period}                                 # Future: valuation periods / runs have no panel screen (Prompt 03B)
+POST /v1/wms/valuation/periods/{period}/lock                           # Future: valuation periods / runs have no panel screen (Prompt 03B)
+POST /v1/wms/valuation/periods/{period}/review                         # Future: valuation periods / runs have no panel screen (Prompt 03B)
+POST /v1/wms/valuation/runs                                            # Future: valuation periods / runs have no panel screen (Prompt 03B)
+GET /v1/wms/valuation/snapshots                                        # Future: valuation periods / runs have no panel screen (Prompt 03B)
+POST /v1/wms/vendors                                                   # Prompt 11: vendor master and ownership-rule writes are admin-side; the panel is read-only
+PATCH /v1/wms/vendors/{id}                                             # Prompt 11: vendor master and ownership-rule writes are admin-side; the panel is read-only
+PUT /v1/wms/vendors/{id}/variants                                      # Prompt 11: vendor master and ownership-rule writes are admin-side; the panel is read-only
+POST /v1/wms/vendors/ownership-rules                                   # Prompt 11: vendor master and ownership-rule writes are admin-side; the panel is read-only
+PATCH /v1/wms/vendors/ownership-rules/{id}                             # Prompt 11: vendor master and ownership-rule writes are admin-side; the panel is read-only
+POST /v1/wms/vendors/ownership-rules/{id}/approve                      # Prompt 11: vendor master and ownership-rule writes are admin-side; the panel is read-only
+POST /v1/wms/vendors/ownership-rules/{id}/reject                       # Prompt 11: vendor master and ownership-rule writes are admin-side; the panel is read-only
+POST /v1/wms/vendors/ownership-rules/{id}/submit                       # Prompt 11: vendor master and ownership-rule writes are admin-side; the panel is read-only
+
+# Prompt 02A gate
+POST /v1/wms/gate/weighments/{id}/review  # checker step of a manual weighment stays off the panel (maker request only on the panel)

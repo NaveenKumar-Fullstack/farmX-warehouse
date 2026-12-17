@@ -3,11 +3,11 @@ import Link from 'next/link';
 import {usePathname} from 'next/navigation';
 import {useState, type ReactNode} from 'react';
 import {CalendarDays, RefreshCw, Sun} from 'lucide-react';
-import {MOCK_LAST_UPDATED, MOCK_WAREHOUSES} from '@/constants/mockData';
-import {MOCK_DATE_PRESETS, type RangeId} from '@/mocks/dashboards.mock';
+import {useWarehouseOptions} from '@/store/shell';
+import {RANGE_LABEL, rangeOptions} from '@/lib/dateRange';
 import {DASH_TABS} from '@/constants/nav';
 import {cn, useHydrated} from '@/lib/hooks';
-import {toast, useAuth, useScope} from '@/store';
+import {useAuth, useScope} from '@/store';
 import {Dropdown} from '../ui/Dropdown';
 import {AssetImage} from '../ui/AssetImage';
 
@@ -16,29 +16,30 @@ export const greeting = () => {
   return h < 12 ? 'Good Morning' : h < 17 ? 'Good Afternoon' : 'Good Evening';
 };
 
-/** "☀ Good Morning, Aisha 👋" pill (Figma hero). */
+/** "☀ Good Morning, <first name> 👋" pill (Figma hero). */
 export function GreetingPill() {
   const user = useAuth(s => s.user);
   const hydrated = useHydrated();
   return (
     <span className="inline-flex h-[38px] items-center gap-2.5 rounded-xl border border-line bg-surface/80 px-3.5 text-[1.12rem] font-semibold text-ink shadow-card">
       <Sun size={16} className="text-[#f5a524]" />
-      {hydrated ? greeting() : 'Good Morning'}, {(hydrated && user?.name) || 'Aisha'} <span aria-hidden>👋</span>
+      {hydrated ? greeting() : 'Good Morning'}{hydrated && user?.name ? `, ${user.name.split(' ')[0]}` : ''} <span aria-hidden>👋</span>
     </span>
   );
 }
 
-/** "● Live • Updated 27 Nov 2026, 10:42 AM (2 min ago) ↻" */
+/** "● Live • Updated 10:42 AM ↻" — the time this screen last loaded its data. */
 export function LiveStatus({onRefresh}: {onRefresh?: () => void}) {
   const [spin, setSpin] = useState(false);
+  const [at, setAt] = useState(() => new Date());
   return (
     <span className="inline-flex items-center gap-2 text-[0.92rem] text-ink-2">
-      <span className="pulse-dot size-2 rounded-full bg-green" /> Live • Updated {MOCK_LAST_UPDATED} (2 min ago)
+      <span className="pulse-dot size-2 rounded-full bg-green" /> Live • Updated {at.toLocaleTimeString('en-IN', {hour: '2-digit', minute: '2-digit'})}
       <button
         onClick={() => {
           setSpin(true);
+          setAt(new Date());
           onRefresh?.();
-          toast.success('Dashboard refreshed');
           setTimeout(() => setSpin(false), 700);
         }}
         aria-label="Refresh"
@@ -49,29 +50,28 @@ export function LiveStatus({onRefresh}: {onRefresh?: () => void}) {
   );
 }
 
-const RANGE_SHORT: Record<RangeId, string> = {today: 'Today', week: 'This Week', month: 'This Month', 'last-month': 'Last Month'};
-
 /** Hero filters: "All Warehouses ▾" and "Today ▾" (shared through the scope store). */
 export function HeroFilters({className, compact}: {className?: string; compact?: boolean}) {
   const {warehouse, setWarehouse, range, setRange} = useScope();
   const hydrated = useHydrated();
+  const whOptions = useWarehouseOptions();
   const btn = cn('rounded-xl border-line bg-surface font-semibold shadow-[0_2px_10px_-4px_rgba(16,24,40,.16)]', compact ? 'h-[44px] min-w-[10rem] justify-between px-4 text-[1.05rem]' : 'h-[44px] px-4 text-[1.05rem]');
   return (
     <div className={cn('flex flex-wrap gap-2.5', className)}>
       <Dropdown
-        value={hydrated ? warehouse : 'all'}
+        value={hydrated ? warehouse : ''}
         onChange={setWarehouse}
         ariaLabel="Warehouse"
         className={btn}
-        options={[{id: 'all', label: 'All Warehouses'}, ...MOCK_WAREHOUSES.map(w => ({id: w.id, label: w.short}))]}
+        options={whOptions}
       />
       <Dropdown
         value={hydrated ? range : 'today'}
         onChange={setRange}
         ariaLabel="Date range"
         className={btn}
-        label={RANGE_SHORT[hydrated ? range : 'today']}
-        options={MOCK_DATE_PRESETS.map(p => ({id: p.id, label: RANGE_SHORT[p.id], hint: p.label}))}
+        label={RANGE_LABEL[hydrated ? range : 'today']}
+        options={rangeOptions()}
       />
     </div>
   );
@@ -110,7 +110,7 @@ export function DateRange() {
   const range = useScope(s => s.range);
   const setRange = useScope(s => s.setRange);
   const hydrated = useHydrated();
-  return <Dropdown value={hydrated ? range : 'month'} options={MOCK_DATE_PRESETS} onChange={setRange} icon={<CalendarDays size={16} className="text-ink-3" />} ariaLabel="Date range" />;
+  return <Dropdown value={hydrated ? range : 'month'} options={rangeOptions()} onChange={setRange} icon={<CalendarDays size={16} className="text-ink-3" />} ariaLabel="Date range" />;
 }
 
 /** Figma tab bar: Overview · Real-time Stock · Order Status · Ownership · SLA · Alerts & My Tasks. */

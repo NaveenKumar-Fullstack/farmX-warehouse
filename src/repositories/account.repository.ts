@@ -1,96 +1,122 @@
-/** Signed-in user's account: profile, security (password / 2FA / sessions), notifications, preferences and activity log. */
-import {isMockMode} from '@/constants/api';
-import * as M from '@/mocks/account.mock';
-import {clone, get, mock, mockDb, post, wait} from './http';
+/**
+ * Signed-in user's account (Prompt 15): profile, phone change, password, authenticator (TOTP), sessions,
+ * preferences and activity. Secrets (OTPs, passwords, TOTP secrets) pass straight through to the API:
+ * never logged, never stored; callers clear their fields after submit.
+ */
+import {op, opPath} from '@/api/op';
+import {uploadFile} from '@/api/upload';
+import type {Page} from '@/api/types';
 
-const BASE = '/account';
-const {db, save} = mockDb('account.v2', () => ({
-  profile: clone(M.MOCK_PROFILE),
-  security: clone(M.MOCK_SECURITY),
-  notifications: clone(M.MOCK_NOTIFICATIONS),
-  preferences: clone(M.MOCK_PREFERENCES),
-  activity: clone(M.MOCK_ACTIVITY),
-  seq: 100,
-}));
+type Sig = {signal?: AbortSignal};
 
-const log = (type: M.ActivityType, action: string) => {
-  db.activity.unshift({id: `a${++db.seq}`, at: new Date().toISOString(), type, action, device: 'Chrome on Windows 11', ip: '103.21.58.14', status: 'Success'});
-};
-
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-const PHONE = /^\+?\d[\d\s-]{9,15}$/;
-/** Server-side rules (mirrored in the change-password form). */
-export const passwordProblems = (pw: string) => [pw.length < 8 && 'at least 8 characters', !/[A-Z]/.test(pw) && 'an uppercase letter', !/[a-z]/.test(pw) && 'a lowercase letter', !/\d/.test(pw) && 'a number'].filter(Boolean) as string[];
-
-export type ProfileData = {profile: M.Profile; options: typeof M.PROFILE_OPTIONS};
-export type PreferencesData = {prefs: M.Preferences; options: typeof M.PREFERENCE_OPTIONS};
+export type Gender = 'FEMALE' | 'MALE' | 'OTHER' | 'UNDISCLOSED';
+export interface Address {
+  line1: string;
+  line2?: string | null;
+  city: string;
+  district?: string | null;
+  stateCode?: string | null;
+  pinCode: string;
+}
+export interface AccountMe {
+  id: string;
+  userType: string;
+  email: string | null;
+  emailVerified: boolean;
+  phone: string | null;
+  phoneVerified: boolean;
+  fullName: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  employeeCode: string | null;
+  timezone: string;
+  dateOfBirth: string | null;
+  gender: Gender | null;
+  addresses: {current?: Address | null; permanent?: Address | null} | null;
+  department: string | null;
+  reportingTo: {id: string; fullName: string} | null;
+  joinedAt: string | null;
+  employmentType: string | null;
+  status: string;
+  mfaEnabled: boolean;
+  mfaRequired: boolean;
+  mustChangePassword: boolean;
+  lastLoginAt: string | null;
+  createdAt: string;
+  roles: {roleKey: string; roleName: string}[];
+}
+export interface ProfilePatch {
+  fullName?: string;
+  email?: string;
+  avatarUrl?: string | null;
+  dateOfBirth?: string | null;
+  gender?: Gender | null;
+  addresses?: {current: Address | null; permanent: Address | null} | null;
+}
+export interface Session {
+  id: string;
+  deviceId: string | null;
+  ip: string | null;
+  userAgent: string | null;
+  createdAt: string;
+  lastUsedAt: string;
+  idleExpiresAt: string;
+  absoluteExpiresAt: string;
+  current: boolean;
+}
+export type DateFormat = 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD';
+export interface Preferences {
+  defaultWarehouseId: string | null;
+  language: string;
+  timezone: string;
+  dateFormat: DateFormat;
+  version: number;
+}
+export const ACTIVITY_TYPES = ['LOGIN_OK', 'LOGIN_FAILED', 'PASSWORD_CHANGED', 'PROFILE_UPDATED', 'MFA_ENABLED', 'MFA_DISABLED', 'SESSION_REVOKED', 'PREFERENCES_UPDATED'] as const;
+export type ActivityType = (typeof ACTIVITY_TYPES)[number];
+export interface ActivityRow {
+  id: string;
+  at: string;
+  type: ActivityType;
+  device: string | null;
+  browser: string | null;
+  city: string | null;
+  ipMasked: string | null;
+}
+export interface ActivityFilter {
+  from?: string;
+  to?: string;
+  type?: ActivityType;
+}
 
 export const accountRepository = {
-  profile: (): Promise<ProfileData> => (isMockMode() ? mock({profile: db.profile, options: M.PROFILE_OPTIONS}) : get<ProfileData>(`${BASE}/profile`)),
-  updateProfile: async (p: M.Profile): Promise<M.Profile> => {
-    if (!isMockMode()) return post<M.Profile>(`${BASE}/profile`, p, 'PUT');
-    await wait(500);
-    if (!p.name.trim() || !p.designation || !p.primaryWarehouse) throw new Error('Fill in all required fields.');
-    if (!EMAIL.test(p.email.trim())) throw new Error('Enter a valid email address.');
-    if (!PHONE.test(p.phone.trim())) throw new Error('Enter a valid phone number.');
-    db.profile = {...clone(p), employeeId: db.profile.employeeId, status: db.profile.status};
-    log('Profile', 'Updated profile details');
-    save();
-    return clone(db.profile);
-  },
+  me: (o: Sig = {}) => op('GET /v1/auth/me').call<AccountMe>({signal: o.signal}),
+  updateMe: (body: ProfilePatch, idempotencyKey: string) => op('PATCH /v1/auth/me').call<AccountMe>({body, idempotencyKey}),
+  /** Profile photo: media upload (no purpose) → HTTPS url, then PATCH avatarUrl. */
+  uploadPhoto: async (file: File): Promise<string> => (await uploadFile<{url: string}>(opPath('POST /v1/upload'), file)).url,
 
-  security: (): Promise<M.SecurityInfo> => (isMockMode() ? mock(db.security) : get(`${BASE}/security`)),
-  /** Only the change timestamp is kept in the mock — the password itself is never stored. */
-  changePassword: async (current: string, next: string): Promise<{passwordChangedAt: string}> => {
-    if (!isMockMode()) return post(`${BASE}/password`, {current, next});
-    await wait(700);
-    if (!current) throw new Error('Enter your current password.');
-    const bad = passwordProblems(next);
-    if (bad.length) throw new Error(`New password needs ${bad.join(', ')}.`);
-    if (next === current) throw new Error('New password must be different from the current one.');
-    db.security.passwordChangedAt = new Date().toISOString();
-    log('Security', 'Password changed');
-    save();
-    return {passwordChangedAt: db.security.passwordChangedAt};
-  },
-  updateTwoFactor: async (patch: {twoFactor?: boolean; method?: string}): Promise<M.SecurityInfo> => {
-    if (!isMockMode()) return post(`${BASE}/2fa`, patch, 'PUT');
-    await wait(350);
-    Object.assign(db.security, patch);
-    log('Security', patch.method ? `2FA method set to ${patch.method}` : `Two-factor authentication ${patch.twoFactor ? 'enabled' : 'disabled'}`);
-    save();
-    return clone(db.security);
-  },
-  signOutSession: async (id: string | 'others'): Promise<M.SecurityInfo> => {
-    if (!isMockMode()) return post(`${BASE}/sessions/${id}`, {}, 'DELETE');
-    await wait(400);
-    db.security.sessions = db.security.sessions.filter(s => s.current || (id !== 'others' && s.id !== id));
-    log('Login', id === 'others' ? 'Signed out of all other sessions' : 'Signed out a session');
-    save();
-    return clone(db.security);
-  },
+  sendPhoneOtp: (phone: string, idempotencyKey: string) => op('POST /v1/auth/me/phone/otp').call<{sent: true; expiresIn: number; resendAfter: number}>({body: {phone}, idempotencyKey}),
+  verifyPhone: (phone: string, otp: string, idempotencyKey: string) => op('POST /v1/auth/me/phone/verify').call<AccountMe>({body: {phone, otp}, idempotencyKey}),
 
-  notifications: (): Promise<M.NotifSettings> => (isMockMode() ? mock(db.notifications) : get(`${BASE}/notifications`)),
-  saveNotifications: async (d: M.NotifSettings): Promise<M.NotifSettings> => {
-    if (!isMockMode()) return post(`${BASE}/notifications`, d, 'PUT');
-    await wait(450);
-    if (!Object.values(d.channels).some(Boolean)) throw new Error('Keep at least one delivery channel on.');
-    db.notifications = clone(d);
-    log('Profile', 'Updated notification settings');
-    save();
-    return clone(db.notifications);
-  },
+  changePassword: (currentPassword: string, newPassword: string, idempotencyKey: string) => op('POST /v1/auth/auth/password/change').call<void>({body: {currentPassword, newPassword}, idempotencyKey}),
 
-  preferences: (): Promise<PreferencesData> => (isMockMode() ? mock({prefs: db.preferences, options: M.PREFERENCE_OPTIONS}) : get(`${BASE}/preferences`)),
-  savePreferences: async (p: M.Preferences): Promise<M.Preferences> => {
-    if (!isMockMode()) return post(`${BASE}/preferences`, p, 'PUT');
-    await wait(450);
-    if (!p.warehouse) throw new Error('Select a default warehouse.');
-    db.preferences = clone(p);
-    log('Profile', 'Updated preferences');
-    save();
-    return clone(db.preferences);
-  },
+  enrollTotp: (idempotencyKey: string) => op('POST /v1/auth/me/mfa/totp/enroll').call<{secret: string; otpauthUrl: string}>({body: {}, idempotencyKey}),
+  confirmTotp: (code: string, idempotencyKey: string) => op('POST /v1/auth/me/mfa/totp/confirm').call<{recoveryCodes: string[]}>({body: {code}, idempotencyKey}),
+  disableTotp: (code: string, idempotencyKey: string) => op('DELETE /v1/auth/me/mfa/totp').call<void>({body: {code}, idempotencyKey}),
 
-  activity: (): Promise<M.Activity[]> => (isMockMode() ? mock(db.activity) : get(`${BASE}/activity`)),
+  sessions: (o: Sig = {}) => op('GET /v1/auth/me/sessions').call<Session[]>({signal: o.signal}),
+  revokeSession: (id: string, idempotencyKey: string) => op('DELETE /v1/auth/me/sessions/{id}').call<void>({params: {id}, idempotencyKey}),
+  logoutAll: (idempotencyKey: string) => op('POST /v1/auth/auth/logout-all').call<unknown>({body: {}, idempotencyKey}),
+
+  preferences: (o: Sig = {}) => op('GET /v1/auth/me/preferences').call<Preferences>({signal: o.signal}),
+  savePreferences: (body: Partial<Omit<Preferences, 'version'>> & {expectedVersion: number}, idempotencyKey: string) => op('PUT /v1/auth/me/preferences').call<Preferences>({body, idempotencyKey}),
+
+  activity: (f: ActivityFilter, cursor?: string, o: Sig = {}): Promise<Page<ActivityRow>> => op('GET /v1/auth/me/activity').page<ActivityRow>({query: {...f, cursor, limit: 25}, signal: o.signal}),
+  activityCsv: (f: ActivityFilter) => op('GET /v1/auth/me/activity/export.csv').file({query: {...f}}),
+};
+
+/** Mirrors the backend rule shown in the form: 3 of 4 character classes (length checked separately). */
+export const passwordProblems = (pw: string) => {
+  const classes = [/[A-Z]/, /[a-z]/, /\d/, /[^A-Za-z0-9]/].filter(r => r.test(pw)).length;
+  return [pw.length < 12 && 'at least 12 characters', classes < 3 && '3 of: uppercase, lowercase, number, symbol'].filter(Boolean) as string[];
 };

@@ -1,20 +1,38 @@
 'use client';
 import Image from 'next/image';
-import {useRouter} from 'next/navigation';
+import {useState} from 'react';
 import {CreditCard, Diamond, Grid3x3, House, RefreshCw} from 'lucide-react';
-import {FlowCard, flowHref, FlowPage, FlowTabs, OrderRegister, StepStrip} from '@/components/fulfilment/FlowKit';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {useResource} from '@/lib/hooks';
-import {fulfilmentFlowRepository} from '@/repositories/fulfilment-flow.repository';
+import {useLoad} from '@/api/useOp';
+import {Block, money, nf, timeText, useDashScope} from '@/components/dashboard/useDash';
+import {FlowCard, FlowPage, FlowTabs, PrepaidTag, StageTag, StepStrip} from '@/components/fulfilment/FlowKit';
+import {CountTabs, FileButton, RangeSelect, Rows, SearchBox, useList} from '@/components/fulfilment/FlowScreens';
+import {OrderDrawer} from '@/components/fulfilment/OrderDrawer';
+import {MiniSelect, RTable, RTd, SmallBtn, Tag} from '@/components/refill/RefillKit';
+import {periodLabel} from '@/lib/dateRange';
+import {fulfilmentFlowRepository as repo} from '@/repositories/fulfilment-flow.repository';
+import {CHANNELS, type OrderFilter, type OrdersTab} from '@/repositories/fulfilment-flow.types';
 
-const KPI_ICON = {grid: Grid3x3, home: House, diamond: Diamond, card: CreditCard} as const;
+const JOURNEY = ['Order received', 'Prepaid confirmed', 'PIN allocation', 'Auto FEFO', 'Picker assigned'];
+const PAYMENT = {'All payments': undefined, Paid: 'paid', Pending: 'pending', Refunded: 'refunded'} as const;
+const HELD = {'Any hold state': undefined, 'On hold': true, 'Not held': false} as const;
+const TAG = {PRIORITY: ['orange', 'Priority'], HIGH_VALUE: ['purple', 'High value'], REGULAR: ['grey', 'Regular']} as const;
 
 export default function NewOrdersPage() {
-  const router = useRouter();
-  const res = useResource(fulfilmentFlowRepository.data);
-  const d = res.data;
-  if (res.status === 'error' && !d) return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d) return <PageSkeleton />;
+  const {warehouseId, period} = useDashScope();
+  const [tab, setTab] = useState<OrdersTab>('all');
+  const [q, setQ] = useState('');
+  const [payment, setPayment] = useState<keyof typeof PAYMENT>('All payments');
+  const [channel, setChannel] = useState('All channels');
+  const [held, setHeld] = useState<keyof typeof HELD>('Any hold state');
+  const [pin, setPin] = useState('All PINs');
+  const [open, setOpen] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+
+  const kpis = useLoad(sig => repo.orderKpis({warehouseId}, sig), [warehouseId, tick]);
+  const pins = useLoad(sig => repo.filterOptions('pin', undefined, sig), []);
+  const pinValue = pins.data?.find(p => p.label === pin)?.value;
+  const filter: OrderFilter = {tab, q: q || undefined, warehouseId, payment: PAYMENT[payment], channel: channel === 'All channels' ? undefined : channel, held: HELD[held], pin: pinValue, from: period.from, to: period.to};
+  const list = useList((p, sig) => repo.orders(filter, p, sig), [JSON.stringify(filter), tick]);
 
   const hero = (
     <>
@@ -26,46 +44,103 @@ export default function NewOrdersPage() {
           <h2 className="mt-1.5 text-[1.7rem] font-bold tracking-tight">Order Fulfilment</h2>
           <p className="mt-1 text-[0.72rem] text-ink-2">ERP → prepaid confirmation → PIN-based allocation → automatic FEFO → picker.</p>
           <div className="mt-3 flex gap-2 text-[0.72rem] font-semibold">
-            <span className="rounded-md bg-muted px-2.5 py-1">Mother WH – Eluru</span>
-            <span className="rounded-md bg-orange-soft px-2.5 py-1 text-brand">Today</span>
+            <span className="rounded-md bg-orange-soft px-2.5 py-1 text-brand">{periodLabel(period)}</span>
           </div>
         </div>
         <div className="relative hidden min-h-[150px] md:block">
           <Image src="/Warehouse Isometric Exterior.png" alt="" fill sizes="420px" className="object-cover" />
-          <span className="absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-surface/85 px-2.5 py-1 text-[0.72rem] text-ink-2 backdrop-blur">
-            27 Nov 2026, 10:42 AM (2 min ago) <RefreshCw size={11} />
-          </span>
+          <button type="button" onClick={() => setTick(t => t + 1)} className="absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-surface/85 px-2.5 py-1 text-[0.72rem] text-ink-2 backdrop-blur hover:text-brand">
+            Updated {kpis.data ? timeText(kpis.data.asOf) : '—'} <RefreshCw size={11} />
+          </button>
         </div>
       </section>
       <FlowTabs />
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {d.kpis.map(k => {
-          const Icon = KPI_ICON[k.icon];
-          return (
-            <div key={k.label} className="flex items-start gap-4 rounded-[20px] border border-line bg-surface p-5 shadow-card">
-              <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-orange-soft text-brand">
-                <Icon size={16} />
-              </span>
-              <div>
-                <p className="text-[0.74rem] text-ink-2">{k.label}</p>
-                <p className="text-[1.45rem] leading-tight font-bold">{k.value}</p>
-                <p className="mt-1 text-[0.7rem] font-medium text-green">{k.hint}</p>
+      <Block s={kpis} h="h-24">
+        {k => (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {[
+              {label: 'New orders', value: k.newOrders, hint: `${nf(k.activeCount)} active`, Icon: Grid3x3},
+              {label: 'Paid (prepaid)', value: k.paid, hint: 'Ready for allocation', Icon: House},
+              {label: 'Pending payment', value: k.pendingPayment, hint: 'Held until paid', Icon: CreditCard},
+              {label: 'Needs allocation', value: k.needsAllocation, hint: 'No warehouse yet', Icon: Diamond},
+            ].map(({label, value, hint, Icon}) => (
+              <div key={label} className="flex items-start gap-4 rounded-[20px] border border-line bg-surface p-5 shadow-card">
+                <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-orange-soft text-brand">
+                  <Icon size={16} />
+                </span>
+                <div>
+                  <p className="text-[0.74rem] text-ink-2">{label}</p>
+                  <p className="text-[1.45rem] leading-tight font-bold">{nf(value)}</p>
+                  <p className="mt-1 text-[0.7rem] font-medium text-green">{hint}</p>
+                </div>
               </div>
-            </div>
-          );
-        })}
-      </div>
+            ))}
+          </div>
+        )}
+      </Block>
       <FlowCard title="Order journey">
-        <StepStrip steps={d.journey} />
+        <StepStrip steps={JOURNEY} />
       </FlowCard>
     </>
   );
 
   return (
-    <FlowPage slug="new" hero={hero}>
-      <FlowCard title="ERP orders">
-        <OrderRegister orders={d.orders} onOpen={o => router.push(flowHref('allocation', o.id))} />
+    <FlowPage slug="new" hero={hero} actions={<RangeSelect />}>
+      <FlowCard title="ERP orders" action={<FileButton load={() => repo.ordersCsv(filter)} fallbackName="orders.csv">Export CSV</FileButton>}>
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <CountTabs tabs={kpis.data?.tabs ?? [{key: 'all', label: 'All'}]} value={tab} onChange={setTab} />
+          <SearchBox value={q} onChange={setQ} placeholder="Order no, customer, PIN" className="ml-auto w-[240px]" />
+        </div>
+        <div className="mb-3 flex flex-wrap gap-2">
+          <MiniSelect label="Payment" value={payment} options={Object.keys(PAYMENT)} onChange={v => setPayment(v as keyof typeof PAYMENT)} className="w-[140px]" />
+          <MiniSelect label="Channel" value={channel} options={['All channels', ...CHANNELS]} onChange={setChannel} className="w-[130px]" />
+          <MiniSelect label="Hold" value={held} options={Object.keys(HELD)} onChange={v => setHeld(v as keyof typeof HELD)} className="w-[140px]" />
+          <MiniSelect label="PIN" value={pin} options={['All PINs', ...(pins.data ?? []).map(p => p.label)]} onChange={setPin} className="w-[180px]" />
+        </div>
+        <RTable head={['ERP Order', 'Customer / PIN', 'Product', 'Amount', 'Payment', 'Warehouse', 'Stage', 'Action']} minW={980}>
+          <Rows s={list} cols={8} empty="No orders match these filters.">
+            {rows =>
+              rows.map(o => (
+                <tr key={o.orderId}>
+                  <RTd>
+                    <p className="font-bold">{o.orderNo}</p>
+                    <p className="text-[0.72rem] text-ink-3">
+                      <Tag tone={TAG[o.priorityTag][0]}>{TAG[o.priorityTag][1]}</Tag> {o.holdActive ? <Tag tone="amber">On hold</Tag> : null}
+                    </p>
+                  </RTd>
+                  <RTd>
+                    <p>{o.customer.farmName ?? o.customer.name ?? '—'}</p>
+                    <p className="text-[0.72rem] text-ink-3">
+                      {o.pinCode ?? '—'}
+                      {o.district ? ` · ${o.district}` : ''}
+                    </p>
+                  </RTd>
+                  <RTd>
+                    <p className="max-w-[180px] truncate">{o.product.name ?? '—'}</p>
+                    <p className="text-[0.72rem] text-ink-3">
+                      {o.quantityLabel}
+                      {o.product.moreCount ? ` · +${o.product.moreCount} more` : ''}
+                    </p>
+                  </RTd>
+                  <RTd className="font-semibold">{money(o.amount)}</RTd>
+                  <RTd>
+                    <PrepaidTag paid={o.paymentStatus === 'PAID' || o.paymentStatus === 'PARTIALLY_REFUNDED'} />
+                  </RTd>
+                  <RTd>{o.warehouses.map(w => w.code ?? w.name).join(', ') || '—'}</RTd>
+                  <RTd>{o.shipmentStatuses[0] ? <StageTag stage={o.shipmentStatuses[0]} /> : <Tag tone="orange">Unassigned</Tag>}</RTd>
+                  <RTd>
+                    <SmallBtn arrow onClick={() => setOpen(o.orderId)}>
+                      Open order
+                    </SmallBtn>
+                  </RTd>
+                </tr>
+              ))
+            }
+          </Rows>
+        </RTable>
+        {list.pager}
       </FlowCard>
+      <OrderDrawer key={open ?? 'none'} orderId={open} onClose={() => setOpen(null)} />
     </FlowPage>
   );
 }

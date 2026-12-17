@@ -1,6 +1,6 @@
 'use client';
-import {HeldScreen} from '@/components/quality/QualityFlow';
+import {RecallScreen} from '@/components/quality/screens/RecallScreen';
 
 export default function BatchRecallPage() {
-  return <HeldScreen slug="recall" />;
+  return <RecallScreen />;
 }

@@ -2,10 +2,21 @@ import Link from 'next/link';
 import {Chip} from '@/components/dashboard/DashKit';
 import {AssetImage} from '@/components/ui/AssetImage';
 import {cn} from '@/lib/hooks';
-import type {MOCK_CONSIGNMENT} from '@/mocks/gateflow.mock';
+
+/** What the card shows; null fields render "—". */
+export interface ConsignmentCardData {
+  id: string;
+  summary: string;
+  status: string;
+  vehicle: string | null;
+  ownership: string | null;
+  carrier: string | null;
+  expected: string | null;
+  [k: string]: unknown;
+}
 
 /** "ACTIVE CONSIGNMENT · CN-2026-0087" card with the truck photo (Inbound dashboard, Shipment detail). */
-export function ConsignmentCard({c, className, large}: {c: typeof MOCK_CONSIGNMENT; className?: string; large?: boolean}) {
+export function ConsignmentCard({c, className, large, href = '/inbound/asn-review'}: {c: ConsignmentCardData; className?: string; large?: boolean; href?: string}) {
   const rows = [
     ['Vehicle', c.vehicle],
     ['Purchase / SOR', c.ownership],
@@ -27,10 +38,10 @@ export function ConsignmentCard({c, className, large}: {c: typeof MOCK_CONSIGNME
       {rows.map(([k, v]) => (
         <div key={k} className="flex items-center justify-between gap-3 border-b border-line py-3">
           <span className="text-[0.88rem] text-ink-2">{k}</span>
-          <span className="text-[0.98rem] font-semibold">{v}</span>
+          <span className="text-[0.98rem] font-semibold">{v ?? '—'}</span>
         </div>
       ))}
-      <Link href="/inbound/asn-review" className="mt-4 flex h-10 items-center justify-center rounded-lg border border-line text-[0.92rem] font-semibold hover:border-brand hover:text-brand">
+      <Link href={href} className="mt-4 flex h-10 items-center justify-center rounded-lg border border-line text-[0.92rem] font-semibold hover:border-brand hover:text-brand">
         View ASN &amp; documents →
       </Link>
     </section>

@@ -1,7 +1,12 @@
 'use client';
 import {usePathname, useRouter} from 'next/navigation';
-import {useEffect, useState} from 'react';
-import {useAuth, useShell} from '@/store';
+import {useEffect} from 'react';
+import {ApiErrorState, PermissionDenied} from '@/components/ui/ApiStates';
+import {Button} from '@/components/ui/primitives';
+import {loginUrl} from '@/lib/auth';
+import {authRepository} from '@/repositories/auth.repository';
+import {useShell} from '@/store';
+import {useShellStore} from '@/store/shell';
 import {Sidebar} from './Sidebar';
 import {Topbar} from './Topbar';
 
@@ -9,26 +14,45 @@ const OWN_BAR = ['/dashboard/shipments', '/dashboard/smart', '/inbound/dashboard
 /** Figma draws the shipment dashboard edge to edge; its top nav opens the sidebar as a drawer. */
 const FULL_WIDTH = ['/dashboard/shipments'];
 
-/** Signed-in shell: sidebar + top bar. Unauthenticated visitors are sent to /login. */
+/**
+ * Signed-in shell + auth guard: refreshes the session (httpOnly cookie) and loads /v1/wms/me.
+ * No session, or a 401 after a failed refresh at any time → /login?next=<this page>.
+ */
 export function PanelShell({children}: {children: React.ReactNode}) {
   const {menu, setMenu} = useShell();
   const pathname = usePathname();
   const router = useRouter();
-  const user = useAuth(s => s.user);
-  const [checked, setChecked] = useState(false);
+  const status = useShellStore(s => s.status);
+  const error = useShellStore(s => s.error);
+  const load = useShellStore(s => s.load);
 
   useEffect(() => {
-    // Wait for the persisted auth store to load from localStorage.
-    const done = () => setChecked(true);
-    if (useAuth.persist.hasHydrated()) done();
-    return useAuth.persist.onFinishHydration(done);
-  }, []);
+    if (status === 'idle') void load();
+  }, [status, load]);
   useEffect(() => {
-    if (checked && !user) router.replace(`/login?next=${encodeURIComponent(pathname)}`);
-  }, [checked, user, router, pathname]);
+    if (status === 'signed-out') router.replace(loginUrl(window.location.pathname + window.location.search));
+  }, [status, router]);
   useEffect(() => setMenu(false), [pathname, setMenu]);
 
-  if (!checked || !user) {
+  if (status === 'forbidden' || status === 'error') {
+    return (
+      <div className="mx-auto grid min-h-screen max-w-lg place-items-center px-4">
+        <div className="w-full">
+          {status === 'forbidden' ? (
+            <PermissionDenied message="Your account has no warehouse access yet (staff with a warehouse role only)." />
+          ) : (
+            <ApiErrorState error={error} title="Couldn’t open the warehouse panel" onRetry={() => void load()} />
+          )}
+          <div className="mt-4 text-center">
+            <Button variant="ghost" onClick={() => void authRepository.logout().catch(() => undefined)}>
+              Sign out
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (status !== 'ready') {
     // Skeleton of the shell (not a blank page) while the saved session loads.
     return (
       <div className="flex min-h-screen" aria-busy="true" aria-label="Loading workspace">
