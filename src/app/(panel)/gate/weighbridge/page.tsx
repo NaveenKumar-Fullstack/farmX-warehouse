@@ -31,16 +31,18 @@ export default function WeighbridgeMeasurementPage() {
 
 function WeighbridgeRoute() {
   const id = useEntryParam();
+  // Bumped after every reading / correction so the history table below shows it at once.
+  const [rev, setRev] = useState(0);
   return (
     <div className="space-y-5">
       {head}
-      {id ? <Capture id={id} /> : <EntryPicker path={PATH} tabs={['WEIGHBRIDGE']} title="Vehicles waiting at the weighbridge" hint="Arrived trucks need a gross weight; unloaded trucks need a tare." />}
-      <History />
+      {id ? <Capture id={id} onChanged={() => setRev(n => n + 1)} /> : <EntryPicker path={PATH} tabs={['WEIGHBRIDGE']} title="Vehicles waiting at the weighbridge" hint="Arrived trucks need a gross weight; unloaded trucks need a tare." />}
+      <History rev={rev} />
     </div>
   );
 }
 
-function Capture({id}: {id: string}) {
+function Capture({id, onChanged}: {id: string; onChanged: () => void}) {
   const can = useCan();
   const res = useLoad(sig => repo.entry(id, {signal: sig}), [id]);
   const wv = useLoad(sig => repo.weighments(id, {signal: sig}), [id]);
@@ -55,7 +57,7 @@ function Capture({id}: {id: string}) {
   const r = rec.data;
   if ((res.status === 'error' && !e) || (wv.status === 'error' && !v)) return <ApiErrorState error={res.error ?? wv.error} onRetry={() => (res.retry(), wv.retry())} />;
   if (!e || !v) return <PageSkeleton />;
-  const reload = () => (res.retry(), wv.retry(), rec.retry());
+  const reload = () => (res.retry(), wv.retry(), rec.retry(), onChanged());
   const live = v.kpis.liveScale;
   const next = v.nextReading;
   const last = v.tare ?? v.gross;
@@ -253,7 +255,7 @@ function OverrideDialog({target, scaleOptions, onClose, onDone}: {target: Weighm
 }
 
 /** N05 Measurement History (GET gate/weighments, page + total). */
-function History() {
+function History({rev}: {rev: number}) {
   const wh = useWh();
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
@@ -261,7 +263,7 @@ function History() {
   const [to, setTo] = useState('');
   const [veh, setVeh] = useState('');
   const [applied, setApplied] = useState({from: '', to: '', veh: ''});
-  const res = useLoad(sig => (wh ? repo.weighHistory({warehouseId: wh, from: applied.from || undefined, to: applied.to || undefined, vehicleRegNo: applied.veh || undefined, page, limit}, {signal: sig}) : Promise.resolve(null)), [wh, applied, page, limit]);
+  const res = useLoad(sig => (wh ? repo.weighHistory({warehouseId: wh, from: applied.from || undefined, to: applied.to || undefined, vehicleRegNo: applied.veh || undefined, page, limit}, {signal: sig}) : Promise.resolve(null)), [wh, applied, page, limit, rev]);
   if (!wh) return null;
   const d = res.data;
   return (

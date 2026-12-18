@@ -4,7 +4,7 @@ import {Suspense, useState} from 'react';
 import {CheckCheck, ClipboardCheck, Eye, FileText, ShieldCheck, Truck} from 'lucide-react';
 import {useLoad} from '@/api/useOp';
 import {useWrite} from '@/components/dashboard/useWrite';
-import {BlockDialog, DocPreviewDialog, NotifyVendorDialog, UnblockDialog, VerifyDocDialog} from '@/components/gate/entries/EntryDialogs';
+import {AttachDocDialog, BlockDialog, DocPreviewDialog, NotifyVendorDialog, UnblockDialog, VerifyDocDialog} from '@/components/gate/entries/EntryDialogs';
 import {ChangeVehicle, EntryPicker, EntryStepBar, entryHref, human, kgText, useEntryParam} from '@/components/gate/entries/EntryKit';
 import {FlowHead, gateCrumbs, KV} from '@/components/inbound/GateKit';
 import {AssetImage} from '@/components/ui/AssetImage';
@@ -30,7 +30,7 @@ function DocumentsRoute() {
   return <div className="space-y-5">{head}{id ? <Documents id={id} /> : <EntryPicker path={PATH} tabs={['AT_GATE', 'BLOCKED']} title="Pick a vehicle to verify" />}</div>;
 }
 
-type Dialog = {kind: 'verify'; doc: DocView} | {kind: 'preview'; docId: string} | {kind: 'request' | 'block' | 'unblock'} | null;
+type Dialog = {kind: 'verify'; doc: DocView} | {kind: 'attach'; docType: DocView['docType']} | {kind: 'preview'; docId: string} | {kind: 'request' | 'block' | 'unblock'} | null;
 
 function Documents({id}: {id: string}) {
   const can = useCan();
@@ -123,6 +123,11 @@ function Documents({id}: {id: string}) {
                 <li key={t} className="flex flex-wrap items-center gap-3 rounded-xl border border-[#f5a46a] bg-orange-soft/50 px-3.5 py-2.5">
                   <p className="min-w-[200px] flex-1 font-semibold">{human(t)}</p>
                   <span className="rounded-full bg-red-soft px-3 py-1 text-[0.78rem] font-semibold text-red">Missing</span>
+                  {can('gate.operate') ? (
+                    <button onClick={() => setDialog({kind: 'attach', docType: t})} className="h-8 rounded-md border border-line bg-surface px-3 text-[0.84rem] font-semibold hover:border-brand hover:text-brand">
+                      Attach
+                    </button>
+                  ) : null}
                 </li>
               ))}
               {d.items.length === 0 && missingTypes.length === 0 ? <li className="text-[0.88rem] text-ink-2">No documents on this shipment.</li> : null}
@@ -189,6 +194,7 @@ function Documents({id}: {id: string}) {
       </div>
 
       {dialog?.kind === 'verify' ? <VerifyDocDialog doc={dialog.doc} onClose={() => setDialog(null)} onDone={reload} /> : null}
+      {dialog?.kind === 'attach' ? <AttachDocDialog shipmentId={h.shipmentId} docType={dialog.docType} onClose={() => setDialog(null)} onDone={reload} /> : null}
       {dialog?.kind === 'preview' ? <DocPreviewDialog docId={dialog.docId} onClose={() => setDialog(null)} /> : null}
       {dialog?.kind === 'request' ? <NotifyVendorDialog entryId={id} missing={d.clearance.missing} title={title} onClose={() => setDialog(null)} /> : null}
       {dialog?.kind === 'block' ? <BlockDialog entryId={id} title={title} onClose={() => setDialog(null)} onDone={reload} /> : null}

@@ -7,6 +7,7 @@ import {useWrite} from '@/components/dashboard/useWrite';
 import {FieldModal, FlowField, fieldCls} from '@/components/gate/FieldModal';
 import {ApiErrorState} from '@/components/ui/ApiStates';
 import {BLOCK_REASONS, gateEntriesRepository as repo, VENDOR_DOC_OF, VENDOR_DOC_TYPES, type BlockReason, type DocType, type DocView, type VendorDocType} from '@/repositories/gate-entries.repository';
+import {gateShipmentsRepository as shipmentsRepo, type DocType as ShipmentDocType} from '@/repositories/gate-shipments.repository';
 import {toast} from '@/store';
 import {dtText, firstError, human} from './EntryKit';
 
@@ -91,6 +92,54 @@ export function VerifyDocDialog({doc, onClose, onDone}: {doc: DocView; onClose: 
       </div>
       <FlowField label="Note" required={decision !== 'VERIFIED'}>
         <input value={note} onChange={e => setNote(e.target.value)} maxLength={500} placeholder={decision === 'VERIFIED' ? 'Optional' : 'Reason (5+ characters)'} className={fieldCls} aria-label="Note" />
+      </FlowField>
+    </FieldModal>
+  );
+}
+
+/**
+ * POST gate/shipments/{id}/documents (gate.operate): attach a missing paper to the entry's shipment,
+ * by reference number and/or a scanned file (media receipt). It then shows up for verification.
+ */
+export function AttachDocDialog({shipmentId, docType, onClose, onDone}: {shipmentId: string; docType: DocType; onClose: () => void; onDone: () => void}) {
+  const w = useWrite();
+  const [refNo, setRefNo] = useState('');
+  const [validUntil, setValidUntil] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const eway = docType === 'EWAY_BILL';
+  const go = async () => {
+    let receipt: string | null = null;
+    if (file) {
+      setUploading(true);
+      try {
+        receipt = (await shipmentsRepo.upload(file)).receipt;
+      } catch (e) {
+        toast.error('Upload failed', isApiError(e) ? e.message : undefined);
+        return;
+      } finally {
+        setUploading(false);
+      }
+    }
+    const body = {docType: docType as ShipmentDocType, refNo: refNo.trim() || null, validUntil: validUntil || null, receipt};
+    const r = await w.run(k => shipmentsRepo.attachDocument(shipmentId, body, k), {success: `${human(docType)} attached`, reload: onDone});
+    if (r) {
+      onDone();
+      onClose();
+    }
+  };
+  return (
+    <FieldModal open title={`Attach ${human(docType)}`} sub="Reference number, a scanned copy, or both. Verify it next." primary="Attach" onPrimary={go} onClose={onClose} busy={w.busy || uploading} error={firstError(w.fieldErrors)} disabled={!refNo.trim() && !file}>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <FlowField label="Reference no.">
+          <input value={refNo} onChange={e => setRefNo(e.target.value)} maxLength={60} className={fieldCls} aria-label="Reference number" />
+        </FlowField>
+        <FlowField label="Valid until" required={eway}>
+          <input type="date" value={validUntil} onChange={e => setValidUntil(e.target.value)} className={fieldCls} aria-label="Valid until" />
+        </FlowField>
+      </div>
+      <FlowField label="Scanned copy">
+        <input type="file" accept="application/pdf,image/jpeg,image/png,image/tiff" onChange={e => setFile(e.target.files?.[0] ?? null)} className={fieldCls} aria-label="Scanned copy" />
       </FlowField>
     </FieldModal>
   );
