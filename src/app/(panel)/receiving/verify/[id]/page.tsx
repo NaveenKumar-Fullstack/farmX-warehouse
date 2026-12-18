@@ -1,124 +1,33 @@
 'use client';
 import Link from 'next/link';
-import {useParams, useRouter} from 'next/navigation';
-import {useState} from 'react';
-import {ArrowLeft, Check} from 'lucide-react';
+import {useParams} from 'next/navigation';
+import {ArrowLeft, Check, CircleAlert} from 'lucide-react';
+import {useLoad} from '@/api/useOp';
 import {Panel} from '@/components/inbound/InboundParts';
-import {Modal, ModalClose} from '@/components/ui/Modal';
-import {Button, ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {fmt, useResource} from '@/lib/hooks';
-import {downloadBlob, makePdf} from '@/lib/pdf';
-import {inboundRepository, type Grn} from '@/repositories/inbound.repository';
-import {toast} from '@/store';
+import {ApiErrorState, EmptyState, PageSkeleton} from '@/components/ui/ApiStates';
+import {Button} from '@/components/ui/primitives';
+import {cn, fmt} from '@/lib/hooks';
+import {BLOCKER_LABEL, fmtDateTime, receivingCore} from '@/repositories/receiving-core.repository';
 
-const th = 'px-2 py-2.5 text-left text-[0.86rem] font-semibold sm:px-3';
+const th = 'px-2 py-2.5 text-left text-[0.86rem] font-semibold whitespace-nowrap sm:px-3';
 const td = 'px-2 py-2.5 text-[0.88rem] sm:px-3';
 const pill = 'inline-flex h-10 items-center rounded-full bg-surface px-5 text-[0.9rem] font-semibold shadow-[0_6px_16px_-8px_rgba(16,24,40,.35)] transition hover:text-brand';
-const plural = (n: number, u: string) => `${fmt(n)} ${n === 1 ? u.replace(/s$/, '') : u}`;
 
-function GrnModal({grn, onClose}: {grn: Grn | null; onClose: () => void}) {
-  const router = useRouter();
-  if (!grn) return null;
-  const rows: [string, string, boolean?][] = [
-    ['Expected', plural(grn.expected, grn.unit)],
-    ['Physically received', plural(grn.received, grn.unit)],
-    [`Shortage · ${grn.variance}`, plural(grn.short, grn.unit)],
-    [`Rejected · ${grn.quarantine}`, plural(grn.rejected, grn.unit)],
-    ['Accepted on GRN', plural(grn.accepted, grn.unit), true],
-  ];
-  const download = () => {
-    downloadBlob(
-      makePdf([
-        {text: 'Goods Received Note', size: 18, bold: true},
-        {text: `${grn.id}  -  ${grn.at}`, size: 9, color: [0.06, 0.48, 0.33]},
-        {text: `${grn.shipment}  -  ${grn.po}  -  ${grn.vendor}  -  ${grn.cn}`, size: 9, color: [0.42, 0.45, 0.5]},
-        {rule: true},
-        ...rows.map(([k, v, b]) => ({text: k, right: v, bold: b})),
-        {rule: true},
-        {text: `QC approved - ${grn.qc}`},
-        {text: `Quantity variance approved - ${grn.approvedBy}`},
-      ]),
-      `${grn.id}.pdf`,
-    );
-    toast.success('GRN downloaded', `${grn.id}.pdf`);
-  };
-  return (
-    <Modal open onClose={onClose} label="Goods Received Note generated" className="max-w-[576px]">
-      <div className="thin-scroll max-h-[94vh] overflow-y-auto p-5 sm:p-6">
-        <div className="flex items-start gap-3">
-          <h2 className="min-w-0 flex-1 text-[1.4rem] font-semibold tracking-tight">Goods Received Note generated</h2>
-          <ModalClose onClick={onClose} className="-mt-1 -mr-2" />
-        </div>
-        <p className="mt-2 text-[0.92rem] font-semibold text-green">
-          {grn.id} · {grn.at}
-        </p>
-        <p className="mt-2 text-[0.9rem] text-ink-2">
-          {grn.shipment} · {grn.po} · {grn.vendor}
-        </p>
-        <div className="mt-4 rounded-2xl bg-surface-2 p-4">
-          <p className="text-[0.86rem] text-ink-2">Consignment</p>
-          <p className="mt-1 text-[1.3rem] font-medium tracking-tight">{grn.cn}</p>
-        </div>
-        <dl className="mt-3 space-y-2 text-[0.9rem]">
-          {rows.map(([k, v, b]) => (
-            <div key={k} className="flex justify-between gap-3">
-              <dt className={b ? 'font-semibold' : 'text-ink-2'}>{k}</dt>
-              <dd className={b ? 'font-semibold text-green' : 'font-semibold'}>{v}</dd>
-            </div>
-          ))}
-        </dl>
-        <ul className="mt-4 space-y-1.5 rounded-2xl bg-surface-2 p-3.5 text-[0.86rem] font-semibold text-green">
-          <li>✓ QC approved · {grn.qc}</li>
-          <li>✓ Required documents verified · 5/5, including 3PL LR</li>
-          <li>✓ Quantity variance approved · {grn.approvedBy}</li>
-        </ul>
-        <p className="mt-3 text-[0.86rem] text-ink-2">
-          Physical stock: {fmt(grn.received)} {grn.unit} in custody. Accounting stock: +{fmt(grn.accepted)} accepted {grn.unit} posted against this GRN. The {grn.rejected} rejected {grn.unit} remain quarantined.
-        </p>
-        <div className="mt-4 grid gap-3 sm:grid-cols-3">
-          <button onClick={onClose} className={pill + ' justify-center'}>
-            Review receiving
-          </button>
-          <button onClick={download} className={pill + ' justify-center'}>
-            Download GRN
-          </button>
-          <Button className="!rounded-full !bg-[#d4380d] !bg-none" onClick={() => router.push('/qr-label')}>
-            QR labels
-          </Button>
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-/** Figma "GRN release checklist" → Generate GRN. */
+/** Figma "GRN release checklist": GET verification (reconciliation + prerequisites) + detail (QC, documents). */
 export default function ReceivingVerificationPage() {
   const {id} = useParams<{id: string}>();
-  const res = useResource(() => inboundRepository.verification(id), [id]);
-  const [grn, setGrn] = useState<Grn | null>(null);
-  const [qc, setQc] = useState(false);
-  const [busy, setBusy] = useState(false);
-  if (res.status === 'error') return <ErrorState error={res.error} onRetry={res.retry} />;
-  const v = res.data;
-  if (!v) return <PageSkeleton />;
-  const u = v.unit;
-  const sum = (k: 'expected' | 'received' | 'rejected') => v.items.reduce((t, i) => t + i[k], 0);
-  const exp = sum('expected');
-  const rec = sum('received');
-  const rej = sum('rejected');
-  const done = !!(grn ?? v.grn);
-
-  const generate = async () => {
-    setBusy(true);
-    try {
-      setGrn(await inboundRepository.generateGrn(v.id));
-      res.retry();
-    } catch (e) {
-      toast.error('Could not generate GRN', (e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const res = useLoad(signal => Promise.all([receivingCore.verification(id, {signal}), receivingCore.get(id, {signal})]), [id]);
+  if (res.status === 'error' && !res.data) return <ApiErrorState error={res.error} onRetry={res.retry} />;
+  if (!res.data) return <PageSkeleton />;
+  const [v, d] = res.data;
+  const sum = (k: 'expected' | 'received' | 'rejected' | 'accepted' | 'short') => v.lines.reduce((t, i) => t + i[k], 0);
+  const posted = v.status === 'GRN_POSTED';
+  const pre = (key: string) => v.prerequisites.find(p => p.key === key);
+  const qc = pre('INSPECTION');
+  const docs = pre('DOCUMENTS');
+  const vars = pre('VARIANCE');
+  const ready = v.canGenerateGrn;
+  const docRows = d.documents.map(x => ({key: x.id, name: x.label, ref: x.refNo ?? '—', status: x.expired ? 'EXPIRED' : x.status}));
 
   return (
     <div className="rise space-y-4">
@@ -128,143 +37,144 @@ export default function ReceivingVerificationPage() {
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1">
           <h1 className="text-[clamp(1.5rem,2.6vw,1.85rem)] font-semibold tracking-tight">GRN release checklist</h1>
-          <p className="text-[0.95rem] text-ink-2">
-            {v.id} · {v.vendor} · {v.po} · {v.cn}
+          <p className="text-[0.95rem] break-words text-ink-2">
+            {v.rcvNo} · {d.vendor?.name ?? 'No vendor'} · {d.poNo ?? 'No PO'} · {d.cns.map(c => c.cnNo).join(', ') || 'No CN yet'}
           </p>
         </div>
-        <span className="pt-1 text-[0.95rem] font-semibold text-green">{done ? 'GRN generated' : 'Ready for GRN'}</span>
+        <span className={cn('pt-1 text-[0.95rem] font-semibold', posted || ready ? 'text-green' : 'text-amber')}>{posted ? 'GRN generated' : ready ? 'Ready for GRN' : d.statusLabel}</span>
       </div>
 
       <Panel>
         <h2 className="text-[1.2rem] font-semibold">Quantity reconciliation</h2>
-        <p className="mt-2 text-[0.95rem] font-semibold">
-          Ordered {fmt(exp)} {u} · Physically received {fmt(rec)} · Short {exp - rec} · Damaged / rejected {rej} · Accepted {fmt(rec - rej)}
+        <p className="mt-2 text-[0.95rem] font-semibold break-words">
+          Ordered {fmt(sum('expected'))} · Physically received {fmt(sum('received'))} · Short {fmt(sum('short'))} · Damaged / rejected {fmt(sum('rejected'))} · Accepted {fmt(sum('accepted'))}
         </p>
-        <div className="thin-scroll mt-3 overflow-x-auto rounded-lg border border-line">
-          <table className="w-full min-w-[680px]">
-            <thead className="bg-surface-2">
-              <tr>
-                {['SKU / Product', 'Expected', 'Received', 'Rejected', 'Accepted', 'Ownership'].map(h => (
-                  <th key={h} className={th}>
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {v.items.map(i => (
-                <tr key={i.sku}>
-                  <td className={td}>
-                    {i.sku} · {i.name}
-                  </td>
-                  <td className={td}>{plural(i.expected, u)}</td>
-                  <td className={td}>{plural(i.received, u)}</td>
-                  <td className={td}>{plural(i.rejected, u)}</td>
-                  <td className={td}>{plural(i.received - i.rejected, u)}</td>
-                  <td className={td}>{i.ownership}</td>
+        {v.lines.length ? (
+          <div className="thin-scroll mt-3 overflow-x-auto rounded-lg border border-line">
+            <table className="w-full min-w-[680px]">
+              <thead className="bg-surface-2">
+                <tr>
+                  {['SKU / Product', 'Batch', 'Expected', 'Received', 'Rejected', 'Accepted', 'Ownership'].map(h => (
+                    <th key={h} className={th}>
+                      {h}
+                    </th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {v.lines.map(i => (
+                  <tr key={i.lineNo}>
+                    <td className={cn(td, 'max-w-[240px]')}>
+                      <span className="block truncate" title={`${i.sku ?? ''} · ${i.name ?? ''}`}>
+                        {i.sku ?? '—'} · {i.name ?? '—'}
+                      </span>
+                    </td>
+                    <td className={td}>{i.batchNo ?? '—'}</td>
+                    <td className={td}>{fmt(i.expected)}</td>
+                    <td className={td}>{fmt(i.received)}</td>
+                    <td className={td}>{fmt(i.rejected)}</td>
+                    <td className={td}>{fmt(i.accepted)}</td>
+                    <td className={td}>{i.ownership ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState title="No lines" body="Nothing was counted on this receiving." />
+        )}
         <p className="mt-3 text-[0.86rem] text-ink-2">
-          Physical custody: {fmt(rec)} {u} = {fmt(rec - rej)} accepted + {rej} quarantined. Accounting stock is posted only when the GRN is generated.
+          Physical custody: {fmt(sum('received'))} = {fmt(sum('accepted'))} accepted + {fmt(sum('rejected'))} quarantined. Accounting stock is posted only when the GRN is generated.
         </p>
       </Panel>
 
       <Panel>
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h2 className="text-[1.2rem] font-semibold">Quality checks</h2>
-          <span className="text-[0.86rem] font-semibold text-green">
-            {v.qc.status} · {v.qc.id} · {v.qc.by}, {v.qc.at}
+          <span className={cn('min-w-0 text-[0.86rem] font-semibold break-words', qc?.done ? 'text-green' : 'text-amber')}>
+            {qc?.detail ?? '—'}
+            {qc?.ref ? ` · ${qc.ref}` : ''}
+            {d.inspection ? ` · ${d.inspection.by?.name ?? 'Inspector'}, ${fmtDateTime(d.inspection.at)}` : ''}
           </span>
         </div>
-        <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[0.86rem] text-green">
-          {v.qc.checks.map(c => (
-            <li key={c} className="flex items-center gap-1">
-              <Check size={13} /> {c}
-            </li>
-          ))}
-        </ul>
-        <p className="mt-3 text-[0.9rem]">
-          {rej} damaged {u} isolated in {v.qc.quarantine} · Variance {v.qc.variance} approved by warehouse manager.
+        {d.inspection?.remarks ? <p className="mt-3 text-[0.9rem] break-words">{d.inspection.remarks}</p> : null}
+        <p className="mt-3 text-[0.9rem] break-words">
+          {vars?.done ? 'No open variances.' : `Variances awaiting approval: ${vars?.ref ?? vars?.detail ?? '—'}`}
         </p>
-        <button onClick={() => setQc(true)} className={pill + ' mt-4'}>
-          Review QC
-        </button>
+        {!qc?.done && v.status === 'RECEIVED' ? (
+          <Link href={`/receiving/inspection?id=${v.receivingId}`} className={pill + ' mt-4'}>
+            Start inspection
+          </Link>
+        ) : null}
       </Panel>
 
       <Panel>
-        <h2 className="text-[1.2rem] font-semibold">
-          Document clearance · {v.documents.length} of {v.documents.length} verified
+        <h2 className="text-[1.2rem] font-semibold break-words">
+          Document clearance · {docs?.ref ?? '—'} verified
         </h2>
-        <div className="thin-scroll mt-3 overflow-x-auto rounded-lg border border-line">
-          <table className="w-full min-w-[620px]">
-            <thead className="bg-surface-2">
-              <tr>
-                {['Document', 'Reference', 'Checked by', 'Status'].map(h => (
-                  <th key={h} className={th}>
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {v.documents.map(x => (
-                <tr key={x.name}>
-                  <td className={td}>{x.name}</td>
-                  <td className={td}>{x.ref}</td>
-                  <td className={td}>{x.checkedBy}</td>
-                  <td className={td + ' text-green'}>Verified</td>
+        <p className="mt-1 text-[0.86rem] break-words text-ink-2">{docs?.detail}</p>
+        {docRows.length ? (
+          <div className="thin-scroll mt-3 overflow-x-auto rounded-lg border border-line">
+            <table className="w-full min-w-[520px]">
+              <thead className="bg-surface-2">
+                <tr>
+                  {['Document', 'Reference', 'Status'].map(h => (
+                    <th key={h} className={th}>
+                      {h}
+                    </th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <Link href="/gate/documents" className={pill + ' mt-4'}>
-          View documents
-        </Link>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {docRows.map(x => (
+                  <tr key={x.key}>
+                    <td className={cn(td, 'break-words')}>{x.name}</td>
+                    <td className={cn(td, 'break-all')}>{x.ref}</td>
+                    <td className={cn(td, x.status === 'VERIFIED' ? 'text-green' : 'text-amber')}>{x.status.replace('_', ' ').toLowerCase()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+        {d.shipmentId ? (
+          <Link href="/gate/documents" className={pill + ' mt-4'}>
+            View documents
+          </Link>
+        ) : null}
       </Panel>
 
       <Panel className="flex flex-wrap items-center gap-4">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-[1.15rem] font-semibold text-green">All prerequisites complete</h2>
-          <p className="mt-1 text-[0.9rem]">QC approved · Required documents verified · Variances approved · GRN permission granted</p>
-          <p className="mt-3 text-[0.86rem] text-ink-2">
-            GRN will post {fmt(rec - rej)} accepted {u}. Rejected stock remains quarantined and cannot be allocated by FEFO.
-          </p>
-        </div>
-        <Button className="!rounded-full !bg-[#d4380d] !bg-none px-6" loading={busy} onClick={() => (done && !grn ? setGrn(v.grn) : generate())}>
-          {done ? 'View GRN' : 'Preview GRN'}
-        </Button>
-      </Panel>
-
-      <GrnModal grn={grn} onClose={() => setGrn(null)} />
-      <Modal open={qc} onClose={() => setQc(false)} label="QC review" className="max-w-[520px]">
-        <div className="p-5 sm:p-6">
-          <div className="flex items-start gap-3">
-            <div className="min-w-0 flex-1">
-              <h2 className="text-[1.2rem] font-semibold">QC review · {v.qc.id}</h2>
-              <p className="text-[0.86rem] text-ink-2">
-                {v.qc.by} · {v.qc.at} · {v.qc.status}
-              </p>
-            </div>
-            <ModalClose onClick={() => setQc(false)} />
-          </div>
-          <ul className="mt-4 space-y-2">
-            {v.qc.notes.map(n => (
-              <li key={n.sku} className="rounded-xl bg-surface-2 px-3.5 py-2.5 text-[0.88rem]">
-                <b>{n.sku}</b> · {n.note}
+        <div className="min-w-0 flex-[1_1_260px]">
+          {posted ? (
+            <h2 className="text-[1.15rem] font-semibold text-green">GRN generated · {d.grn.nos.join(', ') || '—'}</h2>
+          ) : ready ? (
+            <h2 className="text-[1.15rem] font-semibold text-green">All prerequisites complete</h2>
+          ) : (
+            <h2 className="text-[1.15rem] font-semibold text-amber">Prerequisites pending</h2>
+          )}
+          <ul className="mt-2 space-y-1 text-[0.9rem]">
+            {v.prerequisites.map(p => (
+              <li key={p.key} className={cn('flex min-w-0 items-start gap-2', p.done ? 'text-green' : 'text-[#b45309] dark:text-amber')}>
+                {p.done ? <Check size={15} className="mt-0.5 shrink-0" /> : <CircleAlert size={15} className="mt-0.5 shrink-0" />}
+                <span className="min-w-0 break-words">
+                  {p.label} · {p.done ? p.detail : (BLOCKER_LABEL[p.key] ?? p.detail)}
+                </span>
               </li>
             ))}
           </ul>
-          <div className="mt-5 flex justify-end">
-            <Button variant="outline" onClick={() => setQc(false)}>
-              Close
-            </Button>
-          </div>
+          <p className="mt-3 text-[0.86rem] text-ink-2">GRN will post {fmt(sum('accepted'))} accepted units. Rejected stock remains quarantined and cannot be allocated by FEFO.</p>
         </div>
-      </Modal>
+        {posted || ready ? (
+          <Button className="!rounded-full !bg-[#d4380d] !bg-none px-6" href={`/inbound/grn/${v.receivingId}`}>
+            {posted ? 'View GRN' : 'Generate GRN'}
+          </Button>
+        ) : (
+          <Button className="!rounded-full px-6" variant="outline" onClick={res.retry}>
+            Re-check
+          </Button>
+        )}
+      </Panel>
     </div>
   );
 }

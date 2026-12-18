@@ -7,7 +7,7 @@
  * `src/repositories/warehouse.repository.ts`, which returns this data in mock
  * mode and calls the API (`src/constants/api.ts`) once NEXT_PUBLIC_API_BASE_URL is set.
  */
-import type {AllocationCandidate, OrderRegion, OrderStage, PickLine, SalesOrder, SalesOrderItem, Kpi, QrLabelItem, Receipt, RecvItem, Variance, ModulePage, Notification, Order, User, Warehouse} from '@/types';
+import type {AllocationCandidate, OrderRegion, OrderStage, PickLine, SalesOrder, SalesOrderItem, Kpi, ModulePage, Notification, Order, User, Warehouse} from '@/types';
 
 export const MOCK_USER: User = {id: 'u1', name: 'Aisha', role: 'Warehouse Manager', email: 'aisha@farmx.in', initials: 'A'};
 
@@ -201,62 +201,6 @@ export const MOCK_MODULES: ModulePage[] = [
   },
 ];
 
-
-// ── Receiving ───────────────────────────────────────────────────────────────
-const RX_ITEMS: RecvItem[] = [
-  {sku: 'PAR-500', name: 'Paracetamol 500mg', form: 'Tablets', expected: 500, received: 500, batch: 'B24001', mfg: '2025-01-01', exp: '2027-01-01', icon: 'pill'},
-  {sku: 'AMO-250', name: 'Amoxicillin 250mg', form: 'Capsules', expected: 300, received: 300, batch: 'A24011', mfg: '2025-01-01', exp: '2027-01-01', icon: 'syringe'},
-  {sku: 'OME-220', name: 'Omeprazole 20mg', form: 'Capsules', expected: 200, received: 200, batch: 'C24007', mfg: '2025-01-01', exp: '2027-01-01', icon: 'flask'},
-];
-const RX_BASE = [
-  {vendor: 'ABC Feeds', product: 'Poultry Feed Mix (50kg bags)', vehicle: 'AP 07 TA 8841'},
-  {vendor: 'NutriCare', product: 'Vitamin Mineral Premix', vehicle: 'AP 39 TG 1120'},
-  {vendor: 'AgroLife', product: 'Organic Fertilizer Concentrate', vehicle: 'TS 08 UB 4471'},
-  {vendor: 'Green Feed', product: 'Silage Bales Grade A', vehicle: 'AP 16 CK 0909'},
-];
-const rxItems = (total: number): RecvItem[] => {
-  const split = [0.5, 0.3, 0.2];
-  return RX_ITEMS.map((it, i) => ({...it, expected: Math.round(total * split[i]!), received: 0, batch: '', mfg: '', exp: ''}));
-};
-const RX_QTY = [1000, 500, 2000, 1500];
-
-export const MOCK_RECEIPTS: Receipt[] = [
-  ...Array.from({length: 12}, (_, i): Receipt => {
-    const b = RX_BASE[i % 4]!;
-    return {id: `SHP-2026-${String(i + 1).padStart(3, '0')}`, ...b, po: `PO-${4578 + i + (i > 1 ? 1 : 0)}`, gateArrival: `${10 + Math.floor(i / 3)}:${String(42 - i * 3).padStart(2, '0')} AM`, status: 'Approved', items: rxItems(RX_QTY[i % 4]!)};
-  }),
-  ...Array.from({length: 48}, (_, i): Receipt => {
-    const b = RX_BASE[i % 4]!;
-    const total = RX_QTY[i % 4]!;
-    return {
-      id: `SHP-2026-${String(101 + i)}`, ...b, po: `PO-${4578 + (i % 4) + (i % 4 > 1 ? 1 : 0)}`, gateArrival: '09:30 AM', status: 'Received',
-      cn: `CN-25010${String(876 + i).padStart(5, '0')}`, receiptDate: `${String(26 - Math.floor(i / 6)).padStart(2, '0')} Nov 2026`, damaged: 0,
-      items: rxItems(total).map((x, j) => ({...x, received: x.expected, batch: RX_ITEMS[j]!.batch, mfg: RX_ITEMS[j]!.mfg, exp: RX_ITEMS[j]!.exp})),
-    };
-  }),
-];
-
-export const MOCK_VARIANCES: Variance[] = [
-  {id: 'VAR-201', shipmentId: 'SHP-2026-201', vendor: 'ABC Feeds', product: 'Poultry Feed Mix (50kg bags)', po: 'PO-4680', sku: 'PAR-500', skuName: 'Paracetamol 500mg', expected: 500, received: 480, shortage: 20, excess: 0, damaged: 0, kind: 'short', remarks: '20 qty short as per counting. Packaging found OK.', photos: [{id: 'p1', name: 'Carton_Puncture_01.jpg', art: 'carton'}, {id: 'p2', name: 'Blister_Strip_Rip.jpg', art: 'blister'}]},
-  {id: 'VAR-202', shipmentId: 'SHP-2026-202', vendor: 'ABC Feeds', product: 'Poultry Feed Mix (50kg bags)', po: 'PO-4578', sku: 'LF-050', skuName: 'Layer Feed 50kg', expected: 1000, received: 1000, shortage: 0, excess: 0, damaged: 4, kind: 'damaged', remarks: '4 bags torn at the stitching, contents spilled. Segregated to quarantine.', photos: [{id: 'p3', name: 'Carton_Puncture_02.jpg', art: 'carton'}]},
-  {id: 'VAR-203', shipmentId: 'SHP-2026-203', vendor: 'NutriCare', product: 'Vitamin Mineral Premix', po: 'PO-4579', sku: 'BMP-020', skuName: 'Broiler Mineral Premix', expected: 500, received: 488, shortage: 12, excess: 0, damaged: 0, kind: 'short', remarks: 'Short 12 drums against challan DC-55102. Vendor informed.', photos: []},
-  {id: 'VAR-204', shipmentId: 'SHP-2026-204', vendor: 'AgroLife', product: 'Organic Fertilizer Concentrate', po: 'PO-4581', sku: 'DCP-025', skuName: 'Dicalcium Phosphate', expected: 2000, received: 2040, shortage: 0, excess: 40, damaged: 0, kind: 'excess', remarks: '40 extra bags received. Held pending vendor credit note.', photos: []},
-  {id: 'VAR-205', shipmentId: 'SHP-2026-205', vendor: 'Green Feed', product: 'Silage Bales Grade A', po: 'PO-4582', sku: 'SIL-A', skuName: 'Silage Bales Grade A', expected: 1500, received: 1500, shortage: 0, excess: 0, damaged: 0, kind: 'matched', remarks: 'Recount matched the challan after re-weighing.', photos: []},
-];
-
-/** Quarantine bay that damaged units are auto-routed to on receipt (Figma Receipt Summary). */
-export const MOCK_QUARANTINE_BAY = 'Bay Q-04';
-export const MOCK_RECEIVING_STEPS = ['Step 1: Queue', 'Step 2: Scan / Upload', 'Step 3: Verification'];
-
-/** Last confirmed receipt waiting for labels (QR Label queue). */
-export const MOCK_QR_QUEUE = {
-  cn: 'CN-2501000876',
-  items: [
-    {sku: 'PAR-500', name: 'Paracetamol 500mg', batch: 'B24001', qty: 480, exp: '2027-01-01'},
-    {sku: 'AMO-250', name: 'Amoxicillin 250mg', batch: 'A24011', qty: 300, exp: '2027-01-01'},
-    {sku: 'OME-220', name: 'Omeprazole 20mg', batch: 'C24007', qty: 200, exp: '2027-01-01'},
-  ] as QrLabelItem[],
-};
 
 // ── Sales orders (New Order list) ───────────────────────────────────────────
 const ORDER_CUSTOMERS = [

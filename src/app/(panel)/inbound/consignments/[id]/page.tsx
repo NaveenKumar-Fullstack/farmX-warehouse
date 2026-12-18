@@ -3,13 +3,15 @@ import Link from 'next/link';
 import {useParams} from 'next/navigation';
 import {useState, type ReactNode} from 'react';
 import {Check, Download, FileText, Printer} from 'lucide-react';
+import {saveFile} from '@/api/download';
+import {errorMessage} from '@/api/errors';
+import {useLoad} from '@/api/useOp';
 import {FlowCrumbs} from '@/components/inbound/GateKit';
 import {Box, Chip, GridTable, LineTabs, Thumb} from '@/components/inbound/RecvKit';
 import {AssetImage} from '@/components/ui/AssetImage';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, useResource} from '@/lib/hooks';
-import {downloadBlob, makePdf} from '@/lib/pdf';
-import {grnflowRepository} from '@/repositories/grnflow.repository';
+import {ApiErrorState, EmptyState, PageSkeleton} from '@/components/ui/ApiStates';
+import {cn, fmt} from '@/lib/hooks';
+import {CHECK_LABEL, GRN_LABEL, GRN_TONE, QC_LABEL, QC_TONE, dateOnly, dateTime, receivingGrnRepository as repo, type ReceivingDetail} from '@/repositories/receiving-grn.repository';
 import {toast} from '@/store';
 
 type Tab = 'overview' | 'items' | 'qc' | 'grn' | 'docs' | 'log';
@@ -21,132 +23,186 @@ const TABS: {id: Tab; label: string}[] = [
   {id: 'docs', label: 'Documents'},
   {id: 'log', label: 'Activity Log'},
 ];
-const btn = 'inline-flex h-9 items-center gap-1.5 rounded-sm border border-line bg-surface px-3.5 text-[0.84rem] font-semibold hover:border-line-strong hover:text-brand';
+const STEP_LABEL: Record<string, string> = {CHALLAN: 'Challan', COUNT: 'Count', CN: 'CN', INSPECTION: 'Inspection', GRN: 'GRN'};
+const btn = 'inline-flex h-9 items-center gap-1.5 rounded-sm border border-line bg-surface px-3.5 text-[0.84rem] font-semibold hover:border-line-strong hover:text-brand disabled:opacity-50';
 
 function Row({k, v, strong}: {k: string; v: ReactNode; strong?: boolean}) {
   return (
     <div className="flex justify-between gap-3 text-[0.86rem]">
-      <dt className="text-ink-2">{k}</dt>
-      <dd className={cn('text-right font-semibold', strong && 'text-[#c2410c] dark:text-orange')}>{v}</dd>
+      <dt className="shrink-0 text-ink-2">{k}</dt>
+      <dd className={cn('min-w-0 text-right font-semibold break-words', strong && 'text-[#c2410c] dark:text-orange')}>{v}</dd>
     </div>
   );
 }
 
-/** Figma "Consignment Details". */
+function ActivityLog({id}: {id: string}) {
+  const t = useLoad(signal => repo.timeline(id, {signal}), [id]);
+  if (t.status === 'error') return <ApiErrorState error={t.error} onRetry={t.retry} />;
+  if (!t.data) return <div className="h-40 animate-pulse rounded-[20px] bg-muted" />;
+  return (
+    <Box title="Activity Log" right={t.data.next ? <Chip tone="amber">Next: {t.data.next.label}</Chip> : null}>
+      {t.data.items.length ? (
+        <ol className="relative space-y-4 border-l border-line pl-5">
+          {t.data.items.map(l => (
+            <li key={l.id} className="relative min-w-0 text-[0.88rem]">
+              <span className={cn('absolute top-1.5 -left-[25px] size-2.5 rounded-full', l.source === 'GATE' ? 'bg-[#2563eb]' : 'bg-[#ea580c]')} />
+              <b className="break-words">{l.label}</b>
+              <p className="text-[0.8rem] break-words text-ink-2">
+                {dateTime(l.at)}
+                {l.by?.name ? ` · ${l.by.name}` : ''}
+                {l.note ? ` · ${l.note}` : ''}
+              </p>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <EmptyState title="No activity yet" />
+      )}
+    </Box>
+  );
+}
+
+/** Figma "Consignment Details" — one receiving (GET /v1/wms/receiving/{id} + timeline). */
 export default function ConsignmentDetailPage() {
-  const {id} = useParams<{id: string}>();
-  const res = useResource(() => grnflowRepository.consignment(decodeURIComponent(id)), [id]);
+  const {id: raw} = useParams<{id: string}>();
+  const id = decodeURIComponent(raw);
+  const res = useLoad(signal => repo.detail(id, {signal}), [id]);
   const [tab, setTab] = useState<Tab>('overview');
-  if (res.status === 'error') return <ErrorState error={res.error} onRetry={res.retry} />;
-  const d = res.data;
+  const [pdfBusy, setPdfBusy] = useState(false);
+  if (res.status === 'error' && !res.data) return <ApiErrorState error={res.error} onRetry={res.retry} />;
+  const d: ReceivingDetail | undefined = res.data;
   if (!d) return <PageSkeleton />;
 
-  const download = () => {
-    downloadBlob(
-      makePdf([
-        {text: 'Goods Received Note', size: 18, bold: true},
-        {text: `${d.grn}  -  ${d.grnInfo.date}`, size: 9, color: [0.06, 0.48, 0.33]},
-        {text: `${d.id}  -  ${d.asn}  -  ${d.po}  -  ${d.supplier.name}`, size: 9, color: [0.42, 0.45, 0.5]},
-        {rule: true},
-        ...d.items.map(i => ({text: `${i.sku}  ${i.name}`, right: `${i.accepted} / ${i.ordered} ${i.unit}`})),
-        {rule: true},
-        {text: `Received by ${d.grnInfo.by}`},
-      ]),
-      `${d.grn}.pdf`,
-    );
-    toast.success('GRN downloaded', `${d.grn}.pdf`);
+  const posted = d.grn.status === 'GENERATED';
+  const stepIdx = d.steps.indexOf(d.step);
+  const doneAll = d.step === 'DONE';
+  const download = async () => {
+    setPdfBusy(true);
+    try {
+      saveFile(await repo.grnPdf(d.id), `${d.grn.no ?? d.rcvNo}.pdf`);
+    } catch (e) {
+      toast.error('Download failed', errorMessage(e));
+    } finally {
+      setPdfBusy(false);
+    }
   };
 
   const items = (
-    <Box title={`Consignment Items (${d.items.length})`}>
-      <GridTable head={['SKU / Product', 'Ordered', 'Received', 'Accepted', 'Variance', 'QC Status']} min={520}>
-        {d.items.map(i => {
-          const v = i.received - i.ordered;
+    <Box title={`Consignment Items (${d.lines.length})`}>
+      <GridTable head={['SKU / Product', 'Expected', 'Received', 'Accepted', 'Variance', 'Batch / Expiry']} min={560}>
+        {d.lines.map(i => {
+          const v = i.expectedQty === null ? null : i.countedQty - i.expectedQty;
           return (
-            <tr key={i.sku}>
-              <td className="px-3 py-2.5">
-                <span className="flex items-center gap-3">
-                  <Thumb className="hidden size-9 2xl:grid" />
-                  <span>
-                    <b className="block">{i.sku}</b>
-                    <span className="text-[0.76rem] font-semibold tracking-[0.03em] text-ink-2">{i.name}</span>
+            <tr key={i.lineNo}>
+              <td className="max-w-[240px] px-3 py-2.5">
+                <span className="flex min-w-0 items-center gap-3">
+                  <Thumb className="hidden size-9 shrink-0 2xl:grid" />
+                  <span className="min-w-0">
+                    <b className="block truncate">{i.sku ?? '—'}</b>
+                    <span className="block truncate text-[0.76rem] font-semibold tracking-[0.03em] text-ink-2" title={i.name ?? undefined}>
+                      {i.name ?? '—'}
+                      {i.packLabel ? ` · ${i.packLabel}` : ''}
+                    </span>
                   </span>
                 </span>
               </td>
+              <td className="px-3 py-2.5 whitespace-nowrap">{i.expectedQty === null ? '—' : fmt(i.expectedQty)}</td>
+              <td className="px-3 py-2.5 whitespace-nowrap">{fmt(i.countedQty)}</td>
               <td className="px-3 py-2.5 whitespace-nowrap">
-                {i.ordered} {i.unit}
+                {fmt(i.acceptedQty)}
+                {i.damagedQty ? <span className="block text-[0.74rem] text-[#b42318]">{fmt(i.damagedQty)} damaged</span> : null}
               </td>
+              <td className={cn('px-3 py-2.5 whitespace-nowrap', v !== null && v < 0 && 'font-semibold text-[#b42318]')}>{v === null ? '—' : v === 0 ? '0' : `${v > 0 ? '+' : ''}${v}`}</td>
               <td className="px-3 py-2.5 whitespace-nowrap">
-                {i.received} {i.unit}
-              </td>
-              <td className="px-3 py-2.5 whitespace-nowrap">
-                {i.accepted} {i.unit}
-              </td>
-              <td className={cn('px-3 py-2.5 whitespace-nowrap', v < 0 && 'font-semibold text-[#b42318]')}>{v === 0 ? '0' : `${v} ${i.unit}`}</td>
-              <td className="px-3 py-2.5">
-                <Chip tone="green" check>
-                  Passed
-                </Chip>
+                {i.batchNo ?? '—'}
+                <span className="block text-[0.74rem] text-ink-2">{i.expiryDate ? `Exp ${dateOnly(i.expiryDate)}` : ''}</span>
               </td>
             </tr>
           );
         })}
+        {!d.lines.length ? (
+          <tr>
+            <td colSpan={6} className="px-3 py-6 text-center text-ink-2">
+              Nothing counted yet.
+            </td>
+          </tr>
+        ) : null}
       </GridTable>
     </Box>
   );
   const docs = (
-    <Box title={`Documents (${d.docs.length})`}>
-      <ul className="divide-y divide-line">
-        {d.docs.map(f => (
-          <li key={f.name}>
-            <button onClick={() => toast.success('Opening document', f.name)} className="flex w-full items-center gap-3 py-2.5 text-left text-[0.86rem] hover:text-brand">
+    <Box title={`Documents (${d.documents.length})`}>
+      {d.documents.length ? (
+        <ul className="divide-y divide-line">
+          {d.documents.map(f => (
+            <li key={f.id} className="flex min-w-0 items-center gap-3 py-2.5 text-[0.86rem]">
               <FileText size={15} className="shrink-0 text-ink-3" />
-              <span className="flex-1">{f.name}</span>
-              <span className="text-[0.76rem] font-semibold tracking-[0.04em] text-ink-2">{f.size}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate" title={f.fileName ?? f.label}>
+                  {f.label}
+                  {f.refNo ? ` · ${f.refNo}` : ''}
+                </span>
+                <span className="block truncate text-[0.74rem] text-ink-2">{f.fileName ?? 'No file'}</span>
+              </span>
+              <Chip tone={f.expired ? 'red' : f.status === 'VERIFIED' ? 'green' : 'amber'}>{f.expired ? 'Expired' : f.status.toLowerCase()}</Chip>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <EmptyState title="No gate documents" body={d.shipmentId ? 'Nothing was uploaded at the gate.' : 'This receiving did not pass the gate flow.'} />
+      )}
     </Box>
+  );
+  const grnInfo = (
+    <dl className="space-y-1.5">
+      <Row k="GRN No." v={d.grn.nos.join(', ') || '—'} strong />
+      <Row k="GRN Date" v={dateTime(d.grn.postedAt)} />
+      <Row k="Posted By" v={d.grn.postedBy?.name ?? '—'} />
+      <Row k="GRN Status" v={d.grn.status ? <Chip tone={GRN_TONE[d.grn.status]}>{GRN_LABEL[d.grn.status]}</Chip> : '—'} />
+    </dl>
   );
 
   return (
     <div className="rise space-y-4">
-      <div>
+      <div className="min-w-0">
         <FlowCrumbs items={[{label: 'Inbound Operations', href: '/inbound/dashboard'}, {label: 'GRN & Consignments', href: '/inbound/consignments'}, {label: 'Consignment Detail'}]} />
         <h1 className="mt-2 text-[clamp(1.7rem,3vw,2.2rem)] leading-tight font-bold tracking-tight">Consignment Details</h1>
         <p className="mt-1 text-ink-2">Track the complete inbound journey, verify received quantities and generate GRN.</p>
       </div>
 
-      <section className="rounded-[22px] border border-line bg-surface p-4 shadow-card sm:p-5">
+      <section className="min-w-0 rounded-[22px] border border-line bg-surface p-4 shadow-card sm:p-5">
         <div className="flex flex-wrap items-center gap-4">
-          <AssetImage name="truckPhoto" sizes="160px" className="h-[86px] w-40 -scale-x-100 rounded-xl border border-line object-cover" />
+          <AssetImage name="truckPhoto" sizes="160px" className="hidden h-[86px] w-40 -scale-x-100 rounded-xl border border-line object-cover sm:block" />
           <div className="min-w-0 flex-1">
             <p className="flex flex-wrap items-center gap-2">
-              <b className="text-[1.2rem]">Consignment {d.id}</b> <Chip tone="green">GRN Completed</Chip>
+              <b className="text-[1.2rem] break-all">Consignment {d.rcvNo}</b> <Chip tone={posted ? 'green' : 'amber'}>{d.statusLabel}</Chip>
             </p>
-            <p className="mt-1 text-[0.86rem] text-ink-2">
-              ASN: {d.asn} · PO: {d.po} · Arrival: {d.arrival}
+            <p className="mt-1 text-[0.86rem] break-words text-ink-2">
+              PO: {d.poNo ?? '—'} · Challan: {d.challan.no ?? '—'} · Arrival: {dateTime(d.dock.arrivedAt ?? d.createdAt)}
             </p>
           </div>
-          <div className="flex gap-2">
-            <button onClick={download} className={btn}>
-              <Download size={14} /> Download GRN
+          <div className="flex flex-wrap gap-2">
+            <button onClick={download} disabled={!posted || pdfBusy} title={!posted ? 'Available once the GRN is posted' : undefined} className={btn}>
+              <Download size={14} /> {pdfBusy ? 'Preparing…' : 'Download GRN'}
             </button>
             <button onClick={() => window.print()} className={btn}>
               <Printer size={14} /> Print
             </button>
           </div>
         </div>
-        <ol className="mt-4 grid grid-cols-2 gap-2 border-t border-line pt-4 sm:grid-cols-3 xl:grid-cols-6">
-          {d.steps.map((s, i) => (
-            <li key={s.label} className={cn('rounded-xl border px-3 py-2 text-center', i === d.steps.length - 1 ? 'border-green/25 bg-green-soft' : 'border-line')}>
-              <p className="flex items-center justify-center gap-1 text-[0.9rem] font-semibold text-[#0f6b4f] dark:text-green">
-                <Check size={13} strokeWidth={3} /> {s.label}
-              </p>
-              <p className="text-[0.74rem] font-semibold tracking-[0.04em] text-ink-2">{s.at}</p>
-            </li>
-          ))}
+        <ol className="mt-4 grid grid-cols-2 gap-2 border-t border-line pt-4 sm:grid-cols-3 xl:grid-cols-5">
+          {d.steps.map((s, i) => {
+            const done = doneAll || (stepIdx >= 0 && i < stepIdx);
+            const current = !doneAll && i === stepIdx;
+            return (
+              <li key={s} className={cn('min-w-0 rounded-xl border px-3 py-2 text-center', done ? 'border-green/25 bg-green-soft' : current ? 'border-[#fdba8c] bg-[#fffaf6] dark:bg-orange-soft/20' : 'border-line')}>
+                <p className={cn('flex items-center justify-center gap-1 text-[0.9rem] font-semibold', done ? 'text-[#0f6b4f] dark:text-green' : current ? 'text-[#c2410c] dark:text-orange' : 'text-ink-2')}>
+                  {done ? <Check size={13} strokeWidth={3} /> : null} {STEP_LABEL[s] ?? s}
+                </p>
+                <p className="truncate text-[0.74rem] font-semibold tracking-[0.04em] text-ink-2">{done ? 'Done' : current ? 'Current' : 'Pending'}</p>
+              </li>
+            );
+          })}
         </ol>
         <LineTabs className="mt-4" tabs={TABS} value={tab} onChange={setTab} />
       </section>
@@ -155,32 +211,26 @@ export default function ConsignmentDetailPage() {
         <>
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
             <Box title="Supplier Details">
-              <p className="font-semibold">{d.supplier.name}</p>
-              <p className="mt-1 text-[0.84rem] text-ink-2">
-                {d.supplier.code} · {d.supplier.city}
-              </p>
-              <p className="mt-1 text-[0.84rem] text-ink-2">{d.supplier.phone}</p>
+              <p className="font-semibold break-words">{d.vendor?.name ?? '—'}</p>
+              <p className="mt-1 text-[0.84rem] text-ink-2">PO {d.poNo ?? '—'}</p>
+              <p className="mt-1 text-[0.84rem] text-ink-2">{d.mode === 'BLIND' ? 'Blind count' : 'Standard count'}</p>
             </Box>
             <Box title="Vehicle Details">
               <dl className="space-y-1.5">
-                <Row k="Vehicle No." v={d.vehicle.no} />
-                <Row k="Driver" v={d.vehicle.driver} />
-                <Row k="Contact" v={d.vehicle.contact} />
+                <Row k="Vehicle No." v={d.gateEntry?.vehicleRegNo ?? '—'} />
+                <Row k="Driver" v={d.driver?.name ?? '—'} />
+                <Row k="Contact" v={d.driver?.phoneMasked ?? '—'} />
               </dl>
             </Box>
             <Box title="Dock & Scheduling">
               <dl className="space-y-1.5">
-                <Row k="Dock" v={<Chip tone="blue">{d.dock.dock}</Chip>} />
-                <Row k="Scheduled" v={d.dock.scheduled} />
-                <Row k="Unloading" v={d.dock.unloading} />
+                <Row k="Dock" v={d.dock.code ? <Chip tone="blue">{d.dock.code}</Chip> : '—'} />
+                <Row k="Dock In" v={dateTime(d.dock.dockInAt)} />
+                <Row k="Dock Out" v={dateTime(d.dock.dockOutAt)} />
               </dl>
             </Box>
             <Box title="GRN Information" className="bg-[#f6fbf8] dark:bg-surface">
-              <dl className="space-y-1.5">
-                <Row k="GRN No." v={d.grnInfo.no} strong />
-                <Row k="GRN Date" v={d.grnInfo.date} />
-                <Row k="Received By" v={d.grnInfo.by} />
-              </dl>
+              {grnInfo}
             </Box>
           </div>
           <div className="grid gap-4 xl:grid-cols-[1.5fr_1fr]">
@@ -193,41 +243,60 @@ export default function ConsignmentDetailPage() {
       ) : tab === 'docs' ? (
         docs
       ) : tab === 'qc' ? (
-        <Box title="QC Details" right={<Chip tone="green" check>QC Passed</Chip>}>
-          <GridTable head={['Check', 'Result']} min={360}>
-            {d.qc.map(c => (
-              <tr key={c.param}>
-                <td className="px-3 py-2.5">{c.param}</td>
-                <td className="px-3 py-2.5">
-                  <Chip tone="green" check>
-                    {c.result}
-                  </Chip>
-                </td>
-              </tr>
-            ))}
-          </GridTable>
+        <Box title="QC Details" right={d.qcStatus ? <Chip tone={QC_TONE[d.qcStatus]} check={d.qcStatus === 'PASSED'}>QC {QC_LABEL[d.qcStatus]}</Chip> : <Chip tone="grey">Not inspected</Chip>}>
+          {d.inspection ? (
+            <>
+              <dl className="mb-3 grid max-w-[560px] gap-1.5">
+                <Row k="Inspection No." v={d.inspection.inspectionNo ?? '—'} />
+                <Row k="Inspected By" v={d.inspection.by?.name ?? '—'} />
+                <Row k="Inspected At" v={dateTime(d.inspection.at)} />
+                <Row k="Remarks" v={d.inspection.remarks || '—'} />
+              </dl>
+              <GridTable head={['Check', 'Result']} min={360}>
+                {(d.inspection.checks ?? []).map(c => (
+                  <tr key={c.code}>
+                    <td className="px-3 py-2.5">
+                      {CHECK_LABEL[c.code] ?? c.code}
+                      {c.note ? <span className="block text-[0.76rem] break-words text-ink-2">{c.note}</span> : null}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <Chip tone={c.passed ? 'green' : 'red'} check={c.passed}>
+                        {c.passed ? 'Passed' : 'Failed'}
+                      </Chip>
+                    </td>
+                  </tr>
+                ))}
+                {!d.inspection.checks?.length ? (
+                  <tr>
+                    <td colSpan={2} className="px-3 py-6 text-center text-ink-2">
+                      No checks saved.
+                    </td>
+                  </tr>
+                ) : null}
+              </GridTable>
+            </>
+          ) : (
+            <EmptyState title="Not inspected yet" body="QC results appear after the inspection is saved." />
+          )}
         </Box>
       ) : tab === 'grn' ? (
-        <Box title="GRN Details" right={<Link href={`/inbound/grn/${d.grn}`} className="text-[0.86rem] font-semibold text-[#c2410c] dark:text-orange">Open GRN →</Link>}>
-          <dl className="grid max-w-[560px] gap-2">
-            <Row k="GRN No." v={d.grnInfo.no} strong />
-            <Row k="GRN Date" v={d.grnInfo.date} />
-            <Row k="Received By" v={d.grnInfo.by} />
-            <Row k="Accepted" v={d.items.map(i => `${i.accepted} ${i.unit}`).join(' · ')} />
-          </dl>
+        <Box
+          title="GRN Details"
+          right={
+            <Link href={posted ? `/inbound/grn/${d.id}` : `/inbound/grn/create?id=${encodeURIComponent(d.id)}`} className="text-[0.86rem] font-semibold text-[#c2410c] dark:text-orange">
+              {posted ? 'Open GRN →' : 'Go to Create GRN →'}
+            </Link>
+          }>
+          <div className="grid max-w-[560px] gap-2">
+            {grnInfo}
+            <dl>
+              <Row k="Accepted" v={`${fmt(d.lines.reduce((t, i) => t + i.acceptedQty, 0))} units`} />
+              <Row k="CNs" v={d.cns.map(c => `${c.cnNo}${c.voided ? ' (void)' : ''}`).join(', ') || '—'} />
+            </dl>
+          </div>
         </Box>
       ) : (
-        <Box title="Activity Log">
-          <ol className="relative space-y-4 border-l border-line pl-5">
-            {d.log.map(l => (
-              <li key={l.at} className="relative text-[0.88rem]">
-                <span className="absolute top-1.5 -left-[25px] size-2.5 rounded-full bg-[#ea580c]" />
-                <b>{l.text}</b>
-                <p className="text-[0.8rem] text-ink-2">{l.at}</p>
-              </li>
-            ))}
-          </ol>
-        </Box>
+        <ActivityLog id={d.id} />
       )}
     </div>
   );

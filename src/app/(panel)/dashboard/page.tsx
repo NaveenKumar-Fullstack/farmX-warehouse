@@ -34,7 +34,7 @@ function Gauge({pct}: {pct: number}) {
   const cx = 90;
   const cy = 88;
   return (
-    <svg viewBox="0 0 180 100" className="w-[172px]" aria-label={`${pct}% load`}>
+    <svg viewBox="0 0 180 100" className="h-auto w-full max-w-[172px]" aria-label={`${pct}% load`}>
       {Array.from({length: n}, (_, i) => {
         const a0 = Math.PI - (i / n) * Math.PI - 0.035;
         const a1 = Math.PI - ((i + 1) / n) * Math.PI + 0.035;
@@ -215,15 +215,15 @@ export default function OverviewPage() {
             </p>
             <Block s={ops} h="h-32" className="mt-4">
               {o => (
-                <div className="mt-4 flex items-center justify-between gap-2">
-                  <div className="relative">
+                <div className="mt-4 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
+                  <div className="relative min-w-0">
                     <Gauge pct={o.storage.occupiedPct ?? 0} />
                     <div className="absolute inset-x-0 bottom-0 text-center">
-                      <p className="text-[1.9rem] leading-none font-bold">{o.storage.occupiedPct === null ? '—' : `${o.storage.occupiedPct}%`}</p>
+                      <p className="text-[clamp(1.4rem,2.2vw,1.9rem)] leading-none font-bold">{o.storage.occupiedPct === null ? '—' : `${o.storage.occupiedPct}%`}</p>
                       <p className="text-[1.07rem] text-ink-2">Load</p>
                     </div>
                   </div>
-                  <div className="space-y-3 text-right whitespace-nowrap">
+                  <div className="min-w-0 space-y-3 text-right">
                     <div>
                       <p className="text-[0.92rem] text-ink-2">Used Capacity</p>
                       <p className="text-[0.92rem] text-ink-2">
@@ -236,10 +236,10 @@ export default function OverviewPage() {
                         <b className="text-[1.3rem] font-semibold text-ink">{nf(o.storage.totalBins)}</b> Bins
                       </p>
                     </div>
-                    <p className="text-[0.8rem] text-ink-3">
-                      Pallet positions <ComingSoon />
-                    </p>
                   </div>
+                  <p className="col-span-2 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-[0.8rem] text-ink-3">
+                    Pallet positions <ComingSoon />
+                  </p>
                 </div>
               )}
             </Block>

@@ -1,247 +1,271 @@
 'use client';
-import {useRouter} from 'next/navigation';
-import {useEffect, useRef, useState, type ReactNode} from 'react';
-import {Check, CloudUpload, Package, Truck, UserSquare2, X} from 'lucide-react';
+import {useRouter, useSearchParams} from 'next/navigation';
+import {Suspense, useEffect, useState, type ReactNode} from 'react';
+import {Check, ChevronLeft, ChevronRight, ClipboardList, Package, Search, Send, Truck, UserSquare2} from 'lucide-react';
+import {useLoad} from '@/api/useOp';
+import {useWrite} from '@/components/dashboard/useWrite';
+import {FormModal} from '@/components/inbound/GateKit';
 import {Box, Chip, GridTable, PageCard, StagePills, ghostBtn, grnCrumbs, outlineBtn, primaryBtn} from '@/components/inbound/RecvKit';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, useResource} from '@/lib/hooks';
-import {MOCK_CREATE_GRN} from '@/mocks/grnflow.mock';
-import {grnflowRepository} from '@/repositories/grnflow.repository';
-import {toast} from '@/store';
+import {ApiErrorState, EmptyState, PageSkeleton} from '@/components/ui/ApiStates';
+import {cn, fmt} from '@/lib/hooks';
+import {GRN_LABEL, GRN_TONE, dateOnly, dateTime, receivingGrnRepository as repo, showBackendError, type GrnStatus} from '@/repositories/receiving-grn.repository';
+import {toast, useScope} from '@/store';
+import {useCan} from '@/store/shell';
 
-type Item = (typeof MOCK_CREATE_GRN.items)[number];
-const field = 'h-9 w-full rounded-sm border border-line bg-surface px-2.5 text-[0.86rem] outline-none focus:border-brand focus:ring-2 focus:ring-brand/15';
-const PLATE = /^[A-Z]{2}\s?\d{1,2}\s?[A-Z]{1,3}\s?\d{4}$/;
-const n2 = (n: number) => n.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const PICK: GrnStatus[] = ['READY', 'BLOCKED'];
+const LIMIT = 8;
 
-function F({label, req, error, children}: {label: string; req?: boolean; error?: string; children: ReactNode}) {
-  return (
-    <div>
-      <p className="mb-1 text-[0.84rem] font-medium">
-        {label}
-        {req ? <span className="text-red"> *</span> : null}
-      </p>
-      {children}
-      {error ? <p className="mt-0.5 text-[0.76rem] text-red">{error}</p> : null}
-    </div>
-  );
+function useDebounced<T>(value: T, ms = 350): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
 }
-const Ro = ({k, v, accent}: {k: string; v: string; accent?: boolean}) => (
-  <div className="flex items-center justify-between gap-3 py-1 text-[0.84rem]">
-    <span className="text-ink-2">{k}</span>
-    <b className={cn(accent && 'text-[#c2410c] dark:text-orange')}>{v}</b>
+const Ro = ({k, v, accent}: {k: string; v: ReactNode; accent?: boolean}) => (
+  <div className="flex items-start justify-between gap-3 py-1 text-[0.84rem]">
+    <span className="shrink-0 text-ink-2">{k}</span>
+    <b className={cn('min-w-0 text-right break-words', accent && 'text-[#c2410c] dark:text-orange')}>{v}</b>
   </div>
 );
+const cardTitle = (icon: ReactNode, text: string) => (
+  <span className="flex min-w-0 items-center gap-2 text-[1rem]">
+    {icon} <span className="truncate">{text}</span>
+  </span>
+);
 
-/** Figma "Create GRN (Goods Received Note)". */
-export default function CreateGrnPage() {
+/** Picker over real receivings waiting for their GRN (GET /v1/wms/receiving?grnStatus=READY|BLOCKED). */
+function ReceivingPicker({selected, onPick}: {selected: string; onPick: (id: string) => void}) {
+  const wh = useScope(s => s.warehouse);
+  const warehouseId = wh && wh !== 'all' ? wh : undefined;
+  const [status, setStatus] = useState<GrnStatus>('READY');
+  const [q, setQ] = useState('');
+  const query = useDebounced(q);
+  const [page, setPage] = useState(1);
+  const list = useLoad(signal => repo.list({warehouseId, grnStatus: status, q: query, page, limit: LIMIT}, {signal}), [warehouseId, status, query, page]);
+  const rows = list.data?.items ?? [];
+  const total = typeof list.data?.meta.total === 'number' ? list.data.meta.total : rows.length;
+  const pages = Math.max(1, Math.ceil(total / LIMIT));
+  return (
+    <Box title={cardTitle(<ClipboardList size={16} className="shrink-0 text-[#c2410c]" />, 'Select Receiving')}>
+      <div className="flex gap-1.5">
+        {PICK.map(s => (
+          <button key={s} onClick={() => (setStatus(s), setPage(1))} aria-pressed={status === s} className={cn('h-8 min-w-0 flex-1 truncate rounded-sm px-2 text-[0.8rem] font-semibold', status === s ? 'bg-[#c2410c] text-white' : 'border border-line text-ink-2 hover:text-ink')}>
+            {GRN_LABEL[s]}
+          </button>
+        ))}
+      </div>
+      <label className="mt-2 flex h-9 items-center gap-2 rounded-sm border border-line px-2.5">
+        <Search size={14} className="shrink-0 text-ink-2" />
+        <input value={q} onChange={e => (setQ(e.target.value), setPage(1))} placeholder="RCV, PO, vehicle or vendor" aria-label="Search receivings" className="min-w-0 flex-1 bg-transparent text-[0.84rem] outline-none placeholder:text-ink-3" />
+      </label>
+      {list.status === 'error' && !list.data ? (
+        <ApiErrorState error={list.error} onRetry={list.retry} className="mt-2 border-0 py-6 shadow-none" />
+      ) : !list.data ? (
+        <div className="mt-2 h-40 animate-pulse rounded-xl bg-muted" />
+      ) : rows.length ? (
+        <ul className={cn('thin-scroll mt-2 max-h-[260px] space-y-1.5 overflow-y-auto pr-0.5', list.status === 'loading' && 'opacity-60')}>
+          {rows.map(r => (
+            <li key={r.id}>
+              <button onClick={() => onPick(r.id)} aria-pressed={selected === r.id} className={cn('w-full min-w-0 rounded-lg border px-3 py-2 text-left transition', selected === r.id ? 'border-[#fdba8c] bg-[#fffaf6] dark:bg-orange-soft/20' : 'border-line hover:border-line-strong')}>
+                <span className="flex items-center gap-2">
+                  <b className="min-w-0 flex-1 truncate text-[0.86rem]">{r.rcvNo}</b>
+                  <span className="shrink-0 text-[0.74rem] text-ink-2">{r.lineCount} lines</span>
+                </span>
+                <span className="block truncate text-[0.76rem] text-ink-2" title={`${r.vendor?.name ?? '—'} · ${r.poNo ?? '—'}`}>
+                  {r.vendor?.name ?? '—'} · {r.poNo ?? 'No PO'}
+                  {r.vehicleRegNo ? ` · ${r.vehicleRegNo}` : ''}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <EmptyState title={`No receivings ${status === 'READY' ? 'ready for GRN' : 'blocked'}`} body="Receivings show here after inspection." />
+      )}
+      {pages > 1 ? (
+        <div className="mt-2 flex items-center justify-between text-[0.8rem] text-ink-2">
+          <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page <= 1} aria-label="Previous page" className="grid size-8 place-items-center rounded-md border border-line disabled:opacity-40">
+            <ChevronLeft size={14} />
+          </button>
+          <span>
+            Page {page} of {pages}
+          </span>
+          <button onClick={() => setPage(p => Math.min(pages, p + 1))} disabled={page >= pages} aria-label="Next page" className="grid size-8 place-items-center rounded-md border border-line disabled:opacity-40">
+            <ChevronRight size={14} />
+          </button>
+        </div>
+      ) : null}
+    </Box>
+  );
+}
+
+/** Figma "Create GRN (Goods Received Note)": starts from a real inspected receiving (?id= or ?rcv=). */
+function CreateGrn() {
   const router = useRouter();
-  const res = useResource(grnflowRepository.grnForm);
-  const d = res.data;
-  const [f, setF] = useState({supplier: '', po: '', cn: '', date: '', wh: '', vehicle: '', driver: '', dock: ''});
-  const [items, setItems] = useState<Item[]>([]);
-  const [files, setFiles] = useState<{name: string; size: string}[]>([]);
-  const [tried, setTried] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
+  const params = useSearchParams();
+  const can = useCan();
+  const w = useWrite();
+  const [id, setId] = useState(params.get('id') ?? params.get('rcv') ?? '');
+  const [submitOpen, setSubmitOpen] = useState(false);
+  const det = useLoad(signal => (id ? repo.detail(id, {signal}) : Promise.resolve(null)), [id]);
+  const ver = useLoad(signal => (id ? repo.verification(id, {signal}) : Promise.resolve(null)), [id]);
+  const d = det.data;
+  const v = ver.data;
+
+  const pick = (next: string) => {
+    setId(next);
+    router.replace(`/inbound/grn/create?id=${encodeURIComponent(next)}`, {scroll: false});
+  };
+  const reload = () => (det.retry(), ver.retry());
+  const expected = v ? v.lines.reduce((t, l) => t + l.expected, 0) : 0;
+  const accepted = v ? v.lines.reduce((t, l) => t + l.accepted, 0) : 0;
+  const received = v ? v.lines.reduce((t, l) => t + l.received, 0) : 0;
+  const variance = received - expected;
+  const blind = d ? d.lines.some(l => l.expectedQty === null) : false;
+  const ready = !!d && d.grn.status === 'READY' && !!v?.canGenerateGrn;
+  const allowed = can('receiving.grn');
+
+  const generate = async () => {
     if (!d) return;
-    setF({supplier: d.suppliers[0], po: d.pos[0], cn: d.consignment, date: d.date, wh: d.warehouses[0], vehicle: d.vehicle, driver: d.driver, dock: d.docks[2]});
-    setItems(d.items);
-    setFiles(d.attachments);
-  }, [d]);
-
-  if (res.status === 'error') return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d || !items.length) return <PageSkeleton />;
-
-  const set = (k: keyof typeof f) => (e: {target: {value: string}}) => setF(p => ({...p, [k]: e.target.value}));
-  const setQty = (sku: string, k: 'received' | 'accepted', v: string) =>
-    setItems(p =>
-      p.map(i => {
-        if (i.sku !== sku) return i;
-        const n = Math.max(0, Number(v.replace(/[^0-9.]/g, '')) || 0);
-        return k === 'received' ? {...i, received: n, accepted: Math.min(i.accepted, n)} : {...i, accepted: Math.min(n, i.received)};
-      }),
-    );
-  const ordered = items.reduce((t, i) => t + i.ordered, 0);
-  const accepted = items.reduce((t, i) => t + i.accepted, 0);
-  const variance = accepted - ordered;
-  const errors = {
-    cn: !f.cn.trim() ? 'Consignment No. is required' : '',
-    date: !f.date ? 'GRN date is required' : '',
-    vehicle: !PLATE.test(f.vehicle.trim().toUpperCase()) ? 'Enter a valid vehicle number, e.g. MH12AB4567' : '',
+    const r = await w.run(key => repo.generateGrn(d.id, key), {onError: showBackendError('GRN not posted'), reload});
+    if (r) {
+      toast.success('GRN generated', r.grns.map(g => g.grnNo).join(', ') || d.rcvNo);
+      router.push(`/inbound/grn/${d.id}`);
+    }
   };
-  const err = (k: keyof typeof errors) => (tried ? errors[k] : '');
 
-  const addItem = () => {
-    const k = items.length + 1;
-    setItems(p => [...p, {sku: `SKU-VEG-${String(k).padStart(3, '0')}`, name: 'New item', grade: 'Grade A', ordered: 100, received: 100, accepted: 100, batch: `NB25031${k}A`, expiry: '30 Apr 2025', qc: 'Review'}]);
-    toast.success('Item added', 'Edit the received and accepted quantities.');
-  };
+  const empty = <EmptyState title="Pick a receiving" body="Choose an inspected receiving on the left to load its details." />;
+  const loading = id && det.status === 'loading' && !d;
 
   return (
     <div className="rise space-y-4">
-      <PageCard crumbs={grnCrumbs('Create GRN').map((c, i) => (i === 1 ? {...c, href: '/inbound/consignments'} : c))} title="Create GRN (Goods Received Note)" subtitle="Record accepted stock against a verified ASN and receiving.">
+      <PageCard crumbs={grnCrumbs('Create GRN').map((c, i) => (i === 1 ? {...c, href: '/inbound/consignments'} : c))} title="Create GRN (Goods Received Note)" subtitle="Record accepted stock against a verified, inspected receiving.">
         <StagePills className="mt-3" labels={['ASN', 'Gate Entry', 'Receiving & QC', '4 · GRN', '5 · QR', '6 · Put-away']} current={3} />
       </PageCard>
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <Box title={<span className="flex items-center gap-2 text-[1rem]"><Package size={16} className="text-[#c2410c]" /> Supplier &amp; Order Details</span>}>
-          <div className="space-y-3">
-            <F label="Supplier Name" req>
-              <select value={f.supplier} onChange={set('supplier')} className={field}>
-                {d.suppliers.map(s => (
-                  <option key={s}>{s}</option>
-                ))}
-              </select>
-            </F>
-            <Ro k="Supplier Code" v={d.supplierCodes[f.supplier] ?? '—'} />
-            <F label="Purchase Order (PO)" req>
-              <select value={f.po} onChange={set('po')} className={field}>
-                {d.pos.map(s => (
-                  <option key={s}>{s}</option>
-                ))}
-              </select>
-            </F>
-            <Ro k="ASN Number" v={d.asn} accent />
-          </div>
+        <ReceivingPicker selected={id} onPick={pick} />
+        <Box title={cardTitle(<Package size={16} className="shrink-0 text-[#c2410c]" />, 'Supplier & Order Details')}>
+          {det.status === 'error' && !d ? (
+            <ApiErrorState error={det.error} onRetry={det.retry} className="border-0 py-6 shadow-none" />
+          ) : loading ? (
+            <div className="h-40 animate-pulse rounded-xl bg-muted" />
+          ) : d ? (
+            <div className="space-y-1">
+              <Ro k="Supplier" v={d.vendor?.name ?? '—'} />
+              <Ro k="Purchase Order (PO)" v={d.poNo ?? '—'} />
+              <Ro k="Challan No." v={d.challan.no ?? '—'} accent />
+              <Ro k="Challan Date" v={dateOnly(d.challan.date)} />
+              <Ro k="Mode" v={d.mode === 'BLIND' ? 'Blind count' : 'Standard'} />
+              <Ro k="GRN Status" v={d.grn.status ? <Chip tone={GRN_TONE[d.grn.status]}>{GRN_LABEL[d.grn.status]}</Chip> : d.statusLabel} />
+            </div>
+          ) : (
+            empty
+          )}
         </Box>
-        <Box title={<span className="flex items-center gap-2 text-[1rem]"><Truck size={16} className="text-[#c2410c]" /> Consignment &amp; Receiving Details</span>}>
-          <div className="space-y-3">
-            <F label="Consignment No." req error={err('cn')}>
-              <input value={f.cn} onChange={set('cn')} aria-invalid={!!err('cn') || undefined} className={cn(field, err('cn') && 'border-red')} />
-            </F>
-            <Ro k="Receiving Ref." v={d.receiving} />
-            <F label="GRN Date" req error={err('date')}>
-              <input type="date" value={f.date} onChange={set('date')} className={cn(field, err('date') && 'border-red')} />
-            </F>
-            <F label="Warehouse" req>
-              <select value={f.wh} onChange={set('wh')} className={field}>
-                {d.warehouses.map(s => (
-                  <option key={s}>{s}</option>
-                ))}
-              </select>
-            </F>
-          </div>
-        </Box>
-        <Box title={<span className="flex items-center gap-2"><UserSquare2 size={17} className="text-[#c2410c]" /> Vehicle &amp; Driver Details</span>}>
-          <div className="space-y-3">
-            <F label="Vehicle No." req error={err('vehicle')}>
-              <input value={f.vehicle} onChange={set('vehicle')} aria-invalid={!!err('vehicle') || undefined} className={cn(field, err('vehicle') && 'border-red')} />
-            </F>
-            <F label="Driver Name">
-              <input value={f.driver} onChange={set('driver')} className={field} />
-            </F>
-            <Ro k="Gate Entry No." v={d.gate} />
-            <F label="Dock No.">
-              <select value={f.dock} onChange={set('dock')} className={field}>
-                {d.docks.map(s => (
-                  <option key={s}>{s}</option>
-                ))}
-              </select>
-            </F>
-          </div>
+        <Box title={cardTitle(<Truck size={16} className="shrink-0 text-[#c2410c]" />, 'Consignment & Vehicle')}>
+          {loading ? (
+            <div className="h-40 animate-pulse rounded-xl bg-muted" />
+          ) : d ? (
+            <div className="space-y-1">
+              <Ro k="Receiving Ref." v={d.rcvNo} accent />
+              <Ro k="Gate Entry No." v={d.gateEntry?.entryNo ?? '—'} />
+              <Ro k="Vehicle No." v={d.gateEntry?.vehicleRegNo ?? '—'} />
+              <Ro
+                k="Driver"
+                v={
+                  d.driver ? (
+                    <span className="inline-flex items-center gap-1">
+                      <UserSquare2 size={13} className="shrink-0" /> {d.driver.name ?? '—'}
+                      {d.driver.phoneMasked ? ` · ${d.driver.phoneMasked}` : ''}
+                    </span>
+                  ) : (
+                    '—'
+                  )
+                }
+              />
+              <Ro k="Dock No." v={d.dock.code ?? d.staging.dockCode ?? '—'} />
+              <Ro k="Received On" v={dateTime(d.confirmedAt ?? d.createdAt)} />
+            </div>
+          ) : (
+            empty
+          )}
         </Box>
       </div>
 
-      <Box
-        title="Received Items"
-        right={
-          <div className="flex flex-wrap gap-2">
-            <button onClick={addItem} className={cn(ghostBtn, 'h-8 px-3 text-[0.8rem]')}>
-              + Add Item
-            </button>
-            <button onClick={() => toast.success('Scanner ready', 'Scan a pallet label to fill the line.')} className={cn(ghostBtn, 'h-8 px-3 text-[0.8rem]')}>
-              Scan Barcode
-            </button>
-            <button onClick={() => (setItems(d.items), toast.success('Imported from ASN', `${d.items.length} lines from ${d.asn}`))} className={cn(ghostBtn, 'h-8 px-3 text-[0.8rem]')}>
-              Import from ASN
-            </button>
-          </div>
-        }>
-        <GridTable head={['SKU Code', 'Product / Item', 'UoM', 'Ordered Qty', 'Received Qty', 'Accepted Qty', 'Variance', 'Batch No.', 'Expiry Date', 'QC Status', '']} min={920}>
-          {items.map(i => {
-            const v = i.accepted - i.ordered;
-            return (
-              <tr key={i.sku}>
-                <td className="px-3 py-2 font-bold whitespace-nowrap">{i.sku}</td>
-                <td className="px-3 py-2">
-                  <span className="flex items-center gap-2.5">
-                    <span aria-hidden className="size-8 shrink-0 rounded-full border border-line" />
-                    <span>
-                      <span className="block">{i.name}</span>
-                      <span className="text-[0.74rem] font-semibold tracking-[0.04em] text-ink-2">{i.grade}</span>
-                    </span>
+      <Box title="Received Items" right={v ? <span className="text-[0.8rem] font-semibold text-ink-2">{v.lines.length} lines · from the count and inspection</span> : null}>
+        {!id ? (
+          empty
+        ) : ver.status === 'error' && !v ? (
+          <ApiErrorState error={ver.error} onRetry={ver.retry} className="border-0 py-6 shadow-none" />
+        ) : !v ? (
+          <div className="h-40 animate-pulse rounded-xl bg-muted" />
+        ) : (
+          <GridTable head={['SKU Code', 'Product / Item', 'Expected Qty', 'Received Qty', 'Accepted Qty', 'Rejected', 'Short', 'Batch No.', 'Ownership']} min={860}>
+            {v.lines.map(l => (
+              <tr key={l.lineNo}>
+                <td className="px-3 py-2 font-bold whitespace-nowrap">{l.sku ?? '—'}</td>
+                <td className="max-w-[220px] px-3 py-2">
+                  <span className="block truncate" title={l.name ?? undefined}>
+                    {l.name ?? '—'}
                   </span>
                 </td>
-                <td className="px-3 py-2">Kg</td>
-                <td className="px-3 py-2">{n2(i.ordered)}</td>
-                <td className="px-3 py-2">
-                  <input type="number" min={0} value={i.received} onChange={e => setQty(i.sku, 'received', e.target.value)} aria-label={`Received quantity ${i.sku}`} className={cn(field, 'w-[84px] px-2')} />
-                </td>
-                <td className="px-3 py-2">
-                  <input type="number" min={0} max={i.received} value={i.accepted} onChange={e => setQty(i.sku, 'accepted', e.target.value)} aria-label={`Accepted quantity ${i.sku}`} className={cn(field, 'w-[84px] px-2')} />
-                </td>
-                <td className={cn('px-3 py-2 font-semibold', v < 0 ? 'text-[#b42318]' : v > 0 ? 'text-[#0f6b4f] dark:text-green' : '')}>{v > 0 ? `+${n2(v)}` : n2(v)}</td>
-                <td className="px-3 py-2">{i.batch}</td>
-                <td className="px-3 py-2 whitespace-nowrap">{i.expiry}</td>
-                <td className="px-3 py-2">{i.qc === 'Passed' ? <Chip tone="green" check>Passed</Chip> : <Chip tone="amber">Review</Chip>}</td>
-                <td className="px-2 py-2">
-                  <button onClick={() => (items.length > 1 ? setItems(p => p.filter(x => x.sku !== i.sku)) : toast.error('At least one item is required'))} aria-label={`Remove ${i.sku}`} className="grid size-7 place-items-center rounded-md text-ink-3 hover:bg-red-soft hover:text-red">
-                    <X size={14} />
-                  </button>
+                <td className="px-3 py-2">{blind ? '—' : fmt(l.expected)}</td>
+                <td className="px-3 py-2">{fmt(l.received)}</td>
+                <td className="px-3 py-2 font-semibold text-[#0f6b4f] dark:text-green">{fmt(l.accepted)}</td>
+                <td className={cn('px-3 py-2', l.rejected > 0 && 'font-semibold text-[#b42318]')}>{fmt(l.rejected)}</td>
+                <td className={cn('px-3 py-2', l.short > 0 && 'font-semibold text-[#b45309]')}>{fmt(l.short)}</td>
+                <td className="px-3 py-2 whitespace-nowrap">{l.batchNo ?? '—'}</td>
+                <td className="px-3 py-2">{l.ownership ?? '—'}</td>
+              </tr>
+            ))}
+            {!v.lines.length ? (
+              <tr>
+                <td colSpan={9} className="px-3 py-6 text-center text-ink-2">
+                  No lines on this receiving.
                 </td>
               </tr>
-            );
-          })}
-        </GridTable>
+            ) : null}
+          </GridTable>
+        )}
       </Box>
 
       <div className="grid gap-4 lg:grid-cols-[1fr_1.05fr]">
         <Box title="GRN Summary">
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             {[
-              ['Ordered Qty', `${n2(ordered)} Kg`, ''],
-              ['Accepted Qty', `${n2(accepted)} Kg`, ''],
-              ['Variance', `${variance > 0 ? '+' : ''}${n2(variance)} Kg`, 'v'],
-            ].map(([k, v, t]) => (
-              <div key={k} className={cn('rounded-xl border border-line p-3', t && (variance === 0 ? 'bg-[#f2fbf7] dark:bg-green-soft/30' : 'bg-[#fffaf0] dark:bg-amber-soft/30'))}>
-                <p className={cn('text-[0.74rem] font-semibold tracking-[0.04em] text-ink-2', t && variance === 0 && 'text-[#0f6b4f] dark:text-green')}>{k}</p>
-                <p className="text-[1.15rem] font-semibold">{v}</p>
+              ['Expected Qty', v && !blind ? `${fmt(expected)} Units` : '—', ''],
+              ['Accepted Qty', v ? `${fmt(accepted)} Units` : '—', ''],
+              ['Variance', v && !blind ? `${variance > 0 ? '+' : ''}${fmt(variance)} Units` : '—', 'v'],
+            ].map(([k, val, t]) => (
+              <div key={k} className={cn('min-w-0 rounded-xl border border-line p-3', t && v && !blind && (variance === 0 ? 'bg-[#f2fbf7] dark:bg-green-soft/30' : 'bg-[#fffaf0] dark:bg-amber-soft/30'))}>
+                <p className="truncate text-[0.74rem] font-semibold tracking-[0.04em] text-ink-2">{k}</p>
+                <p className="text-[1.15rem] font-semibold break-words">{val}</p>
               </div>
             ))}
           </div>
         </Box>
-        <Box title="Attachments (Optional)">
-          <div className="grid gap-3 sm:grid-cols-[1fr_140px]">
+        <Box title="GRN Prerequisites" right={v ? v.canGenerateGrn ? <Chip tone="green" check>Clear</Chip> : <Chip tone="amber">Not ready</Chip> : null}>
+          {v ? (
             <ul className="space-y-2">
-              {files.map(a => (
-                <li key={a.name} className="flex items-center gap-2 rounded-full border border-line px-3 py-1.5 text-[0.84rem]">
-                  <span className="min-w-0 flex-1 truncate">{a.name}</span>
-                  <span className="text-[0.74rem] font-semibold tracking-[0.04em] text-ink-2">{a.size}</span>
-                  <button onClick={() => setFiles(p => p.filter(x => x.name !== a.name))} aria-label={`Remove ${a.name}`} className="text-ink-3 hover:text-red">
-                    <X size={13} />
-                  </button>
+              {v.prerequisites.map(p => (
+                <li key={p.key} className="flex min-w-0 items-start gap-2.5 rounded-xl border border-line px-3 py-2 text-[0.84rem]">
+                  <span className={cn('mt-0.5 grid size-5 shrink-0 place-items-center rounded-full text-[0.66rem] text-white', p.done ? 'bg-[#0f8a5f]' : 'bg-[#d97706]')}>{p.done ? '✓' : '!'}</span>
+                  <span className="min-w-0 flex-1">
+                    <b className="block">{p.label}</b>
+                    <span className="block break-words text-ink-2">
+                      {p.detail}
+                      {p.ref ? ` · ${p.ref}` : ''}
+                    </span>
+                  </span>
                 </li>
               ))}
             </ul>
-            <button onClick={() => fileRef.current?.click()} className="flex min-h-[72px] items-center justify-center gap-1.5 rounded-xl border border-dashed border-line text-[0.84rem] font-semibold text-ink-2 hover:border-brand">
-              <CloudUpload size={15} className="text-[#e5480f]" /> Upload Files
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              hidden
-              multiple
-              accept=".pdf,image/png,image/jpeg"
-              onChange={e => {
-                const picked = [...(e.target.files ?? [])];
-                e.target.value = '';
-                const ok = picked.filter(x => x.size <= 10 * 1024 * 1024);
-                if (ok.length < picked.length) toast.error('Some files skipped', 'Maximum 10 MB per file.');
-                setFiles(p => [...p, ...ok.map(x => ({name: x.name, size: x.size > 1048576 ? `${(x.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(x.size / 1024))} KB`}))]);
-              }}
-            />
-          </div>
+          ) : (
+            <p className="text-[0.84rem] text-ink-2">Inspection, documents and variance approval are checked by the server before the GRN.</p>
+          )}
         </Box>
       </div>
 
@@ -250,22 +274,45 @@ export default function CreateGrnPage() {
           Cancel
         </button>
         <span className="flex-1" />
-        <button onClick={() => toast.success('Draft saved', `${f.cn} · ${items.length} lines`)} className={outlineBtn}>
-          Save Draft
-        </button>
-        <button
-          onClick={() => {
-            setTried(true);
-            const first = Object.values(errors).find(Boolean);
-            if (first) return toast.error('Check the form', first);
-            if (items.some(i => i.qc === 'Review')) toast.success('Submitted with QC review', 'Lines under review need approval.');
-            else toast.success('GRN submitted', `${f.cn} · ${n2(accepted)} Kg accepted`);
-            router.push('/inbound/grn/GRN-2025-01486');
-          }}
-          className={primaryBtn}>
-          <Check size={15} /> Submit GRN
-        </button>
+        {allowed ? (
+          <>
+            <button onClick={() => setSubmitOpen(true)} disabled={!ready || w.busy} className={cn(outlineBtn, 'disabled:cursor-not-allowed disabled:opacity-50')}>
+              <Send size={14} /> Submit for Approval
+            </button>
+            <button onClick={generate} disabled={!ready || w.busy} title={!ready && d ? 'Clear the prerequisites first' : undefined} className={primaryBtn}>
+              <Check size={15} /> {w.busy ? 'Posting…' : 'Generate GRN'}
+            </button>
+          </>
+        ) : d ? (
+          <p className="text-[0.84rem] text-ink-2">Your role cannot post GRNs (needs receiving.grn).</p>
+        ) : null}
       </div>
+
+      <FormModal
+        open={submitOpen && !!d}
+        onClose={() => setSubmitOpen(false)}
+        title="Submit GRN for approval"
+        desc={`${d?.rcvNo ?? ''} goes to an approver; the GRN is generated when it is approved. The note is added to the comments.`}
+        primary="Submit"
+        fields={[{label: 'Note (optional)', value: '', edit: true}]}
+        onPrimary={async values => {
+          if (!d) return;
+          const note = (values[0] ?? '').trim();
+          const r = await w.run(key => repo.submitGrn(d.id, note || null, key), {success: 'Submitted for approval', onError: showBackendError('Could not submit'), reload});
+          if (r) {
+            setSubmitOpen(false);
+            router.push(`/inbound/grn/${d.id}`);
+          }
+        }}
+      />
     </div>
+  );
+}
+
+export default function CreateGrnPage() {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <CreateGrn />
+    </Suspense>
   );
 }

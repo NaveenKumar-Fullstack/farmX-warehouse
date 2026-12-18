@@ -64,7 +64,6 @@ GET /v1/wms/assets/{id}                                                # Future:
 POST /v1/wms/assets/{id}/calibrations                                  # Future: asset register has no panel page
 POST /v1/wms/assets/move                                               # Future: asset register has no panel page
 POST /v1/wms/assets/transition                                         # Future: asset register has no panel page
-GET /v1/wms/atp/categories                                             # Future: ATP is a control-tower view; no panel page
 GET /v1/wms/atp/items                                                  # Future: ATP is a control-tower view; no panel page
 GET /v1/wms/atp/kpis                                                   # Future: ATP is a control-tower view; no panel page
 GET /v1/wms/atp/node-distribution                                      # Future: ATP is a control-tower view; no panel page
@@ -178,3 +177,8 @@ POST /v1/wms/vendors/ownership-rules/{id}/submit                       # Prompt 
 
 # Prompt 02A gate
 POST /v1/wms/gate/weighments/{id}/review  # checker step of a manual weighment stays off the panel (maker request only on the panel)
+POST /v1/wms/receiving/{id}/grn/approve                                # admin audience only (receiving.routes.ts registers it under aud === admin); 404 on the panel path
+POST /v1/wms/receiving/{id}/grn/reject                                 # admin audience only (receiving.routes.ts registers it under aud === admin); 404 on the panel path
+GET /v1/wms/receiving/debit-notes/sla                                  # admin audience only (receiving.routes.ts registers it under aud === admin); 404 on the panel path
+GET /v1/wms/receiving/disposals/sla                                    # admin audience only (receiving.routes.ts registers it under aud === admin); 404 on the panel path
+GET /v1/wms/receiving/variances/sla                                    # admin audience only (receiving.routes.ts registers it under aud === admin); 404 on the panel path

@@ -1,14 +1,17 @@
 'use client';
-import {useRouter} from 'next/navigation';
-import {useEffect, useRef, useState} from 'react';
-import {Archive, ArrowLeft, Check, CloudUpload, ImageIcon} from 'lucide-react';
+import Link from 'next/link';
+import {useRouter, useSearchParams} from 'next/navigation';
+import {Suspense, useState} from 'react';
+import {Archive, ArrowRight} from 'lucide-react';
+import {useKeyset} from '@/api/useKeyset';
+import {useLoad} from '@/api/useOp';
 import {Box, BoxTabs, Chip, GridTable, PageCard, Thumb, ghostBtn, primaryBtn, recvCrumbs, type Tone} from '@/components/inbound/RecvKit';
-import {AssetImage} from '@/components/ui/AssetImage';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, useResource} from '@/lib/hooks';
-import type {DiscType} from '@/mocks/grnflow.mock';
-import {grnflowRepository} from '@/repositories/grnflow.repository';
-import {toast} from '@/store';
+import {useSetParams} from '@/components/receiving/qc/RcvPicker';
+import {ApiErrorState, EmptyState, Pager} from '@/components/ui/ApiStates';
+import {PageSkeleton, Skeleton} from '@/components/ui/primitives';
+import {cn, fmt} from '@/lib/hooks';
+import {humanize, lastDays, receivingQcRepository as repo, rupees, VARIANCE_TYPES, type RcvDetail, type VarianceStatus, type VarianceType} from '@/repositories/receiving-qc.repository';
+import {scopeQuery, useScope} from '@/store';
 
 const TABS = [
   {id: 'queue', label: 'Receiving Queue', href: '/receiving'},
@@ -18,186 +21,226 @@ const TABS = [
   {id: 'disc', label: 'QC Discrepancy', href: ''},
   {id: 'received', label: 'Received', href: '/receiving?tab=received'},
 ] as const;
-const TYPE_TONE: Record<DiscType, Tone> = {Damaged: 'red', Short: 'amber', Excess: 'blue', Rejected: 'grey'};
-const SUMMARY: {type: DiscType; tint: string; text: string}[] = [
-  {type: 'Damaged', tint: 'bg-[#fff4f3] dark:bg-red-soft/30', text: 'text-[#b42318]'},
-  {type: 'Short', tint: 'bg-[#fffaf0] dark:bg-amber-soft/30', text: 'text-[#b45309] dark:text-amber'},
-  {type: 'Excess', tint: 'bg-[#f3f7fd] dark:bg-blue-soft/30', text: 'text-[#1d4ed8] dark:text-blue'},
-  {type: 'Rejected', tint: 'bg-surface-2/60', text: 'text-ink-2'},
+const STATUS_TABS: {id: VarianceStatus; label: string}[] = [
+  {id: 'OPEN', label: 'Open'},
+  {id: 'PENDING_APPROVAL', label: 'Pending approval'},
+  {id: 'APPROVED', label: 'Approved'},
+  {id: 'RESOLVED', label: 'Resolved (90 days)'},
+  {id: 'CANCELLED', label: 'Cancelled (90 days)'},
+];
+const TYPE_TONE: Record<VarianceType, Tone> = {DAMAGED: 'red', SHORT: 'amber', EXCESS: 'blue', UNPLANNED: 'sky', QUALITY: 'grey'};
+const STATUS_TONE: Record<VarianceStatus, Tone> = {OPEN: 'orange', PENDING_APPROVAL: 'amber', APPROVED: 'blue', RESOLVED: 'green', CANCELLED: 'grey'};
+const SUMMARY: {type: VarianceType; label: string; tint: string; text: string}[] = [
+  {type: 'DAMAGED', label: 'Damaged', tint: 'bg-[#fff4f3] dark:bg-red-soft/30', text: 'text-[#b42318]'},
+  {type: 'SHORT', label: 'Short', tint: 'bg-[#fffaf0] dark:bg-amber-soft/30', text: 'text-[#b45309] dark:text-amber'},
+  {type: 'EXCESS', label: 'Excess', tint: 'bg-[#f3f7fd] dark:bg-blue-soft/30', text: 'text-[#1d4ed8] dark:text-blue'},
+  {type: 'UNPLANNED', label: 'Unplanned', tint: 'bg-[#f0f9ff] dark:bg-surface-2/60', text: 'text-[#0369a1] dark:text-sky'},
+  {type: 'QUALITY', label: 'Quality hold', tint: 'bg-surface-2/60', text: 'text-ink-2'},
 ];
 
-/** Figma "Receiving & QC – QC Discrepancy Review". */
-export default function DiscrepancyReviewPage() {
-  const router = useRouter();
-  const res = useResource(grnflowRepository.discrepancy);
-  const [reason, setReason] = useState('');
-  const [comment, setComment] = useState('');
-  const [evidence, setEvidence] = useState<string[]>([]);
-  const [tried, setTried] = useState(false);
-  const [resolved, setResolved] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const d = res.data;
-  useEffect(() => {
-    if (!d) return;
-    setReason(d.reasons[0]);
-    setComment(d.comment);
-    setEvidence(d.evidence);
-  }, [d]);
-
-  if (res.status === 'error') return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d || !reason) return <PageSkeleton />;
-
-  const units = (t: DiscType) => d.items.filter(i => i.type === t).reduce((s, i) => s + Math.abs(i.received - i.ordered), 0);
-  const badComment = tried && !comment.trim();
-
+function Summary({rows, loading}: {rows: {type: VarianceType; qty: number}[]; loading?: boolean}) {
+  const units = (t: VarianceType) => rows.filter(r => r.type === t).reduce((s, r) => s + r.qty, 0);
   return (
-    <div className="rise space-y-4">
-      <PageCard crumbs={recvCrumbs('QC Discrepancy Review')} icon={<Archive size={22} />} title="Receiving & QC" subtitle="Review and resolve quantity or quality discrepancies found during receiving and QC.">
-        <div className="mt-5 border-t border-line pt-4">
-          <BoxTabs outline tabs={TABS} value="disc" onChange={id => id !== 'disc' && router.push(TABS.find(t => t.id === id)!.href)} />
-        </div>
-      </PageCard>
-
-      <div className="grid gap-4 xl:grid-cols-[1fr_1.1fr]">
-        <Box className="grid gap-4 sm:grid-cols-[160px_1fr]">
-          <AssetImage name="truckPhoto" sizes="160px" className="h-28 w-full -scale-x-100 rounded-xl border border-line object-cover" />
-          <div className="min-w-0">
-            <h2 className="text-[1.12rem] font-semibold">Shipment – {d.asn}</h2>
-            <p className="mt-1 text-[0.86rem] text-ink-2">
-              PO: {d.po} · Vendor: {d.vendor}
-            </p>
-            <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[0.76rem] font-semibold tracking-[0.04em] text-ink-2">
-              <div>
-                Received: <b className="text-ink">{d.received}</b>
-              </div>
-              <div>
-                Dock: <b className="text-ink">{d.dock}</b>
-              </div>
-              <div>
-                Total Items: <b className="text-ink">{d.skus} SKUs</b>
-              </div>
-              <div>
-                Total Ordered: <b className="text-ink">{d.ordered.toLocaleString('en-IN')} Units</b>
-              </div>
-            </dl>
+    <Box title="Discrepancy Summary">
+      <div className={cn('grid grid-cols-2 gap-3 sm:grid-cols-3 2xl:grid-cols-5', loading && 'opacity-60')}>
+        {SUMMARY.map(s => (
+          <div key={s.type} className={cn('min-w-0 rounded-xl border border-line p-3', s.tint)}>
+            <p className={cn('truncate text-[0.76rem] font-semibold tracking-[0.04em]', s.text)}>{s.label}</p>
+            <p className="truncate text-[1.15rem] font-semibold">{fmt(units(s.type))} Units</p>
           </div>
-        </Box>
-        <Box title="Discrepancy Summary">
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            {SUMMARY.map(s => (
-              <div key={s.type} className={cn('rounded-xl border border-line p-3', s.tint)}>
-                <p className={cn('text-[0.76rem] font-semibold tracking-[0.04em]', s.text)}>{s.type}</p>
-                <p className="text-[1.15rem] font-semibold whitespace-nowrap">{units(s.type)} Units</p>
-              </div>
-            ))}
-          </div>
-        </Box>
+        ))}
       </div>
+    </Box>
+  );
+}
 
-      <div className="grid gap-4 xl:grid-cols-[1.25fr_1fr]">
-        <Box title={`Affected Items (${d.items.length})`}>
-          <GridTable head={['SKU / Item', 'Ordered', 'Received', 'Discrepancy', 'Type']} min={470}>
-            {d.items.map(i => {
-              const v = i.received - i.ordered;
+function ShipmentBox({r}: {r: RcvDetail}) {
+  const expected = r.lines.reduce((s, l) => s + (l.expectedQty ?? 0), 0);
+  const counted = r.lines.reduce((s, l) => s + l.countedQty, 0);
+  return (
+    <Box>
+      <div className="min-w-0">
+        <h2 className="truncate text-[1.12rem] font-semibold" title={r.rcvNo}>
+          Receiving – {r.rcvNo}
+        </h2>
+        <p className="mt-1 text-[0.86rem] break-words text-ink-2">
+          PO: {r.poNo ?? '—'} · Vendor: {r.vendor?.name ?? '—'}
+        </p>
+        <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1.5 text-[0.76rem] font-semibold tracking-[0.04em] text-ink-2 sm:grid-cols-2">
+          <div className="min-w-0 truncate">
+            Status: <b className="text-ink">{r.statusLabel}</b>
+          </div>
+          <div className="min-w-0 truncate">
+            Dock: <b className="text-ink">{r.staging.dockCode ?? '—'}</b>
+          </div>
+          <div className="min-w-0 truncate">
+            Total Items: <b className="text-ink">{r.lines.length} SKUs</b>
+          </div>
+          <div className="min-w-0 truncate">
+            Expected / Counted: <b className="text-ink">{r.mode === 'BLIND' && r.lines.some(l => l.expectedQty === null) ? '—' : fmt(expected)} / {fmt(counted)} Units</b>
+          </div>
+        </dl>
+      </div>
+    </Box>
+  );
+}
+
+/** Variances of one receiving (?id=): from the receiving detail. */
+function ReceivingVariances({id}: {id: string}) {
+  const setParams = useSetParams();
+  const res = useLoad(sig => repo.receiving(id, {signal: sig}), [id]);
+  const r = res.data;
+  if (res.status === 'error' && !r) return <ApiErrorState error={res.error} onRetry={res.retry} />;
+  if (!r) return <Skeleton className="h-72" />;
+  const items = r.variances.items;
+  const line = (n: number) => r.lines.find(l => l.lineNo === n);
+  return (
+    <>
+      <div className="grid gap-4 xl:grid-cols-[1fr_1.1fr] [&>*]:min-w-0">
+        <ShipmentBox r={r} />
+        <Summary rows={items} />
+      </div>
+      <Box title={`Affected Items (${items.length})`} right={<button type="button" onClick={() => setParams({id: null})} className={ghostBtn}>All variances</button>}>
+        {items.length === 0 ? (
+          <EmptyState title="No variances" body="The count matched the expected quantities for this receiving." />
+        ) : (
+          <GridTable head={['SKU / Item', 'Variance', 'Expected', 'Counted', 'Qty', 'Value', 'Type', 'Status']} min={760}>
+            {items.map(v => {
+              const l = line(v.lineNo);
               return (
-                <tr key={i.sku}>
-                  <td className="px-3 py-2.5">
-                    <span className="flex items-center gap-3">
+                <tr key={v.id}>
+                  <td className="max-w-[240px] px-3 py-2.5">
+                    <span className="flex min-w-0 items-center gap-3">
                       <Thumb className="hidden size-9 2xl:grid" />
-                      <span>
-                        <b className="block">{i.sku}</b>
-                        <span className="text-[0.76rem] font-semibold tracking-[0.03em] text-ink-2">{i.name}</span>
+                      <span className="min-w-0">
+                        <b className="block truncate">{l?.sku ?? '—'}</b>
+                        <span className="block truncate text-[0.76rem] font-semibold tracking-[0.03em] text-ink-2" title={l?.name ?? undefined}>
+                          {l?.name ?? `Line ${v.lineNo}`}
+                        </span>
                       </span>
                     </span>
                   </td>
-                  <td className="px-3 py-2.5">{i.ordered.toLocaleString('en-IN')}</td>
-                  <td className="px-3 py-2.5">{i.received.toLocaleString('en-IN')}</td>
-                  <td className={cn('px-3 py-2.5 font-semibold', v < 0 ? 'text-[#b42318]' : 'text-green')}>{v > 0 ? `+${v}` : v}</td>
                   <td className="px-3 py-2.5">
-                    <Chip tone={TYPE_TONE[i.type]}>{i.type}</Chip>
+                    <Link href={`/receiving/variances/${v.id}`} className="font-semibold text-brand hover:underline">
+                      {v.varNo}
+                    </Link>
+                  </td>
+                  <td className="px-3 py-2.5">{l?.expectedQty === null || l?.expectedQty === undefined ? '—' : fmt(l.expectedQty)}</td>
+                  <td className="px-3 py-2.5">{l ? fmt(l.countedQty) : '—'}</td>
+                  <td className="px-3 py-2.5 font-semibold">{fmt(v.qty)}</td>
+                  <td className="px-3 py-2.5">{rupees(v.value)}</td>
+                  <td className="px-3 py-2.5">
+                    <Chip tone={TYPE_TONE[v.type]}>{v.typeLabel}</Chip>
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <Chip tone={STATUS_TONE[v.status]}>{humanize(v.status)}</Chip>
                   </td>
                 </tr>
               );
             })}
           </GridTable>
-        </Box>
+        )}
+      </Box>
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="min-w-0 flex-1 basis-[260px] rounded-xl border border-[#fde3c4] bg-[#fffaf0] px-4 py-2.5 text-[0.86rem] break-words dark:border-line dark:bg-amber-soft/30">
+          <b>Next Step:</b> {r.variances.open > 0 ? `${r.variances.open} open variance${r.variances.open === 1 ? '' : 's'} need a reason code and submission for approval before the GRN.` : r.variances.pendingApproval > 0 ? 'Variances are waiting for admin approval.' : 'No open variances block the GRN.'}
+        </p>
+        <Link href={`/receiving/debit-note?id=${id}`} className={ghostBtn}>
+          Vendor debit note
+        </Link>
+        <Link href="/inbound/grn-queue" className={primaryBtn}>
+          Go to GRN Queue <ArrowRight size={14} />
+        </Link>
+      </div>
+    </>
+  );
+}
 
-        <Box title="Discrepancy Details">
-          <label htmlFor="disc-reason" className="text-[0.86rem] font-semibold">
-            Reason Code <span className="text-red">*</span>
-          </label>
-          <select id="disc-reason" value={reason} onChange={e => setReason(e.target.value)} className="mt-1 mb-3 h-9 w-full rounded-sm border border-line bg-surface px-2.5 text-[0.86rem] outline-none focus:border-brand">
-            {d.reasons.map(r => (
-              <option key={r}>{r}</option>
+/** All variances in scope (status tabs + type filter, cursor pages). */
+function AllVariances() {
+  const warehouse = useScope(s => s.warehouse);
+  const [status, setStatus] = useState<VarianceStatus>('OPEN');
+  const [type, setType] = useState<VarianceType | ''>('');
+  const closed = status === 'RESOLVED' || status === 'CANCELLED';
+  const list = useKeyset((cursor, sig) => repo.variances({...scopeQuery(), status, type: type || undefined, ...(closed ? lastDays(90) : {})}, cursor, {signal: sig}), [warehouse, status, type]);
+  return (
+    <>
+      <Summary rows={list.items} loading={list.status === 'loading'} />
+      <Box
+        title="Variances"
+        right={
+          <select value={type} onChange={e => setType(e.target.value as VarianceType | '')} aria-label="Variance type" className="h-9 w-full min-w-0 rounded-sm border border-line bg-surface px-2.5 text-[0.86rem] outline-none focus:border-brand sm:w-48">
+            <option value="">All types</option>
+            {VARIANCE_TYPES.map(t => (
+              <option key={t} value={t}>
+                {humanize(t)}
+              </option>
             ))}
           </select>
-          <label htmlFor="disc-comment" className="text-[0.86rem] font-semibold">
-            Comments <span className="text-red">*</span>
-          </label>
-          <textarea id="disc-comment" rows={3} value={comment} onChange={e => setComment(e.target.value)} aria-invalid={badComment || undefined} className={cn('mt-1 w-full resize-none rounded-sm border border-line px-3 py-2 text-[0.86rem] outline-none focus:border-brand', badComment && 'border-red')} />
-          {badComment ? <p className="text-[0.8rem] text-red">Comments are required.</p> : null}
-          <p className="mt-3 text-[0.86rem] font-semibold">Evidence ({evidence.length})</p>
-          <div className="mt-1.5 grid grid-cols-3 gap-2">
-            {evidence.map(f => (
-              <figure key={f} className="min-w-0">
-                <span className="grid h-16 place-items-center rounded-lg border border-line text-ink-3">
-                  <ImageIcon size={16} />
-                </span>
-                <figcaption title={f} className="mt-1 truncate text-[0.74rem] font-semibold tracking-[0.02em] text-ink-2">
-                  {f}
-                </figcaption>
-              </figure>
-            ))}
-            <button onClick={() => fileRef.current?.click()} className="flex h-16 items-center justify-center gap-1.5 rounded-lg border border-dashed border-line text-[0.76rem] font-semibold text-ink-2 hover:border-brand">
-              <CloudUpload size={15} className="text-[#e5480f]" /> Upload More
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              hidden
-              accept="image/png,image/jpeg,.pdf"
-              onChange={e => {
-                const f = e.target.files?.[0];
-                e.target.value = '';
-                if (!f) return;
-                if (f.size > 10 * 1024 * 1024) return toast.error('File too large', 'Maximum 10 MB.');
-                setEvidence(p => [...p, f.name]);
-                toast.success('Evidence added', f.name);
-              }}
-            />
-          </div>
-        </Box>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-3">
-        <p className={cn('min-w-[260px] flex-1 rounded-xl border px-4 py-2.5 text-[0.86rem]', resolved ? 'border-green/25 bg-green-soft text-[#0f6b4f] dark:text-green' : 'border-[#fde3c4] bg-[#fffaf0] dark:border-line dark:bg-amber-soft/30')}>
-          <b>{resolved ? 'Resolved:' : 'Next Step:'}</b> {resolved ? 'Received quantities updated. The consignment is ready for GRN.' : 'Resolve the discrepancy to update received quantities and proceed to GRN.'}
-        </p>
-        <button
-          onClick={() => {
-            toast.success('Sent back for review', `${d.asn} returned to receiving`);
-            router.push('/receiving/items');
-          }}
-          className={ghostBtn}>
-          <ArrowLeft size={14} /> Send Back for Review
-        </button>
-        {resolved ? (
-          <button onClick={() => router.push('/inbound/grn-queue')} className={primaryBtn}>
-            Go to GRN Queue
-          </button>
+        }>
+        <BoxTabs tabs={STATUS_TABS} value={status} onChange={setStatus} className="mb-3" />
+        {list.status === 'error' && list.items.length === 0 ? (
+          <ApiErrorState error={list.error} onRetry={list.reload} />
+        ) : list.items.length === 0 ? (
+          list.status === 'loading' ? <Skeleton className="h-48" /> : <EmptyState title="No variances" body="Nothing matches this filter for the selected warehouse." />
         ) : (
-          <button
-            onClick={() => {
-              setTried(true);
-              if (!comment.trim()) return toast.error('Add comments', 'Explain the discrepancy before resolving.');
-              setResolved(true);
-              toast.success('Discrepancy resolved', `${reason} · ${evidence.length} evidence files`);
-            }}
-            className={primaryBtn}>
-            <Check size={15} /> Resolve Discrepancy
-          </button>
+          <GridTable head={['Variance', 'SKU / Item', 'Qty', 'Value', 'Type', 'Status', 'Receiving']} min={760}>
+            {list.items.map(v => (
+              <tr key={v.id}>
+                <td className="px-3 py-2.5">
+                  <Link href={`/receiving/variances/${v.id}`} className="font-semibold text-brand hover:underline">
+                    {v.varNo}
+                  </Link>
+                </td>
+                <td className="max-w-[240px] px-3 py-2.5">
+                  <b className="block truncate">{v.sku ?? '—'}</b>
+                  <span className="block truncate text-[0.76rem] text-ink-2" title={v.name ?? undefined}>
+                    {v.name ?? '—'}
+                  </span>
+                </td>
+                <td className="px-3 py-2.5 font-semibold">{fmt(v.qty)}</td>
+                <td className="px-3 py-2.5">{rupees(v.value)}</td>
+                <td className="px-3 py-2.5">
+                  <Chip tone={TYPE_TONE[v.type]}>{v.typeLabel}</Chip>
+                </td>
+                <td className="px-3 py-2.5">
+                  <Chip tone={STATUS_TONE[v.status]}>{humanize(v.status)}</Chip>
+                </td>
+                <td className="px-3 py-2.5">
+                  <Link href={`/receiving/variances?id=${v.receivingId}`} className="text-[0.84rem] font-semibold hover:text-brand">
+                    Open
+                  </Link>
+                </td>
+              </tr>
+            ))}
+          </GridTable>
         )}
-      </div>
+        <Pager meta={list.data?.meta} page={1} limit={20} onLoadMore={list.loadMore} loading={list.status === 'loading'} />
+      </Box>
+    </>
+  );
+}
+
+/** Figma "Receiving & QC – QC Discrepancy Review". */
+function DiscrepancyReview() {
+  const router = useRouter();
+  const id = useSearchParams().get('id');
+  return (
+    <div className="rise space-y-4">
+      <PageCard crumbs={recvCrumbs('QC Discrepancy Review')} icon={<Archive size={22} />} title="Receiving & QC" subtitle="Review and resolve quantity or quality discrepancies found during receiving and QC.">
+        <div className="mt-5 border-t border-line pt-4">
+          <BoxTabs outline tabs={TABS} value="disc" onChange={tid => tid !== 'disc' && router.push(TABS.find(t => t.id === tid)?.href ?? '/receiving')} />
+        </div>
+      </PageCard>
+      {id ? <ReceivingVariances id={id} /> : <AllVariances />}
     </div>
+  );
+}
+
+export default function DiscrepancyReviewPage() {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <DiscrepancyReview />
+    </Suspense>
   );
 }

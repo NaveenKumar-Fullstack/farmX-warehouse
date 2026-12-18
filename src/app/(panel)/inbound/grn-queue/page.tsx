@@ -1,6 +1,5 @@
 'use client';
-import {ManifestBoard, orangeAction, viewDelete, type BoardConfig} from '@/components/inbound/ManifestBoard';
-import type {ManifestTab} from '@/mocks/grnflow.mock';
+import {ManifestBoard, orangeAction, viewDelete, type BoardConfig, type ManifestTab} from '@/components/inbound/ManifestBoard';
 
 const STATUS: Record<ManifestTab, {label: string; cls: string}> = {
   ready: {label: 'Ready for GRN', cls: 'bg-green-soft text-[#0f6b4f] dark:text-green'},
@@ -24,12 +23,12 @@ const CFG: BoardConfig = {
   status: r => STATUS[r.tab],
   action: (r, go, remove) =>
     r.tab === 'ready'
-      ? orangeAction('Review GRN', () => go('/receiving/verify/SHP-2026-101'))
+      ? orangeAction('Review GRN', () => go(`/inbound/grn/${encodeURIComponent(r.receivingId)}`))
       : r.tab === 'yet'
         ? orangeAction('Track', () => go('/inbound/expected'))
         : r.tab === 'variance'
           ? orangeAction('Resolve', () => go('/receiving/variances'))
-          : viewDelete(r.id, () => go('/inbound/grn/GRN-2025-01486'), remove),
+          : viewDelete(r.id, () => go(`/inbound/grn/${encodeURIComponent(r.receivingId)}`), remove),
   footer: (s, total) => (
     <>
       Showing <b className="text-ink">{s}</b> out of {total}
