@@ -1,179 +1,188 @@
-/** Picking & Packing — packing flow: Packing List → Packing Station → Packing QC & Seal → Ready for Dispatch. */
-import {isMockMode} from '@/constants/api';
-import * as M from '@/mocks/pickpack-packing.mock';
-import {clone, get, mock, mockDb, post, wait} from './http';
+/**
+ * Packing floor (warehouse-service features/fulfilment): packing view, pack scan, boxes, weigh / seal / QC of a
+ * box, cartonisation, stations, materials and staging. The shipment goes PACKING, QC (pack complete), then
+ * READY_TO_DISPATCH (stage).
+ */
+import {op} from '@/api/op';
+import type {Query} from '@/api/types';
+import type {ShipmentHeader} from './fulfilment-flow.types';
+import type {ShipmentState} from './pickpack-picking.repository';
 
-const BASE = '/wms/pick-pack/packing';
+type Sig = AbortSignal | undefined;
+type W = {idempotencyKey?: string};
+const clean = (q: Record<string, unknown>): Query => Object.fromEntries(Object.entries(q).filter(([, v]) => v !== undefined && v !== '' && v !== null)) as Query;
 
-type QcState = typeof M.MOCK_QC_DEFAULTS;
-const {db, save} = mockDb('pickpack-packing', () => ({
-  orders: clone(M.MOCK_PACK_ORDERS),
-  stations: clone(M.MOCK_PACK_STATIONS),
-  station: {items: clone(M.MOCK_STATION_ITEMS), carton: M.MOCK_RECOMMENDED_CARTON, notes: [] as string[], status: 'Packing' as 'Packing' | 'Packed'},
-  qc: clone(M.MOCK_QC_DEFAULTS) as QcState,
-  qcStatus: 'Awaiting QC' as 'Awaiting QC' | 'Approved' | 'Rejected',
-  dispatched: false,
-}));
+export const PACKAGE_TYPES = ['BOX', 'BAG', 'PALLET', 'DRUM', 'CAN', 'CASK', 'TANK'] as const;
+export type PackageType = (typeof PACKAGE_TYPES)[number];
+/** The four checks a box verification must send. */
+export const BOX_CHECKS = ['WEIGHT_DIMENSIONS', 'SEAL_CONDITION', 'CONTENTS_MATCH', 'PHOTO_REVIEWED'] as const;
+export type BoxCheck = (typeof BOX_CHECKS)[number];
 
-export type PackingListData = {
-  orders: M.PackOrder[];
-  groups: typeof M.MOCK_PACK_GROUPS;
-  total: number;
-  pages: number;
-  summary: typeof M.MOCK_PACK_SUMMARY;
-  stations: M.PackStation[];
-  packers: string[];
+export interface PackLine {
+  allocationId: string;
+  lineNo: number;
+  variantId: string;
+  sku: string | null;
+  name: string | null;
+  packLabel: string | null;
+  batchNo: string | null;
+  expiryDate: string | null;
+  picked: number;
+  scanned: number;
+  remaining: number;
+  status: string;
+}
+export interface PackBox {
+  id: string;
+  boxNo: number;
+  code: string | null;
+  packageType: PackageType;
+  material: {id: string; code: string; name: string} | null;
+  lengthCm: number | null;
+  widthCm: number | null;
+  heightCm: number | null;
+  dimWeightKg: number | null;
+  grossKg: number | null;
+  netKg: number | null;
+  expectedGrossKg: number | null;
+  toleranceKg: number | null;
+  chargeableKg: number | null;
+  rangeChecks: {key: string; ok: boolean}[];
+  sealNo: string | null;
+  shipperTag: string | null;
+  loggerSerial: string | null;
+  coolantCount: number | null;
+  tempMinC: number | null;
+  tempMaxC: number | null;
+  status: 'OPEN' | 'VERIFIED' | 'ISSUE';
+  checks: {key: string; passed: boolean}[] | null;
+  photoKeys: string[];
+  issueNote: string | null;
+  note: string | null;
+  verifiedBy: string | {userId: string; name: string | null} | null;
+  verifiedAt: string | null;
+  version: number;
+}
+export interface PackingView {
+  shipment: ShipmentHeader & {packer: {userId: string; name: string | null} | null; qcPassedAt: string | null};
+  station: {id: string; code: string; name: string; coldCapable: boolean} | null;
+  lines: PackLine[];
+  packages: PackBox[];
+  totals: {picked: number; scanned: number; packages: number; verified: number; netKg: number; grossKg: number};
+  checks: {key: string; label: string}[];
+  readiness: {allScanned: boolean; allVerified: boolean; canComplete: boolean; blockers: string[]};
+  history: {at: string; action: string; note: string | null; by: {userId: string; name: string | null} | null}[];
+}
+export interface PackScanResult {
+  result: string;
+  variantId: string;
+  qty: number;
+  lineRemaining: number;
+  remaining: number;
+  allScanned: boolean;
+}
+export type PackageInput = {
+  materialId?: string;
+  packageType?: PackageType;
+  count?: number;
+  lengthCm?: number;
+  widthCm?: number;
+  heightCm?: number;
+  grossKg?: number;
+  netKg?: number;
+  shipperTag?: string;
+  loggerSerial?: string;
+  sealNo?: string;
+  coolantCount?: number;
+  note?: string;
 };
-export type StationData = {
-  meta: typeof M.MOCK_STATION_META;
-  order: typeof M.MOCK_STATION_ORDER;
-  progress: typeof M.MOCK_STATION_PROGRESS;
-  items: M.StationItem[];
-  cartons: M.Carton[];
-  recommended: string;
-  carton: string;
-  barcode: typeof M.MOCK_BARCODE;
-  notes: string[];
+export type VerifyBoxBody = {
+  expectedVersion: number;
+  grossKg: number;
+  lengthCm?: number;
+  widthCm?: number;
+  heightCm?: number;
+  sealNo?: string;
+  checks: {key: BoxCheck; passed: boolean}[];
+  photoKeys: string[];
+  issueNote?: string;
 };
-export type QcData = {
-  header: typeof M.MOCK_QC_HEADER;
-  checklist: string[];
-  integrity: string[];
-  labels: string[];
-  images: typeof M.MOCK_QC_IMAGES;
-  state: QcState;
-  summary: typeof M.MOCK_QC_SUMMARY;
-  products: typeof M.MOCK_QC_PRODUCTS;
-};
-export type HandoverData = {
-  info: typeof M.MOCK_HANDOVER;
-  products: typeof M.MOCK_HANDOVER_PRODUCTS;
-  checklist: string[];
-  docs: typeof M.MOCK_HANDOVER_DOCS;
-  dispatched: boolean;
-};
+export interface CartonPlan {
+  material: {id: string; code: string; name: string; packageType: PackageType; note: string | null};
+  packageCount: number;
+  netKgPerPackage: number | null;
+  estGrossKgPerPackage: number | null;
+  lengthCm: number | null;
+  widthCm: number | null;
+  heightCm: number | null;
+  dimWeightKgPerPackage: number | null;
+}
+export interface Cartonisation {
+  shipmentId: string;
+  shipmentNo: string;
+  coldRequired: boolean;
+  netKg: number;
+  carrierDivisor: number;
+  recommended: CartonPlan | null;
+  handlingFlags: string[];
+  ruleChecks: {key: string; ok: boolean}[];
+  alternatives: CartonPlan[];
+  requirements: {materialId: string; code: string; name: string; required: number; available: number | null; minStock: number | null; after: number | null}[];
+  warnings: string[];
+}
+export interface PackStation {
+  id: string;
+  warehouseId: string;
+  code: string;
+  name: string;
+  coldCapable: boolean;
+  active: boolean;
+  note: string | null;
+  packing: number;
+  version: number;
+  state: 'ACTIVE' | 'IDLE';
+  currentPacker: {id: string; name: string | null} | null;
+}
+export interface PackMaterial {
+  id: string;
+  code: string;
+  name: string;
+  kind: string;
+  packageType: PackageType | null;
+  lengthCm: number | null;
+  widthCm: number | null;
+  heightCm: number | null;
+  maxKg: number | null;
+  tareKg: number | null;
+  coldCapable: boolean;
+  active: boolean;
+}
+export interface MaterialStock {
+  materialId: string;
+  code: string;
+  name: string;
+  onHand: number;
+  minStock: number | null;
+  status: 'IN_STOCK' | 'LOW' | 'OUT' | 'NEGATIVE';
+}
 
 export const pickpackPackingRepository = {
-  list: (): Promise<PackingListData> =>
-    isMockMode()
-      ? mock({orders: db.orders, groups: M.MOCK_PACK_GROUPS, total: M.MOCK_PACK_TOTAL, pages: M.MOCK_PACK_PAGES, summary: M.MOCK_PACK_SUMMARY, stations: db.stations, packers: M.MOCK_PACKERS})
-      : get<PackingListData>(BASE),
+  packing: (shipmentId: string, signal?: Sig) => op('GET /v1/wms/fulfilment/shipments/{id}/packing').call<PackingView>({params: {id: shipmentId}, signal}),
+  cartonisation: (shipmentId: string, signal?: Sig) => op('GET /v1/wms/fulfilment/shipments/{id}/cartonisation').call<Cartonisation>({params: {id: shipmentId}, signal}),
+  stations: (q: {warehouseId?: string; active?: boolean}, signal?: Sig) => op('GET /v1/wms/fulfilment/pack-stations').call<{items: PackStation[]}>({query: clean(q), signal}),
+  materials: (signal?: Sig) => op('GET /v1/wms/fulfilment/pack-materials').call<{items: PackMaterial[]}>({query: {active: true}, signal}),
+  /** Needs one warehouse. */
+  materialStock: (warehouseId: string, signal?: Sig) => op('GET /v1/wms/fulfilment/pack-materials/stock').call<{items: MaterialStock[]}>({query: {warehouseId}, signal}),
+  deliveryNote: (shipmentId: string) => op('GET /v1/wms/fulfilment/shipments/{id}/manifest.pdf').file({params: {id: shipmentId}, timeoutMs: 120_000}),
 
-  /** Assign (or reassign) a packer to an order; an assigned order can then be opened at a station. */
-  assignPacker: async (orderId: string, packer: string): Promise<M.PackOrder> => {
-    if (!isMockMode()) return post<M.PackOrder>(`${BASE}/orders/${encodeURIComponent(orderId)}/packer`, {packer});
-    await wait(400);
-    const o = db.orders.find(x => x.id === orderId);
-    if (!o) throw new Error('Order not found.');
-    if (!packer) throw new Error('Select a packer.');
-    o.packer = packer;
-    o.action = 'open';
-    save();
-    return clone(o);
-  },
-
-  assignStation: async (stationId: string, packer: string): Promise<M.PackStation> => {
-    if (!isMockMode()) return post<M.PackStation>(`${BASE}/stations/${encodeURIComponent(stationId)}`, {packer});
-    await wait(400);
-    const s = db.stations.find(x => x.id === stationId);
-    if (!s) throw new Error('Station not found.');
-    if (!packer) throw new Error('Select a packer.');
-    s.packer = packer;
-    s.status = 'Active';
-    save();
-    return clone(s);
-  },
-
-  station: (orderId?: string | null): Promise<StationData> => {
-    if (!isMockMode()) return get<StationData>(`${BASE}/station`, orderId ? {order: orderId} : undefined);
-    const row = db.orders.find(o => o.id === orderId);
-    const order = row ? {...M.MOCK_STATION_ORDER, id: row.id, destination: row.id === M.MOCK_STATION_ORDER.id ? M.MOCK_STATION_ORDER.destination : `${row.destination}, AP`} : M.MOCK_STATION_ORDER;
-    return mock({
-      meta: M.MOCK_STATION_META,
-      order,
-      progress: M.MOCK_STATION_PROGRESS,
-      items: db.station.items,
-      cartons: M.MOCK_CARTONS,
-      recommended: M.MOCK_RECOMMENDED_CARTON,
-      carton: db.station.carton,
-      barcode: M.MOCK_BARCODE,
-      notes: db.station.notes,
-    });
-  },
-
-  addNote: async (note: string): Promise<string[]> => {
-    if (!isMockMode()) return post<string[]>(`${BASE}/station/notes`, {note});
-    await wait(300);
-    if (!note.trim()) throw new Error('Write a note first.');
-    db.station.notes.push(note.trim());
-    save();
-    return clone(db.station.notes);
-  },
-
-  /** Packer finishes packing: every item packed in full, carton chosen. Moves the order to QC. */
-  completePacking: async (items: M.StationItem[], carton: string): Promise<void> => {
-    if (!isMockMode()) return post<void>(`${BASE}/station/complete`, {items, carton});
-    await wait(500);
-    if (items.some(i => !i.checked || i.packQty !== i.pickQty)) throw new Error('Pack every item in full before completing.');
-    if (M.MOCK_CARTONS.find(c => c.id === carton)?.tooSmall) throw new Error('Selected carton is too small.');
-    db.station = {...db.station, items: clone(items), carton, status: 'Packed'};
-    db.qcStatus = 'Awaiting QC';
-    save();
-  },
-
-  /** Repack: reset item checks / quantities and carton to the recommendation. */
-  resetPacking: async (): Promise<void> => {
-    if (!isMockMode()) return post<void>(`${BASE}/station/reset`, {});
-    await wait(250);
-    db.station.items = M.MOCK_STATION_ITEMS.map(i => ({...i, packQty: 0, checked: false}));
-    db.station.carton = M.MOCK_RECOMMENDED_CARTON;
-    db.station.status = 'Packing';
-    save();
-  },
-
-  qc: (): Promise<QcData> =>
-    isMockMode()
-      ? mock({header: {...M.MOCK_QC_HEADER, status: db.qcStatus}, checklist: M.MOCK_QC_CHECKLIST, integrity: M.MOCK_QC_INTEGRITY, labels: M.MOCK_QC_LABELS, images: M.MOCK_QC_IMAGES, state: db.qc, summary: M.MOCK_QC_SUMMARY, products: M.MOCK_QC_PRODUCTS})
-      : get<QcData>(`${BASE}/qc`),
-
-  saveQc: async (state: QcState): Promise<void> => {
-    if (!isMockMode()) return post<void>(`${BASE}/qc`, state, 'PUT');
-    await wait(350);
-    if (state.notes.length > 500) throw new Error('Notes must be 500 characters or fewer.');
-    db.qc = clone(state);
-    save();
-  },
-
-  approveQc: async (state: QcState): Promise<void> => {
-    if (!isMockMode()) return post<void>(`${BASE}/qc/approve`, state);
-    await wait(500);
-    if (state.checks.some(c => !c)) throw new Error('Complete all 6 QC checks.');
-    if (!state.seal.trim()) throw new Error('Enter the seal number.');
-    if (state.status !== 'Pass') throw new Error('Set QC Status to Pass.');
-    db.qc = clone(state);
-    db.qcStatus = 'Approved';
-    db.dispatched = false;
-    save();
-  },
-
-  rejectQc: async (state: QcState): Promise<void> => {
-    if (!isMockMode()) return post<void>(`${BASE}/qc/reject`, state);
-    await wait(400);
-    db.qc = clone({...state, status: 'Fail' as const});
-    db.qcStatus = 'Rejected';
-    db.station.status = 'Packing';
-    save();
-  },
-
-  handover: (): Promise<HandoverData> =>
-    isMockMode()
-      ? mock({info: M.MOCK_HANDOVER, products: M.MOCK_HANDOVER_PRODUCTS, checklist: M.MOCK_HANDOVER_CHECKLIST, docs: M.MOCK_HANDOVER_DOCS, dispatched: db.dispatched})
-      : get<HandoverData>(`${BASE}/handover`),
-
-  sendToDispatch: async (orderId: string): Promise<void> => {
-    if (!isMockMode()) return post<void>(`${BASE}/handover/${encodeURIComponent(orderId)}/dispatch`, {});
-    await wait(500);
-    db.dispatched = true;
-    save();
-  },
+  /* Writes: fulfilment.manage */
+  scan: (shipmentId: string, body: {code: string; qty?: number}, w: W = {}) => op('POST /v1/wms/fulfilment/shipments/{id}/pack/scan').call<PackScanResult>({params: {id: shipmentId}, body, ...w}),
+  /** Replaces the boxes that are still OPEN; verified boxes stay. */
+  setPackages: (shipmentId: string, body: {stationId?: string | null; packages: PackageInput[]}, w: W = {}) => op('PUT /v1/wms/fulfilment/shipments/{id}/packages').call<PackingView>({params: {id: shipmentId}, body, ...w}),
+  applyCartonisation: (shipmentId: string, body: {materialId?: string; packageCount?: number; stationId?: string}, w: W = {}) => op('POST /v1/wms/fulfilment/shipments/{id}/cartonisation/apply').call<PackingView>({params: {id: shipmentId}, body, ...w}),
+  /** A failed check needs issueNote and marks the box ISSUE; a passed PHOTO_REVIEWED needs a photo. */
+  verifyBox: (shipmentId: string, packageId: string, body: VerifyBoxBody, w: W = {}) => op('POST /v1/wms/fulfilment/shipments/{id}/packages/{packageId}/verify').call<PackingView>({params: {id: shipmentId, packageId}, body, ...w}),
+  complete: (shipmentId: string, body: {stationId?: string; note?: string}, w: W = {}) => op('POST /v1/wms/fulfilment/shipments/{id}/pack/complete').call<PackingView>({params: {id: shipmentId}, body, ...w}),
+  /** QC passed, then READY_TO_DISPATCH; the pick task is closed. */
+  stage: (shipmentId: string, body: {palletCount?: number; dispatcherId?: string; handoverChecks?: {key: string; ok: boolean}[]}, w: W = {}) => op('POST /v1/wms/fulfilment/shipments/{id}/stage').call<ShipmentState>({params: {id: shipmentId}, body, ...w}),
 };

@@ -1,431 +1,251 @@
 'use client';
-import {useRouter} from 'next/navigation';
-import {useState, type ReactNode} from 'react';
-import {ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Box, Calendar, ChevronRight, Clock, Expand, Home, IndianRupee, MapPin, Minus, Package, Plus, RefreshCw, Scale, Shrink, Snowflake, Ticket, TriangleAlert, Truck} from 'lucide-react';
-import {BatchCard, DHeader, DR} from '@/components/dispatch/DispatchKit';
-import {PCard, pbtn} from '@/components/pickpack/PickKit';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, useResource} from '@/lib/hooks';
-import {toast} from '@/store';
-import {ROUTE_BASE, ROUTE_CLOCK_START, ROUTE_CLUSTERS, ROUTE_ORIGIN, ROUTE_STANDALONE, type RouteState, type RouteStop} from '@/mocks/dispatch-plan.mock';
-import {dispatchPlanRepository as repo, type RouteData} from '@/repositories/dispatch-plan.repository';
+import Link from 'next/link';
+import {useSearchParams} from 'next/navigation';
+import {Suspense, useState} from 'react';
+import {ArrowDown, ArrowLeft, ArrowRight, ArrowUp, CalendarClock, MapPin, Package, Route as RouteIcon, RotateCcw, Scale, Sparkles} from 'lucide-react';
+import {useLoad} from '@/api/useOp';
+import {ago, label, nf} from '@/components/dashboard/useDash';
+import {useWrite} from '@/components/dashboard/useWrite';
+import {BatchCard, DHeader, DR, FlowStepper} from '@/components/dispatch/DispatchKit';
+import {ctl, DriverAnswer, dt, Field, fromLocal, kg, refused, toLocal, TripTag, useWh} from '@/components/dispatch/plan/PlanKit';
+import {TripTable} from '@/components/dispatch/plan/Trips';
+import {PCard, PKV, pbtn, PTag} from '@/components/pickpack/PickKit';
+import {ApiErrorState, ComingSoon, EmptyState, PageSkeleton, Skeleton} from '@/components/ui/ApiStates';
+import {cn} from '@/lib/hooks';
+import {dispatchOpsRepository as ops, type TripDetail} from '@/repositories/dispatch-ops.repository';
+import {dispatchPlanRepository as plan, type TripRoute, type TripRouteStop} from '@/repositories/dispatch-plan.repository';
+import {useCan} from '@/store/shell';
 
-export default function RouteOptimizationPage() {
-  const {status, data, error, retry} = useResource(repo.route);
-  if (status === 'error') return <ErrorState error={error} onRetry={retry} />;
-  if (!data) return <PageSkeleton />;
-  return <RoutePlan data={data} />;
-}
-
-/** Each stop out of its optimized position (different predecessor) costs a detour. */
-const DETOUR = {min: 9, km: 6.3, cost: 240};
-const TRAFFIC_SAVE = 4; // minutes saved per extra recalculation
-const clock = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-const dur = (m: number) => (m >= 60 ? `${Math.floor(m / 60)} hr ${m % 60} min` : `${m} min`);
-const durShort = (m: number) => `${Math.floor(m / 60)} hr ${m % 60}m`;
-const inr = (n: number) => `₹${n.toLocaleString('en-IN')}`;
-
-function plan(stops: RouteStop[], order: string[], recalculated: number) {
-  const byId = new Map(stops.map(s => [s.id, s]));
-  const prevOf = new Map(stops.map((s, i) => [s.id, i ? stops[i - 1].id : 'WH']));
-  let t = ROUTE_CLOCK_START;
-  let detours = 0;
-  const seq = order.map((id, i) => {
-    const s = byId.get(id)!;
-    const off = (i ? order[i - 1] : 'WH') !== prevOf.get(id);
-    if (off) detours++;
-    const leg = s.leg + (off ? DETOUR.min : 0);
-    t += leg;
-    return {...s, leg, eta: clock(t), off};
-  });
-  const save = recalculated * TRAFFIC_SAVE;
-  return {
-    seq,
-    detours,
-    minutes: ROUTE_BASE.minutes + detours * DETOUR.min - save,
-    distance: +(ROUTE_BASE.distance + detours * DETOUR.km).toFixed(1),
-    cost: ROUTE_BASE.cost + detours * DETOUR.cost - recalculated * 60,
-    delay: Math.max(0, ROUTE_BASE.trafficDelay - save),
-  };
-}
-
-function RoutePlan({data}: {data: RouteData}) {
-  const router = useRouter();
-  const [st, setSt] = useState<RouteState>(data.state);
-  const [view, setView] = useState<'route' | 'clusters'>('route');
-  const [zoom, setZoom] = useState(1);
-  const [big, setBig] = useState(false);
-  const [reorder, setReorder] = useState(false);
-  const [metric, setMetric] = useState<'cost' | 'time'>('cost');
-  const [focus, setFocus] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-
-  const cur = plan(data.stops, st.order, st.recalculated);
-  const best = plan(data.stops, data.stops.map(s => s.id), st.recalculated);
-
-  const move = (i: number, d: -1 | 1) => {
-    const j = i + d;
-    if (j < 0 || j >= st.order.length) return;
-    const order = [...st.order];
-    [order[i], order[j]] = [order[j], order[i]];
-    setSt(s => ({...s, order}));
-    repo.saveRouteOrder(order).catch((e: Error) => toast.error('Could not save order', e.message));
-  };
-  const recalc = async () => {
-    setBusy(true);
-    const wasOff = cur.detours > 0;
-    try {
-      const next = await repo.recalculateRoute();
-      setSt(next);
-      setReorder(false);
-      const p = plan(data.stops, next.order, next.recalculated);
-      toast.success('Route recalculated', wasOff ? `Optimized stop order restored · ${durShort(p.minutes)}, ${p.distance} km.` : p.delay < cur.delay ? `Traffic reroute saved ${cur.delay - p.delay} min · ETA ${durShort(p.minutes)}.` : 'Route is already optimal.');
-    } catch (e) {
-      toast.error('Could not recalculate', (e as Error).message);
-    }
-    setBusy(false);
-  };
-  const z = (d: number) => setZoom(v => Math.min(2.2, Math.max(0.6, +(v + d).toFixed(2))));
-
+export default function RoutePage() {
   return (
-    <div className="space-y-4">
-      <DHeader crumbs={[{label: '07 Dispatch & Delivery', href: DR.dashboard}, {label: '07.10 Route Optimization'}]} icon={<MapPin size={26} />} title="Route Optimization" subtitle="Build the best delivery route for today's dispatch to minimize time, cost, and risk while maintaining cold-chain compliance." />
+    <Suspense fallback={<PageSkeleton />}>
+      <RouteScreen />
+    </Suspense>
+  );
+}
 
+function RouteScreen() {
+  const id = useSearchParams().get('trip');
+  const warehouseId = useWh();
+  return (
+    <div className="space-y-5">
+      <DHeader
+        crumbs={[{label: 'Dispatch & Delivery', href: DR.dashboard}, {label: 'Route Optimization'}]}
+        title="Route Optimization"
+        subtitle={id ? 'Stops, their order and the expected arrival.' : 'Open a trip to see its stops and change their order.'}
+        right={
+          <div className="no-scrollbar max-w-full overflow-x-auto">
+            <FlowStepper active={3} />
+          </div>
+        }
+      />
+      {id ? <Trip key={id} id={id} /> : <TripTable key={warehouseId ?? 'all'} title="Choose a trip" href={t => `${DR.route}?trip=${t.id}`} />}
+    </div>
+  );
+}
+
+function Trip({id}: {id: string}) {
+  const trip = useLoad(s => ops.trip(id, s), [id]);
+  const route = useLoad(s => plan.route(id, s), [id]);
+  if (trip.status === 'error' && !trip.data) return <ApiErrorState error={trip.error} onRetry={trip.retry} title="Couldn’t load this trip" />;
+  if (!trip.data) return <PageSkeleton />;
+  const t = trip.data;
+  const reload = () => {
+    trip.retry();
+    route.retry();
+  };
+  return (
+    <>
       <BatchCard
-        line="Route Planning for 6 Locations  •  1 Vehicle (MH-201)"
+        id={t.tripNo}
+        title={route.data?.route ? `${route.data.route.code} · ${route.data.route.name}` : `${t.from ?? 'Warehouse'} to ${t.to ?? '—'}`}
+        line={route.data?.route?.corridorName ?? `${t.vehicle?.regNo ?? 'No vehicle'} · ${t.driver?.name ?? 'No driver'}`}
+        chip={<DriverAnswer trip={t} detail />}
+        badge={<TripTag status={t.status} />}
         stats={[
-          {label: 'Target Delivery', value: '29 Nov 2026', icon: <Calendar size={16} />},
-          {label: 'Total Packages', value: '1,245 bags', icon: <Package size={16} />},
-          {label: 'Total Weight', value: '56.20 MT', icon: <Scale size={16} />},
-          {label: 'Locations', value: 6, icon: <MapPin size={16} />},
-          {label: 'Cold-Chain', value: 'Yes (2 stops)', icon: <Snowflake size={16} />},
+          {label: 'Stops', value: t.stopsTotal, sub: `${t.stopsDone} delivered`, icon: <MapPin size={16} />},
+          {label: 'Boxes', value: t.packages, icon: <Package size={16} />},
+          {label: 'Weight', value: kg(t.plannedKg), icon: <Scale size={16} />},
+          {label: 'Departure', value: dt(t.departedAt ?? t.plannedDepartAt), icon: <CalendarClock size={16} />},
         ]}
       />
-
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,330px)]">
-        <div className="min-w-0 space-y-4">
-          {/* Map */}
-          <section className="rounded-[18px] border border-line bg-surface p-4 shadow-card">
-            <div className="mb-3 flex flex-wrap items-center gap-3">
-              <div className="flex rounded-xl bg-muted/60 p-1" role="tablist" aria-label="Map view">
-                {(
-                  [
-                    ['route', 'Optimized Route'],
-                    ['clusters', 'Stop Clusters'],
-                  ] as const
-                ).map(([k, l]) => (
-                  <button key={k} type="button" role="tab" aria-selected={view === k} onClick={() => setView(k)} className={cn('h-8 rounded-lg px-3.5 text-[0.84rem] font-semibold transition', view === k ? 'border border-brand bg-surface text-brand shadow-card' : 'text-ink-2 hover:text-ink')}>
-                    {l}
-                  </button>
-                ))}
-              </div>
-              <span className="ml-auto flex items-center gap-2 text-[0.76rem] text-ink-2">
-                {view === 'route' ? (
-                  <>
-                    <span className="h-0.5 w-4 bg-brand" /> Primary Route
-                  </>
-                ) : (
-                  <>
-                    <span className="size-2.5 rounded-full bg-[#f4d35e]" /> C1 <span className="size-2.5 rounded-full bg-[#ffb27a]" /> C2 <span className="size-2.5 rounded-full bg-ink-3" /> Standalone
-                  </>
-                )}
-              </span>
-              <button type="button" aria-label={big ? 'Collapse map' : 'Expand map'} onClick={() => setBig(b => !b)} className="grid size-8 place-items-center rounded-lg border border-line text-ink-2 hover:text-brand">
-                {big ? <Shrink size={14} /> : <Expand size={14} />}
-              </button>
-            </div>
-            <RouteMap seq={cur.seq} view={view} zoom={zoom} big={big} focus={focus} onZoom={z} />
-          </section>
-
-          {/* Primary route */}
-          <section className="rounded-[18px] border-2 border-brand bg-surface p-4 shadow-card">
-            <div className="flex items-start gap-2">
-              <span className="mt-0.5 grid size-4 place-items-center rounded-full border-2 border-brand">
-                <span className="size-1.5 rounded-full bg-brand" />
-              </span>
-              <div className="flex-1">
-                <h2 className="text-[0.9rem] font-bold">Primary Route</h2>
-                <p className="mt-1 text-[0.76rem] text-ink-2">{cur.detours ? `Manual stop order – ${cur.detours} stop${cur.detours > 1 ? 's' : ''} off the optimized sequence.` : 'Optimized for lowest total time with cold-chain safety.'}</p>
-              </div>
-              <span className={cn('rounded-full border px-2 py-0.5 text-[0.68rem] font-semibold', cur.detours ? 'border-line bg-muted text-ink-2' : 'border-[#f6c56b] bg-[#fff6e0] text-[#b4570d]')}>{cur.detours ? 'manual' : 'fastest'}</span>
-            </div>
-            <div className="mt-3 grid grid-cols-3 gap-y-5 border-t border-line pt-4 text-center">
-              <Metric icon={<Truck size={13} className="text-[#3c8d5a]" />} v={`${cur.distance} km`} k="Distance" />
-              <Metric icon={<Clock size={13} />} v={durShort(cur.minutes)} k="Travel Time" />
-              <Metric icon={<IndianRupee size={13} className="text-[#b4880d]" />} v={inr(cur.cost)} k="Total Cost" />
-              <Metric icon={<Ticket size={13} className="text-[#b4880d]" />} v={inr(ROUTE_BASE.tolls)} k="Tolls" />
-              <Metric icon={<Snowflake size={13} className="text-sky" />} v={ROUTE_BASE.coldStops} k="Cold-Chain Stops" />
-              <Metric icon={<TriangleAlert size={13} className="text-[#e0a100]" />} v={cur.delay ? ROUTE_BASE.trafficAlerts : 0} k="Traffic Alert" />
-            </div>
-          </section>
-        </div>
-
-        {/* Delivery sequence */}
-        <section className="min-w-0 rounded-[18px] border border-line bg-surface p-4 shadow-card">
-          <div className="flex items-center gap-2">
-            <h2 className="flex-1 text-[0.96rem] font-bold">Delivery Sequence {cur.detours ? '(Manual)' : '(Optimized)'}</h2>
-            <button type="button" aria-pressed={reorder} onClick={() => setReorder(r => !r)} className="inline-flex items-center gap-1 text-[0.82rem] font-semibold text-brand hover:underline">
-              <ArrowUpDown size={14} /> {reorder ? 'Done' : 'Reorder'}
-            </button>
-          </div>
-          <p className="mt-3 flex flex-wrap items-center gap-x-2 rounded-lg border border-line px-2.5 py-1.5 text-[0.72rem] text-ink-2">
-            <span>
-              🚚 <b className="text-ink">6 Stops</b>
-            </span>
-            <span>
-              Est. Time: <b className="text-ink">{dur(cur.minutes)}</b>
-            </span>
-            <span className="border-l border-line pl-2">
-              Distance: <b className="text-ink">{cur.distance} km</b>
-            </span>
-          </p>
-          <ol className="mt-2">
-            <li className="flex items-center gap-3 border-b border-line py-4">
-              <span className="grid size-7 place-items-center rounded-full bg-brand text-white">
-                <Home size={13} />
-              </span>
-              <div className="flex-1">
-                <p className="text-[0.82rem] font-bold">{ROUTE_ORIGIN.name}</p>
-                <p className="text-[0.72rem] text-ink-2">Departure {ROUTE_ORIGIN.departure}</p>
-              </div>
-              <span className="h-px w-3 bg-ink-3" />
-            </li>
-            {cur.seq.map((s, i) => (
-              <li key={s.id} className={cn('flex items-center gap-3 border-b border-line py-4 last:border-0', focus.includes(s.id) && 'bg-orange-soft/40')}>
-                <span className="grid size-7 shrink-0 place-items-center rounded-full bg-brand text-[0.76rem] font-bold text-white">{i + 1}</span>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[0.82rem] font-bold">{s.name}</p>
-                  <p className="text-[0.72rem] text-ink-2">{s.cluster ? `Cluster ${s.cluster} • Open` : 'Open'}</p>
-                </div>
-                {reorder ? (
-                  <span className="flex flex-col gap-1">
-                    <button type="button" aria-label={`Move ${s.name} up`} disabled={!i} onClick={() => move(i, -1)} className="grid size-6 place-items-center rounded-md border border-line hover:border-brand hover:text-brand disabled:opacity-30">
-                      <ArrowUp size={12} />
-                    </button>
-                    <button type="button" aria-label={`Move ${s.name} down`} disabled={i === cur.seq.length - 1} onClick={() => move(i, 1)} className="grid size-6 place-items-center rounded-md border border-line hover:border-brand hover:text-brand disabled:opacity-30">
-                      <ArrowDown size={12} />
-                    </button>
-                  </span>
-                ) : null}
-                <div className="text-right">
-                  <p className="text-[0.78rem] font-bold">ETA {s.eta}</p>
-                  <p className={cn('text-[0.68rem]', s.off ? 'text-red' : 'text-ink-2')}>({dur(s.leg)})</p>
-                </div>
-                <ChevronRight size={12} className="text-ink-3" />
-              </li>
-            ))}
-          </ol>
-        </section>
+      {route.status === 'error' && !route.data ? (
+        <ApiErrorState error={route.error} onRetry={route.retry} title="Couldn’t load the route" />
+      ) : !route.data ? (
+        <Skeleton className="h-96 rounded-[20px]" />
+      ) : (
+        <Plan t={t} r={route.data} reload={reload} />
+      )}
+      <div className="flex flex-wrap justify-end gap-3">
+        <Link href={`${DR.schedule}?trip=${t.id}`} className={pbtn('white')}>
+          <ArrowLeft size={16} /> Trip plan
+        </Link>
+        <Link href={t.status === 'DEPARTED' ? `${DR.tracking}?trip=${t.id}` : `${DR.documents}?trip=${t.id}`} className={pbtn('orange')}>
+          {t.status === 'DEPARTED' ? 'Live tracking' : 'Documents and checklist'} <ArrowRight size={16} />
+        </Link>
       </div>
+    </>
+  );
+}
 
-      <div className="grid gap-4 md:grid-cols-3">
+const same = (a: number[]) => a.every((v, i) => v === i);
+
+function Plan({t, r, reload}: {t: TripDetail; r: TripRoute; reload: () => void}) {
+  const can = useCan();
+  const w = useWrite();
+  const allowed = can('logistics.dispatch_assign');
+  const reorder = allowed && (t.status === 'PLANNED' || t.status === 'LOADING') && r.stops.length > 1;
+  const canEta = allowed && t.status !== 'COMPLETED' && t.status !== 'CANCELLED';
+  // The order belongs to one version of the trip: a newer read starts again from its own stops.
+  const base = r.stops.map((_, i) => i);
+  const token = `${t.version}:${r.stops.length}`;
+  const [draft, setDraft] = useState<{token: string; order: number[]; eta: string} | null>(null);
+  const cur = draft?.token === token ? draft : {token, order: base, eta: toLocal(t.etaAt)};
+  const moved = !same(cur.order);
+  const etaChanged = cur.eta !== toLocal(t.etaAt);
+  const move = (i: number, by: -1 | 1) => {
+    const order = [...cur.order];
+    const a = order[i];
+    const b = order[i + by];
+    if (a === undefined || b === undefined) return;
+    order[i] = b;
+    order[i + by] = a;
+    setDraft({...cur, order});
+  };
+  const save = async () => {
+    const ok = await w.run(key => plan.updateRoute(t.id, {...(moved ? {sequence: cur.order} : {}), ...(etaChanged ? {etaAt: fromLocal(cur.eta) ?? null} : {}), expectedVersion: t.version}, {idempotencyKey: key}), {success: 'Route saved', reload, onError: refused('The route was not saved', reload)});
+    if (ok) reload();
+  };
+  const ordered = cur.order.flatMap(i => {
+    const s = r.stops[i];
+    return s ? [s] : [];
+  });
+  const last = r.breadcrumb[r.breadcrumb.length - 1];
+  return (
+    <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+      <div className="min-w-0 space-y-5">
+        <PCard title="Stop map" icon={<RouteIcon size={17} />} sub="Positions only: straight lines, not roads.">
+          <Plot stops={ordered} crumbs={r.breadcrumb} />
+          <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[0.78rem] text-ink-2">
+            <Legend color="#ff6b1a" text="Stop" />
+            <Legend color="#12b76a" text="Delivered" />
+            <Legend color="#ef4444" text="Failed" />
+            {r.breadcrumb.length ? <Legend color="#3b82f6" text="Vehicle path" /> : null}
+          </div>
+        </PCard>
+        <PCard title="Automatic optimisation" icon={<Sparkles size={17} />} action={<ComingSoon />}>
+          <p className="text-[0.86rem] text-ink-2">Best order, road distance, travel time, tolls, fuel cost and traffic are not available yet. Until then, set the order of the stops by hand.</p>
+        </PCard>
+      </div>
+      <div className="min-w-0 space-y-5">
         <PCard
-          className="p-4"
-          title={<span className="block max-w-[140px] leading-tight">Cost &amp; Time Comparison</span>}
+          title={`Stops (${r.stops.length})`}
+          icon={<MapPin size={17} />}
+          sub={reorder ? 'Use the arrows to change the order.' : t.status === 'DEPARTED' ? 'The order is fixed after departure.' : undefined}
           action={
-            <div className="flex rounded-lg bg-muted/60 p-0.5 text-[0.72rem]" role="tablist">
-              {(
-                [
-                  ['cost', 'Total Cost'],
-                  ['time', 'Travel Time'],
-                ] as const
-              ).map(([k, l]) => (
-                <button key={k} type="button" role="tab" aria-selected={metric === k} onClick={() => setMetric(k)} className={cn('rounded-md px-2 py-1 font-semibold', metric === k ? 'bg-brand text-white' : 'text-ink-2')}>
-                  {l}
-                </button>
-              ))}
-            </div>
+            moved ? (
+              <button type="button" onClick={() => setDraft({...cur, order: base})} className="inline-flex items-center gap-1 text-[0.82rem] font-semibold text-brand hover:underline">
+                <RotateCcw size={14} /> Reset
+              </button>
+            ) : null
           }>
-          <div className="space-y-3">
-            {[
-              {label: 'Primary Route', v: metric === 'cost' ? cur.cost : cur.minutes},
-              ...(cur.detours ? [{label: 'Optimized', v: metric === 'cost' ? best.cost : best.minutes}] : []),
-            ].map((r, _i, all) => {
-              const max = Math.max(...all.map(x => x.v)) * 1.25;
-              return (
-                <div key={r.label} className="flex items-center gap-3 text-[0.78rem]">
-                  <span className="w-[92px] shrink-0 font-semibold">{r.label}</span>
-                  <span className="h-5 flex-1 overflow-hidden rounded-full bg-muted">
-                    <span className="block h-full rounded-full bg-[linear-gradient(90deg,#ff8a3d,#ff5a14)] transition-all" style={{width: `${(r.v / max) * 100}%`}} />
-                  </span>
-                  <b className="w-[64px] text-right">{metric === 'cost' ? inr(r.v) : durShort(r.v)}</b>
-                </div>
-              );
-            })}
-          </div>
+          {ordered.length === 0 ? (
+            <EmptyState title="No stops yet" body="Stops come from the shipments or the named route of the trip." />
+          ) : (
+            <ol className="space-y-2">
+              {ordered.map((s, i) => (
+                <li key={cur.order[i]} className="flex items-center gap-3 rounded-xl border border-line p-3">
+                  <span className={cn('grid size-8 shrink-0 place-items-center rounded-full text-[0.82rem] font-bold text-white', s.outcome === 'DELIVERED' ? 'bg-green' : s.outcome === 'FAILED' ? 'bg-red' : 'bg-brand')}>{i + 1}</span>
+                  <div className="min-w-0 flex-1">
+                    <p className="line-clamp-2 text-[0.86rem] font-semibold" title={s.name}>
+                      {s.name}
+                    </p>
+                    <p className="text-[0.76rem] text-ink-3">
+                      {s.distanceKm === null ? (s.lat === null || s.lng === null ? 'No map position' : 'Distance after the first GPS signal') : `${nf(s.distanceKm, 1)} km from the vehicle`}
+                    </p>
+                  </div>
+                  {s.outcome && s.outcome !== 'PENDING' ? <PTag tone={s.outcome === 'DELIVERED' ? 'green' : 'red'}>{label(s.outcome)}</PTag> : t.status === 'DEPARTED' ? <PTag tone={s.state === 'NEXT' ? 'orange' : 'grey'}>{s.state === 'NEXT' ? 'Next' : label(s.state)}</PTag> : null}
+                  {reorder ? (
+                    <span className="flex shrink-0 flex-col gap-1">
+                      <button type="button" aria-label={`Move ${s.name} up`} disabled={i === 0} onClick={() => move(i, -1)} className="grid size-7 place-items-center rounded-md border border-line hover:border-brand disabled:opacity-30">
+                        <ArrowUp size={14} />
+                      </button>
+                      <button type="button" aria-label={`Move ${s.name} down`} disabled={i === ordered.length - 1} onClick={() => move(i, 1)} className="grid size-7 place-items-center rounded-md border border-line hover:border-brand disabled:opacity-30">
+                        <ArrowDown size={14} />
+                      </button>
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ol>
+          )}
         </PCard>
-
-        <PCard className="p-4" title="Route Insights & Alerts">
-          <div className="space-y-2.5">
-            <Alert icon={<TriangleAlert size={14} className="fill-[#ff5a14] text-white" />} title={`Traffic Alerts (${cur.delay ? 1 : 0})`} on={focus.join() === 'S3'} onClick={() => setFocus(f => (f.join() === 'S3' ? [] : ['S3']))}>
-              {cur.delay ? `Slow traffic on NH-16 (~8.4 km) near Tadepalli. Expected delay: ~${cur.delay} min.` : 'Traffic reroute applied – no expected delay on NH-16.'}
-            </Alert>
-            <Alert icon={<Snowflake size={14} className="text-sky" />} title="Cold-Chain Alerts (2)" on={focus.join() === 'S3,S4'} onClick={() => setFocus(f => (f.join() === 'S3,S4' ? [] : ['S3', 'S4']))}>
-              Stop {st.order.indexOf('S3') + 1} (Vamsi Poultry Farms): Maintain ≤8°C. Stop {st.order.indexOf('S4') + 1} (Sree Sai Traders): Door dwell ≤ 15 min
-            </Alert>
-          </div>
+        <PCard title="Arrival" icon={<CalendarClock size={17} />}>
+          {canEta ? (
+            <Field label="Estimated arrival (ETA)" hint="Indian time." error={w.fieldErrors['body.etaAt']}>
+              <input type="datetime-local" value={cur.eta} onChange={e => setDraft({...cur, eta: e.target.value})} className={ctl} />
+            </Field>
+          ) : (
+            <PKV k="ETA" v={dt(t.etaAt)} />
+          )}
+          <PKV k="Last GPS signal" v={t.lastPingAt ? ago(t.lastPingAt) : '—'} />
+          <PKV k="Speed" v={last?.speedKmh === null || last?.speedKmh === undefined ? '—' : `${nf(last.speedKmh)} km/h`} />
+          {canEta ? (
+            <button type="button" disabled={w.busy || !(moved || etaChanged)} onClick={save} className={pbtn('orange', 'mt-3 w-full')}>
+              {w.busy ? 'Saving…' : moved ? 'Save order' : 'Save ETA'}
+            </button>
+          ) : null}
         </PCard>
-
-        <PCard className="p-4" title="Stop Clusters" icon={<MapPin size={15} className="fill-brand text-white" />}>
-          <div className="space-y-2.5">
-            {ROUTE_CLUSTERS.map(c => {
-              const ids = data.stops.filter(s => s.cluster === c.id).map(s => s.id);
-              const on = focus.join() === ids.join();
-              return (
-                <button key={c.id} type="button" onClick={() => (setView('clusters'), setFocus(on ? [] : ids))} className={cn('flex w-full items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-[0.76rem] transition', on ? 'border-brand bg-orange-soft/40' : 'border-line bg-muted/30 hover:border-brand/50')}>
-                  <span className="rounded-md bg-orange-soft px-2 py-0.5 font-bold text-brand">{c.id}</span>
-                  <span className="flex-1">{c.label}</span>
-                  <b>{c.km}</b>
-                  <span className="w-[66px] text-right text-ink-2">{c.time}</span>
-                </button>
-              );
-            })}
-            {(() => {
-              const ids = data.stops.filter(s => !s.cluster).map(s => s.id);
-              const on = focus.join() === ids.join();
-              return (
-                <button type="button" onClick={() => (setView('clusters'), setFocus(on ? [] : ids))} className={cn('flex w-full items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-[0.76rem] transition', on ? 'border-brand bg-orange-soft/40' : 'border-line bg-muted/30 hover:border-brand/50')}>
-                  <Box size={15} className="text-[#a0662a]" />
-                  <span className="flex-1">
-                    <b className="block">{ROUTE_STANDALONE.label}</b>
-                    <span className="text-ink-2">{ROUTE_STANDALONE.sub}</span>
-                  </span>
-                  <b>{ROUTE_STANDALONE.km}</b>
-                  <span className="w-[66px] text-right text-ink-2">{ROUTE_STANDALONE.time}</span>
-                </button>
-              );
-            })()}
-          </div>
-        </PCard>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-3">
-        <button type="button" onClick={() => router.push(DR.schedule)} className={pbtn('white', 'text-[0.86rem]')}>
-          <ArrowLeft size={15} /> Back to Scheduling
-        </button>
-        <span className="flex-1" />
-        <button type="button" disabled={busy} onClick={recalc} className={pbtn('white', 'text-[0.86rem]')}>
-          <RefreshCw size={14} className={busy ? 'animate-spin' : undefined} /> {busy ? 'Recalculating…' : 'Recalculate Route'}
-        </button>
-        <button type="button" onClick={() => router.push(DR.tracking)} className={pbtn('orange', 'text-[0.86rem]')}>
-          Open Route Details <ArrowRight size={15} />
-        </button>
       </div>
     </div>
   );
 }
 
-const Metric = ({icon, v, k}: {icon: ReactNode; v: ReactNode; k: string}) => (
-  <div className="flex flex-col items-center gap-0.5">
-    <span className="text-ink-2">{icon}</span>
-    <b className="text-[0.9rem]">{v}</b>
-    <span className="max-w-[80px] text-[0.7rem] text-ink-2">{k}</span>
-  </div>
+const Legend = ({color, text}: {color: string; text: string}) => (
+  <span className="inline-flex items-center gap-1.5">
+    <span className="size-2.5 rounded-full" style={{background: color}} /> {text}
+  </span>
 );
 
-function Alert({icon, title, children, on, onClick}: {icon: ReactNode; title: string; children: ReactNode; on: boolean; onClick: () => void}) {
+/** Stops and GPS path drawn to scale from their coordinates (no map provider is configured). */
+function Plot({stops, crumbs}: {stops: TripRouteStop[]; crumbs: TripRoute['breadcrumb']}) {
+  const pts = stops.flatMap((s, i) => (s.lat === null || s.lng === null ? [] : [{lat: s.lat, lng: s.lng, s, n: i + 1}]));
+  const all = [...pts, ...crumbs];
+  if (all.length === 0) return <EmptyState title="No map positions" body="The stops of this trip have no coordinates." />;
+  const W = 640;
+  const H = 360;
+  const PAD = 36;
+  const lats = all.map(p => p.lat);
+  const k = Math.cos((lats.reduce((a, b) => a + b, 0) / lats.length) * (Math.PI / 180));
+  const xs = all.map(p => p.lng * k);
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...lats), Math.max(...lats)];
+  const scale = Math.min((W - 2 * PAD) / Math.max(x1 - x0, 1e-4), (H - 2 * PAD) / Math.max(y1 - y0, 1e-4));
+  const px = (p: {lat: number; lng: number}) => ({x: W / 2 + (p.lng * k - (x0 + x1) / 2) * scale, y: H / 2 - (p.lat - (y0 + y1) / 2) * scale});
+  const line = (l: {lat: number; lng: number}[]) => l.map(p => `${px(p).x.toFixed(1)},${px(p).y.toFixed(1)}`).join(' ');
+  const here = crumbs[crumbs.length - 1];
   return (
-    <button type="button" aria-pressed={on} onClick={onClick} className={cn('flex w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition', on ? 'border-brand bg-orange-soft' : 'border-[#f6c56b]/70 bg-[#fff8ee] hover:border-brand dark:bg-amber-soft')}>
-      <span className="mt-0.5">{icon}</span>
-      <span className="min-w-0 flex-1">
-        <b className="block text-[0.8rem]">{title}</b>
-        <span className="text-[0.72rem] text-ink-2">{children}</span>
-      </span>
-      <ChevronRight size={12} className="mt-1 text-brand" />
-    </button>
-  );
-}
-
-type SeqStop = RouteStop & {eta: string; off: boolean};
-const CLUSTER_FILL: Record<string, string> = {C1: '#f4d35e', C2: '#ffb27a'};
-
-function RouteMap({seq, view, zoom, big, focus, onZoom}: {seq: SeqStop[]; view: 'route' | 'clusters'; zoom: number; big: boolean; focus: string[]; onZoom: (d: number) => void}) {
-  const pts = [{x: ROUTE_ORIGIN.x, y: ROUTE_ORIGIN.y}, ...seq];
-  // smooth path through points
-  const path = pts.reduce((d, p, i) => {
-    if (!i) return `M${p.x} ${p.y}`;
-    const q = pts[i - 1];
-    const mx = (q.x + p.x) / 2;
-    return `${d} Q${mx} ${Math.min(q.y, p.y) - 14} ${p.x} ${p.y}`;
-  }, '');
-  const clusters = (['C1', 'C2'] as const).map(id => {
-    const ss = seq.filter(s => s.cluster === id);
-    const cx = ss.reduce((a, s) => a + s.x, 0) / ss.length;
-    const cy = ss.reduce((a, s) => a + s.y, 0) / ss.length;
-    const r = Math.max(...ss.map(s => Math.hypot(s.x - cx, s.y - cy))) + 24;
-    return {id, cx, cy, r};
-  });
-  const last = seq[seq.length - 1];
-  const clustersView = view === 'clusters';
-  return (
-    <div className={cn('relative overflow-hidden rounded-xl border border-line bg-[#e9eee6] transition-[height] dark:bg-muted', big ? 'h-[440px]' : 'h-[268px]')}>
-      <svg viewBox="0 0 600 270" preserveAspectRatio="xMidYMid meet" className="size-full" role="img" aria-label={clustersView ? 'Stop clusters map' : 'Optimized route map'}>
-        <g style={{transform: `scale(${zoom})`, transformOrigin: '300px 135px', transition: 'transform .25s'}}>
-          {/* terrain */}
-          <path d="M0 40 C120 20 220 60 330 30 S520 10 600 30 V0 H0Z" fill="#dfe7da" />
-          <path d="M0 230 C140 250 260 210 380 240 S540 270 600 250 V270 H0Z" fill="#dfe7da" />
-          <path d="M20 270 C120 200 300 190 420 150 S560 60 600 50" fill="none" stroke="#fff" strokeWidth="5" opacity=".7" />
-          <path d="M60 0 C90 80 140 120 260 140 S420 230 520 270" fill="none" stroke="#fff" strokeWidth="3" opacity=".6" />
-          {/* alternate route */}
-          <path d={`M${ROUTE_ORIGIN.x} ${ROUTE_ORIGIN.y} C220 230 340 190 460 170 S500 110 ${last.x} ${last.y}`} fill="none" stroke="#8a94a0" strokeWidth="1.4" strokeDasharray="5 4" opacity={clustersView ? 0.25 : 0.9} />
-          {/* clusters */}
-          {clusters.map(c => (
-            <g key={c.id}>
-              <circle cx={c.cx} cy={c.cy} r={c.r} fill={CLUSTER_FILL[c.id]} fillOpacity={clustersView ? 0.45 : 0.28} stroke="#d39b2a" strokeWidth="1.2" strokeDasharray="4 3" />
-              <text x={c.cx} y={c.cy - c.r + 13} textAnchor="middle" fontSize="10" fontWeight="700" fill="#3b3f46">
-                {c.id}
-              </text>
-            </g>
-          ))}
-          {/* route */}
-          {clustersView ? null : (
-            <>
-              <path d={path} fill="none" stroke="#ff9a52" strokeWidth="1.4" strokeDasharray="4 3" transform="translate(0 -8)" />
-              <path d={path} fill="none" stroke="#ff5a14" strokeWidth="2.6" strokeLinecap="round" />
-            </>
-          )}
-          {/* stops */}
-          {seq.map((s, i) => {
-            const hl = focus.includes(s.id);
-            const fill = clustersView ? (s.cluster ? (s.cluster === 'C1' ? '#e0a100' : '#ff7a2f') : '#6b7480') : '#ff5a14';
-            return (
-              <g key={s.id}>
-                {hl ? <circle cx={s.x} cy={s.y} r="15" fill="none" stroke="#ff5a14" strokeWidth="2" opacity=".7" /> : null}
-                <circle cx={s.x} cy={s.y} r="8" fill={fill} stroke="#fff" strokeWidth="2" />
-                <text x={s.x} y={s.y + 3.2} textAnchor="middle" fontSize="8.5" fontWeight="700" fill="#fff">
-                  {i + 1}
-                </text>
-              </g>
-            );
-          })}
-          {/* finish flag */}
-          <g transform={`translate(${last.x + 8} ${last.y - 16})`}>
-            <line x1="0" y1="0" x2="0" y2="14" stroke="#1d2129" strokeWidth="1.4" />
-            <rect x="0" y="0" width="9" height="6" fill="#1d2129" />
-            <rect x="0" y="0" width="3" height="3" fill="#fff" />
-            <rect x="6" y="0" width="3" height="3" fill="#fff" />
-            <rect x="3" y="3" width="3" height="3" fill="#fff" />
+    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full rounded-2xl border border-line bg-muted/50" role="img" aria-label={`${pts.length} stops on a plain map`}>
+      {[1, 2, 3, 4, 5, 6, 7].map(i => (
+        <line key={`v${i}`} x1={(W / 8) * i} x2={(W / 8) * i} y1={0} y2={H} stroke="var(--track)" />
+      ))}
+      {[1, 2, 3, 4].map(i => (
+        <line key={`h${i}`} y1={(H / 5) * i} y2={(H / 5) * i} x1={0} x2={W} stroke="var(--track)" />
+      ))}
+      <polyline points={line(pts)} fill="none" stroke="#ff6b1a" strokeOpacity={0.55} strokeWidth={2.5} strokeDasharray="7 6" />
+      {crumbs.length > 1 ? <polyline points={line(crumbs)} fill="none" stroke="#3b82f6" strokeWidth={3} strokeLinejoin="round" /> : null}
+      {pts.map(p => {
+        const {x, y} = px(p);
+        return (
+          <g key={p.n}>
+            <title>{p.s.name}</title>
+            <circle cx={x} cy={y} r={13} fill={p.s.outcome === 'DELIVERED' ? '#12b76a' : p.s.outcome === 'FAILED' ? '#ef4444' : '#ff6b1a'} stroke="#fff" strokeWidth={2.5} />
+            <text x={x} y={y + 4} textAnchor="middle" fontSize={12} fontWeight={700} fill="#fff">
+              {p.n}
+            </text>
           </g>
-          {/* origin */}
-          <circle cx={ROUTE_ORIGIN.x} cy={ROUTE_ORIGIN.y} r="10" fill="#ff5a14" stroke="#fff" strokeWidth="2.5" />
-          <path d={`M${ROUTE_ORIGIN.x - 4} ${ROUTE_ORIGIN.y + 1} L${ROUTE_ORIGIN.x} ${ROUTE_ORIGIN.y - 4} L${ROUTE_ORIGIN.x + 4} ${ROUTE_ORIGIN.y + 1} V${ROUTE_ORIGIN.y + 4} H${ROUTE_ORIGIN.x - 4}Z`} fill="#fff" />
-          <rect x={ROUTE_ORIGIN.x + 14} y={ROUTE_ORIGIN.y - 10} width="62" height="28" rx="5" fill="#fff" />
-          <text x={ROUTE_ORIGIN.x + 20} y={ROUTE_ORIGIN.y + 1} fontSize="8.5" fontWeight="700" fill="#1d2129">
-            Mother WH
-          </text>
-          <text x={ROUTE_ORIGIN.x + 20} y={ROUTE_ORIGIN.y + 12} fontSize="7.5" fill="#6b7480">
-            Eluru
-          </text>
-        </g>
-      </svg>
-      <div className="absolute right-3 bottom-3 flex flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-card">
-        <button type="button" aria-label="Zoom in" onClick={() => onZoom(0.2)} className="grid size-8 place-items-center hover:text-brand">
-          <Plus size={14} />
-        </button>
-        <button type="button" aria-label="Zoom out" onClick={() => onZoom(-0.2)} className="grid size-8 place-items-center border-t border-line hover:text-brand">
-          <Minus size={14} />
-        </button>
-      </div>
-    </div>
+        );
+      })}
+      {here ? <circle cx={px(here).x} cy={px(here).y} r={8} fill="#3b82f6" stroke="#fff" strokeWidth={3} /> : null}
+    </svg>
   );
 }

@@ -1,179 +1,159 @@
 'use client';
-import {useRouter, useSearchParams} from 'next/navigation';
-import {Suspense, useState} from 'react';
-import {MapPin} from 'lucide-react';
-import {PickHeader, PickTabs, PP, PTag, Thumb, pbtn} from '@/components/pickpack/PickKit';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, useResource} from '@/lib/hooks';
-import {binDetail, type BinState} from '@/mocks/pickpack-picking.mock';
+import Link from 'next/link';
+import {useState} from 'react';
+import {ArrowRight, Check, MapPin} from 'lucide-react';
+import {useLoad} from '@/api/useOp';
+import {Block, nf, timeText} from '@/components/dashboard/useDash';
+import {StageTag} from '@/components/fulfilment/FlowKit';
+import {ExpiryTag, FloorTabs, Gate, KV, Notice, PICKABLE, ProductImg, Progress, TaskPicker, WithIds, dayText, floorHref, nextStep, sbtn, usePickWork, type FloorIds, type PickWork} from '@/components/pickpack/FloorKit';
+import {PCard, PickHeader, PP, PTag, pbtn} from '@/components/pickpack/PickKit';
+import {EmptyState} from '@/components/ui/ApiStates';
+import {cn} from '@/lib/hooks';
 import {pickPackPickingRepository as repo} from '@/repositories/pickpack-picking.repository';
-import {toast} from '@/store';
+import {useCan} from '@/store/shell';
 
-/** "B01-01-05" → "B1-01-05" (Figma short form used in tags). */
-const short = (code: string) => code.replace(/^B0(\d)/, 'B$1');
+function Locator({d, ids}: {d: PickWork; ids: FloorIds}) {
+  const can = useCan();
+  const path = useLoad(sig => repo.pickPath(d.shipmentId, sig), [d.shipmentId]);
+  const first = d.lines.find(l => l.allocationId === ids.line) ?? d.lines.find(l => l.remaining > 0) ?? d.lines[0];
+  const [sel, setSel] = useState<string | undefined>(first?.allocationId);
+  const line = d.lines.find(l => l.allocationId === sel) ?? first;
+  const open = PICKABLE.includes(d.shipmentStatus);
+  const go = nextStep(d.shipmentStatus);
 
-const CELL: Record<BinState, string> = {
-  source: 'bg-[linear-gradient(180deg,#ff7a2f,#ff5a14)] text-white shadow-[0_6px_14px_-8px_#ff5a14]',
-  dest: '',
-  occupied: 'bg-[#ffeedd] dark:bg-orange-soft',
-  empty: 'bg-muted',
-};
-
-function Legend() {
-  const items: [string, string][] = [
-    ['Selected (Source)', 'bg-brand'],
-    ['Selected (Destination)', 'border border-brand bg-surface'],
-    ['Occupied', 'bg-[#ffeedd] dark:bg-orange-soft'],
-    ['Empty', 'bg-line-strong'],
-  ];
-  return (
-    <ul className="flex flex-wrap justify-end gap-x-5 gap-y-1.5 text-[0.76rem] text-ink-2">
-      {items.map(([l, c]) => (
-        <li key={l} className="flex items-center gap-1.5">
-          <span className={cn('h-2 w-3.5 rounded-[2px]', c)} />
-          {l}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function BinLocation() {
-  const router = useRouter();
-  const task = useSearchParams().get('task') ?? 'PK-1021';
-  const res = useResource(repo.bins);
-  const [sel, setSel] = useState<{r: number; c: number} | null>(null);
-  const d = res.data;
-  if (res.status === 'error' && !d) return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d) return <PageSkeleton />;
-
-  const at = sel ?? d.source;
-  const state = d.grid[at.r]![at.c]!;
-  const isSource = at.r === d.source.r && at.c === d.source.c;
-  const bin = binDetail(at.r, at.c, state);
-  const pct = Math.round((bin.used / bin.capacity) * 100);
-
-  const scan = () => {
-    if (!isSource) {
-      toast.error('Wrong bin selected', `Only the system-assigned pallet at ${short(d.assigned.code)} may be picked for ${task}.`);
-      setSel(null);
-      return;
-    }
-    router.push(`${PP.scan}?task=${task}`);
-  };
+  if (!line) return <PCard><EmptyState title="No reserved stock on this shipment" body="Allocate the order first; its bins appear here." /></PCard>;
+  const here = {task: ids.task, shipment: ids.shipment, line: line.allocationId};
 
   return (
-    <div className="space-y-5">
-      <PickHeader crumb="Assigned Pallet & Bin Location" title="Assigned Pallet & Bin Location" subtitle="Locate the automatically assigned FEFO pallet inside the warehouse." noToday />
-      <PickTabs />
+    <div className="space-y-4">
+      {d.holdActive ? <Notice tone="red">This shipment is on hold. It cannot be picked until the hold is released.</Notice> : null}
+      {!open ? (
+        <Notice
+          tone="green"
+          action={
+            <Link href={floorHref(go.path, ids)} className={sbtn('white')}>
+              {go.label}
+            </Link>
+          }>
+          Picking is closed for {d.shipmentNo}.
+        </Notice>
+      ) : null}
 
-      <div className="grid items-start gap-4 lg:grid-cols-[1.6fr_1fr]">
-        <section className="min-w-0 rounded-[20px] border border-line bg-surface p-5 shadow-card">
-          <div className="flex flex-wrap items-start gap-3">
-            <h2 className="flex-1 text-[1.02rem] font-bold">Cold Storage · Rack &amp; Bin Locator</h2>
-            <PTag tone="orange">{short(d.assigned.code)} · Assigned</PTag>
-          </div>
-          <p className="mt-1.5 text-[0.86rem] text-ink-2">Select a bin to inspect location; only the system-assigned pallet may be picked.</p>
-          <div className="mt-4">
-            <Legend />
-          </div>
-          <div className="mt-3 overflow-x-auto">
-            <div className="grid min-w-[460px] grid-cols-[32px_repeat(8,minmax(0,1fr))] gap-1.5">
-              <span />
-              {d.cols.map(c => (
-                <span key={c} className="pb-1 text-center text-[0.74rem] text-ink-2">
-                  {c}
-                </span>
-              ))}
-              {d.grid.map((row, r) => (
-                <div key={d.rows[r]} className="contents">
-                  <span className="grid place-items-center text-[0.74rem] text-ink-2">{d.rows[r]}</span>
-                  {row.map((cell, c) => {
-                    const src = cell === 'source';
-                    const picked = sel?.r === r && sel?.c === c && !src;
-                    const code = binDetail(r, c, cell).code;
-                    return (
-                      <button
-                        key={c}
-                        type="button"
-                        aria-label={`${d.rows[r]} ${d.cols[c]} · ${src ? 'assigned pallet' : cell}`}
-                        aria-pressed={sel ? sel.r === r && sel.c === c : src}
-                        title={short(code)}
-                        onClick={() => setSel({r, c})}
-                        className={cn('flex h-8 items-center justify-center gap-1 rounded-md text-[0.7rem] font-semibold transition hover:ring-2 hover:ring-brand/40', CELL[cell], picked && 'bg-surface ring-2 ring-brand')}>
-                        {src ? (
-                          <>
-                            <MapPin size={11} fill="currentColor" className="text-white [&>circle]:fill-brand" />
-                            {d.cols[c]}
-                          </>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
-              <span />
-              {d.zones.map((z, i) => (
-                <span key={z} className={cn('col-span-2 pt-2 text-[0.74rem] text-ink-2', i === 0 ? 'text-left' : i === d.zones.length - 1 ? 'text-right' : 'text-center')}>
-                  {z}
-                </span>
-              ))}
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+        <PCard title="Bin locator" sub="Stops in walking order. Only the reserved pallet and batch can be picked." action={<StageTag stage={d.shipmentStatus} />}>
+          <div className="mb-4">
+            <div className="mb-1.5 flex justify-between text-[0.82rem]">
+              <span className="text-ink-2">
+                {d.taskNo ?? d.shipmentNo} · due {timeText(d.deadlineAt)}
+              </span>
+              <b>
+                {nf(d.picked)} / {nf(d.units)} units
+              </b>
             </div>
+            <Progress value={d.picked} max={d.units} label="Units picked" />
           </div>
-        </section>
+          <ol className="space-y-2">
+            {d.lines.map((l, i) => {
+              const on = l.allocationId === line.allocationId;
+              const done = l.remaining <= 0;
+              return (
+                <li key={l.allocationId}>
+                  <button type="button" aria-pressed={on} onClick={() => setSel(l.allocationId)} className={cn('flex w-full min-w-0 flex-wrap items-center gap-3 rounded-2xl border p-3 text-left transition', on ? 'border-brand bg-orange-soft/50' : 'border-line hover:border-brand/50')}>
+                    <span className={cn('grid size-8 shrink-0 place-items-center rounded-full text-[0.8rem] font-bold', done ? 'bg-green text-white' : on ? 'bg-brand text-white' : 'bg-muted text-ink-2')}>{done ? <Check size={14} strokeWidth={3} /> : i + 1}</span>
+                    <span className="min-w-0 flex-[1_1_130px]">
+                      <span className="flex items-center gap-1.5 font-bold">
+                        <MapPin size={14} className="shrink-0 text-brand" />
+                        <span className="truncate">{l.bin?.code ?? 'No bin'}</span>
+                      </span>
+                      <span className="block truncate text-[0.76rem] text-ink-3">{[l.bin?.zone, l.bin?.rack].filter(Boolean).join(' · ') || '—'}</span>
+                    </span>
+                    <span className="min-w-0 flex-[2_1_180px]">
+                      <span className="block truncate text-[0.86rem] font-semibold" title={l.name ?? undefined}>
+                        {l.name ?? l.sku ?? '—'}
+                      </span>
+                      <span className="block truncate text-[0.76rem] text-ink-2">Batch {l.batchNo ?? '—'}</span>
+                    </span>
+                    <span className="shrink-0 text-[0.84rem]">
+                      <b>{nf(l.picked)}</b> <span className="text-ink-3">/ {nf(l.qty)}</span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+          <div className="mt-4 rounded-2xl bg-muted px-4 py-3 text-[0.84rem]">
+            <Block s={path} h="h-5">
+              {p => (
+                <span className="text-ink-2">
+                  Route left: <b className="text-ink">{nf(p.stopCount)} stops</b>, {nf(p.units)} units
+                  {p.stops.length ? ` · ${p.stops.map(s => s.binCode ?? 'No bin').join(' → ')}` : ''}
+                </span>
+              )}
+            </Block>
+          </div>
+        </PCard>
 
-        <aside className="min-w-0 rounded-[20px] border border-line bg-surface p-5 shadow-card">
-          <p className="text-[0.88rem] font-semibold">Selected bin · {short(bin.code)}</p>
-          <PTag tone={isSource ? 'orange' : state === 'empty' ? 'grey' : 'amber'} className="mt-2 rounded-md text-[0.68rem]">
-            {isSource ? 'Location selected' : state === 'empty' ? 'Empty bin' : 'Not assigned to this task'}
-          </PTag>
-          <p className="mt-4 text-[1.5rem] font-bold tracking-tight">{bin.code}</p>
-          <p className="mt-2 text-[1.12rem] font-bold">
-            <span className="text-brand">{bin.used}</span> / {bin.capacity} units
-          </p>
-          <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-track" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Bin fill">
-            <div className="h-full rounded-full bg-[linear-gradient(90deg,#ff5a14,#ff9a4d)]" style={{width: `${pct}%`}} />
-          </div>
-          <div className="mt-3 flex items-center gap-3">
-            <Thumb emoji={bin.emoji} />
+        <PCard title="Selected bin" action={<PTag tone={line.remaining > 0 ? 'orange' : 'green'}>{line.remaining > 0 ? 'Assigned' : 'Picked'}</PTag>}>
+          <p className="text-[1.6rem] leading-tight font-bold tracking-tight [overflow-wrap:anywhere]">{line.bin?.code ?? 'No bin'}</p>
+          <p className="mt-1 text-[0.84rem] text-ink-2">{[line.bin?.zone, line.bin?.rack].filter(Boolean).join(' · ') || 'Zone not set'}</p>
+          <div className="mt-4 flex items-center gap-3 rounded-2xl border border-line bg-muted/50 p-3">
+            <ProductImg src={line.imageUrl} name={line.name} className="size-14" />
             <div className="min-w-0">
-              <p className="truncate text-[0.98rem] font-bold">{bin.product}</p>
-              <p className="text-[0.78rem] text-ink-2">
-                SKU {bin.sku} · {bin.maker}
+              <p className="truncate font-bold" title={line.name ?? undefined}>
+                {line.name ?? '—'}
+              </p>
+              <p className="truncate text-[0.8rem] text-ink-2">
+                SKU {line.sku ?? '—'}
+                {line.packLabel ? ` · ${line.packLabel}` : ''}
               </p>
             </div>
           </div>
-          <dl className="mt-2 divide-y divide-line text-[0.84rem]">
-            {[
-              ['Batch', bin.batch],
-              ['Expiry', bin.expiry],
-              ['Temperature', bin.temp],
-              ['Pick quantity', bin.pickQty],
-            ].map(([k, v]) => (
-              <div key={k} className="flex justify-between gap-3 py-2.5">
-                <dt className="text-ink-2">{k}</dt>
-                <dd className="font-semibold">{v}</dd>
-              </div>
-            ))}
-          </dl>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <button type="button" onClick={scan} className={pbtn('orange', 'min-w-[96px]')}>
-              Scan
-            </button>
-            <button type="button" onClick={() => router.push(`${PP.exceptions}?task=${task}&bin=${short(bin.code)}`)} className={pbtn('white')}>
-              Raise exception
-            </button>
-          </div>
-        </aside>
+          <KV
+            className="mt-2"
+            rows={[
+              ['Pallet', line.pallet ?? 'Not palletised'],
+              ['Batch', line.batchNo ?? '—'],
+              [
+                'Expiry',
+                <span key="e" className="inline-flex flex-wrap items-center justify-end gap-2">
+                  {dayText(line.expiryDate)} <ExpiryTag line={line} />
+                </span>,
+              ],
+              ['FEFO', line.isFefo ? 'Earliest expiry' : 'Batch changed by hand'],
+              ['To pick', `${nf(line.remaining)} of ${nf(line.qty)} units`],
+            ]}
+          />
+          {open && !d.holdActive ? (
+            <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+              {can('inventory.pick') ? (
+                <Link href={floorHref(PP.scan, here)} className={pbtn('orange', 'w-full')}>
+                  Scan this bin <ArrowRight size={15} />
+                </Link>
+              ) : null}
+              <Link href={floorHref(PP.exceptions, here)} className={pbtn('white', 'w-full')}>
+                Report a problem
+              </Link>
+            </div>
+          ) : null}
+        </PCard>
       </div>
     </div>
   );
 }
 
-export default function AssignedBinLocationPage() {
+function Location({ids}: {ids: FloorIds}) {
+  const work = usePickWork(ids);
   return (
-    <Suspense fallback={<PageSkeleton />}>
-      <BinLocation />
-    </Suspense>
+    <div className="space-y-5">
+      <PickHeader crumb="Assigned Pallet & Bin" title="Assigned Pallet & Bin Location" subtitle="Walk to the reserved FEFO pallet, then scan it." noToday />
+      <FloorTabs ids={ids} />
+      <Gate s={work} has={!!(ids.task || ids.shipment)} chooser={<TaskPicker />}>
+        {d => <Locator d={d} ids={ids} />}
+      </Gate>
+    </div>
   );
+}
+
+export default function AssignedBinLocationPage() {
+  return <WithIds>{ids => <Location ids={ids} />}</WithIds>;
 }

@@ -1,266 +1,247 @@
 'use client';
-import Image from 'next/image';
+import Link from 'next/link';
 import {useRouter} from 'next/navigation';
-import {useState, type ReactNode} from 'react';
-import {Box, Check, CircleCheck, FileText, ImageIcon, Info, ListChecks, QrCode, RotateCcw, Save, ShieldCheck, SquarePen, Tag, X, ZoomIn} from 'lucide-react';
-import {PackStepper, PCard, PCheck, PickHeader, PP, PTag, Thumb, pbtn} from '@/components/pickpack/PickKit';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {Modal, ModalClose} from '@/components/ui/Modal';
-import {cn, useResource} from '@/lib/hooks';
-import {toast} from '@/store';
-import {pickpackPackingRepository as repo, type QcData} from '@/repositories/pickpack-packing.repository';
+import {useState} from 'react';
+import {ArrowRight, Camera, Check, ShieldCheck, X} from 'lucide-react';
+import {label, nf, timeText} from '@/components/dashboard/useDash';
+import {useWrite} from '@/components/dashboard/useWrite';
+import {EvidenceInput, Gate, KV, Notice, NumField, PackSteps, ShipmentPicker, WithIds, areaCls, floorHref, inputCls, refused, toNum, type Evidence, type FloorIds} from '@/components/pickpack/FloorKit';
+import {BoxTabs, PackState, PackSummary, usePacking} from '@/components/pickpack/PackKit';
+import {PCard, PickHeader, PP, PTag, pbtn} from '@/components/pickpack/PickKit';
+import {EmptyState} from '@/components/ui/ApiStates';
+import {cn} from '@/lib/hooks';
+import {BOX_CHECKS, pickpackPackingRepository as repo, type BoxCheck, type PackBox, type PackingView} from '@/repositories/pickpack-packing.repository';
+import {useCan} from '@/store/shell';
 
-export default function PackingQcPage() {
-  const {status, data, error, retry} = useResource(repo.qc);
-  if (status === 'error') return <ErrorState error={error} onRetry={retry} />;
-  if (!data) return <PageSkeleton />;
-  return <Qc data={data} />;
-}
+const text = (n: number | null) => (n === null ? '' : String(n));
 
-const MAX_NOTES = 500;
+function BoxQc({v, box, reload}: {v: PackingView; box: PackBox; reload: () => void}) {
+  const can = useCan();
+  const w = useWrite();
+  const [f, setF] = useState({gross: text(box.grossKg), l: text(box.lengthCm), w: text(box.widthCm), h: text(box.heightCm), seal: box.sealNo ?? ''});
+  const [checks, setChecks] = useState<Partial<Record<BoxCheck, boolean>>>(() => Object.fromEntries((box.checks ?? []).map(c => [c.key, c.passed])) as Partial<Record<BoxCheck, boolean>>);
+  const [photos, setPhotos] = useState<Evidence[]>(() => box.photoKeys.map((key, i) => ({key, name: `Saved photo ${i + 1}`, preview: null})));
+  const [note, setNote] = useState(box.issueNote ?? '');
+  const set = (k: keyof typeof f) => (x: string) => setF(s => ({...s, [k]: x}));
+  const editable = v.shipment.status === 'PACKING' && !v.shipment.holdActive && can('fulfilment.manage');
+  const name = (k: BoxCheck) => v.checks.find(c => c.key === k)?.label ?? label(k);
 
-function Qc({data}: {data: QcData}) {
-  const router = useRouter();
-  const [st, setSt] = useState(data.state);
-  const [preview, setPreview] = useState<number | null>(null);
-  const [busy, setBusy] = useState<'approve' | 'reject' | 'save' | null>(null);
+  const gross = toNum(f.gross);
+  const dims = [f.l, f.w, f.h].map(toNum);
+  const badDims = dims.some(d => d !== undefined && (d < 0.1 || d > 1000));
+  const answered = BOX_CHECKS.every(k => checks[k] !== undefined);
+  const failed = BOX_CHECKS.filter(k => checks[k] === false);
+  const missing = gross === undefined || gross < 0.001 || gross > 5000 ? 'Enter the gross weight.' : badDims ? 'Sides must be 0.1 to 1000 cm.' : !answered ? 'Answer all four checks.' : checks.PHOTO_REVIEWED && !photos.length ? 'Add a photo of the sealed box.' : failed.length && !note.trim() ? 'Say what is wrong with the box.' : null;
 
-  const checked = st.checks.filter(Boolean).length;
-  const allChecked = checked === st.checks.length;
-  const labelsOk = st.labels.every(Boolean);
-  const sealOk = /^SL-\d{6,}$/i.test(st.seal.trim());
-  const set = <K extends keyof typeof st>(k: K, v: (typeof st)[K]) => setSt(s => ({...s, [k]: v}));
-
-  const approve = async () => {
-    if (!allChecked) return toast.error('QC checklist incomplete', `${checked} of ${st.checks.length} checks done.`);
-    if (!st.seal.trim()) return toast.error('Seal number required', 'Enter or scan the seal number.');
-    if (st.status !== 'Pass') return toast.error('QC Status is Fail', 'Select “Pass (Approve Packing)” to approve.');
-    setBusy('approve');
-    try {
-      await repo.approveQc(st);
-      toast.success('Packing approved', `${data.header.order} is ready for dispatch.`);
-      router.push(PP.handover);
-    } catch (e) {
-      toast.error('Could not approve', (e as Error).message);
-      setBusy(null);
-    }
+  const submit = async () => {
+    if (missing || gross === undefined) return;
+    const r = await w.run(
+      k =>
+        repo.verifyBox(
+          v.shipment.id,
+          box.id,
+          {
+            expectedVersion: box.version,
+            grossKg: gross,
+            ...(dims[0] === undefined ? {} : {lengthCm: dims[0]}),
+            ...(dims[1] === undefined ? {} : {widthCm: dims[1]}),
+            ...(dims[2] === undefined ? {} : {heightCm: dims[2]}),
+            sealNo: f.seal.trim(),
+            checks: BOX_CHECKS.map(key => ({key, passed: checks[key] === true})),
+            photoKeys: photos.map(p => p.key),
+            ...(failed.length ? {issueNote: note.trim()} : {}),
+          },
+          {idempotencyKey: k},
+        ),
+      {success: failed.length ? `Box ${box.boxNo} marked with an issue` : `Box ${box.boxNo} verified`, onError: refused('Box not saved', reload)},
+    );
+    if (r) reload();
   };
-  const reject = async () => {
-    setBusy('reject');
-    await repo.rejectQc(st);
-    toast.info('Sent back for rework', `${data.header.order} returned to the packing station.`);
-    router.push(PP.station);
-  };
-  const saveNotes = async () => {
-    setBusy('save');
-    try {
-      await repo.saveQc(st);
-      toast.success('QC notes saved', `${data.header.order} · ${checked} of ${st.checks.length} checked.`);
-    } catch (e) {
-      toast.error('Could not save', (e as Error).message);
-    }
-    setBusy(null);
-  };
-
-  const headerTone = data.header.status === 'Approved' ? 'green' : data.header.status === 'Rejected' ? 'red' : 'amber';
 
   return (
     <div className="space-y-5">
-      <PickHeader crumb="Packing QC & Seal Verification" title="Packing QC & Seal Verification" subtitle="Review packed order for quality, packaging integrity, seal and label compliance before dispatch." noToday />
-      <PackStepper step={2} />
+      {box.status === 'ISSUE' ? <Notice tone="red">{box.issueNote ?? 'QC found a problem with this box.'} Fix it, then check the box again.</Notice> : null}
+      {box.status === 'VERIFIED' ? (
+        <Notice tone="green">
+          Verified {timeText(box.verifiedAt)}
+          {typeof box.verifiedBy === 'object' && box.verifiedBy?.name ? ` by ${box.verifiedBy.name}` : ''}.
+        </Notice>
+      ) : null}
 
-      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
-        <div className="min-w-0 space-y-5">
-          <section className="flex flex-wrap items-center gap-3 rounded-[20px] border border-line bg-surface p-4 shadow-card">
-            <span className="grid size-10 place-items-center rounded-xl border border-brand/30 bg-orange-soft text-brand">
-              <Box size={19} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <h2 className="text-[1.05rem] font-bold">QC Review: {data.header.order}</h2>
-              <p className="text-[0.78rem] text-ink-2">
-                {data.header.task} · Packed at {data.header.packedAt}
-              </p>
-            </div>
-            <PTag tone={headerTone}>{data.header.status}</PTag>
-          </section>
-
-          <div className="grid gap-5 md:grid-cols-2">
-            <PCard
-              title="QC Checklist"
-              icon={<ListChecks size={18} />}
-              action={
-                <PTag tone={allChecked ? 'green' : 'amber'}>
-                  {checked} of {st.checks.length} checked
-                </PTag>
-              }>
-              <ul className="divide-y divide-line">
-                {data.checklist.map((c, i) => (
-                  <li key={c} className="flex items-center gap-2 py-3">
-                    <PCheck checked={st.checks[i]} onChange={v => set('checks', st.checks.map((x, j) => (j === i ? v : x)))} className="flex-1 text-[0.86rem]">
-                      {c}
-                    </PCheck>
-                    <span title={c} className="text-ink-3">
-                      <Info size={14} />
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </PCard>
-
-            <div className="space-y-5">
-              <PCard title="Packaging Integrity" icon={<Box size={17} />} action={<PTag tone="green">Intact</PTag>}>
-                <ul className="-mt-1 space-y-2.5 text-[0.86rem]">
-                  {data.integrity.map(r => (
-                    <li key={r} className="flex items-center justify-between gap-3">
-                      <span className="text-ink-2">{r}</span>
-                      <PTag tone="green" check>
-                        OK
-                      </PTag>
-                    </li>
-                  ))}
-                </ul>
-              </PCard>
-
-              <PCard title="Seal Verification" icon={<ShieldCheck size={17} />} action={<PTag tone={sealOk ? 'green' : 'amber'}>{sealOk ? 'Verified' : 'Pending'}</PTag>}>
-                <label className="-mt-1 block text-[0.78rem] text-ink-2">
-                  Seal Number <span className="text-red">*</span>
-                  <span className="mt-1.5 flex gap-2">
-                    <input value={st.seal} onChange={e => set('seal', e.target.value.toUpperCase())} placeholder="SL-00000000" className="h-11 min-w-0 flex-1 rounded-xl border border-line bg-surface px-3 text-[0.9rem] font-semibold text-ink outline-none focus:border-brand" />
-                    <button
-                      type="button"
-                      aria-label="Scan seal QR"
-                      onClick={() => {
-                        set('seal', 'SL-78439261');
-                        toast.success('Seal scanned', 'SL-78439261');
-                      }}
-                      className="grid size-11 shrink-0 place-items-center rounded-xl border border-brand/40 bg-orange-soft text-brand hover:bg-orange-soft/70">
-                      <QrCode size={17} />
-                    </button>
-                  </span>
-                </label>
-              </PCard>
-
-              <PCard title="Label Confirmation" icon={<Tag size={17} />} action={<PTag tone={labelsOk ? 'green' : 'amber'}>{labelsOk ? 'Confirmed' : 'Pending'}</PTag>}>
-                <div className="-mt-1 grid grid-cols-3 gap-2">
-                  {data.labels.map((l, i) => (
-                    <PCheck key={l} checked={st.labels[i]} onChange={v => set('labels', st.labels.map((x, j) => (j === i ? v : x)))} className="items-center rounded-xl border border-line px-2.5 py-2 text-[0.76rem] leading-tight font-semibold">
-                      {l}
-                    </PCheck>
-                  ))}
-                </div>
-              </PCard>
-            </div>
-          </div>
-
-          <div className="grid gap-5 md:grid-cols-2">
-            <PCard title="Image Proof" note="(Packing, Seal & Label)" icon={<ImageIcon size={16} />} action={<span className="rounded-lg bg-muted px-2 py-1 text-[0.72rem] text-ink-2">{data.images.length} Images</span>}>
-              <div className="grid grid-cols-3 gap-2.5">
-                {data.images.map((img, i) => (
-                  <button key={img.label} type="button" onClick={() => setPreview(i)} className="group text-center" aria-label={`Preview ${img.label}`}>
-                    <span className="relative block aspect-[4/3] overflow-hidden rounded-xl border border-line">
-                      <Image src={img.src} alt={img.label} fill sizes="120px" className="object-cover transition group-hover:scale-105" />
-                      <span className="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-full bg-[#0b0d11]/55 text-white">
-                        <ZoomIn size={12} />
-                      </span>
-                    </span>
-                    <span className="mt-1.5 block text-[0.7rem] text-ink-2">{img.label}</span>
-                  </button>
-                ))}
-              </div>
-            </PCard>
-
-            <PCard title="Inspector Notes" icon={<SquarePen size={16} />}>
-              <textarea value={st.notes} onChange={e => set('notes', e.target.value.slice(0, MAX_NOTES))} rows={3} aria-label="Inspector notes" className="w-full resize-none rounded-xl border border-line bg-surface p-3 text-[0.86rem] leading-relaxed outline-none focus:border-brand" />
-              <p className="mt-1 text-right text-[0.72rem] text-ink-3">
-                {st.notes.length} / {MAX_NOTES}
-              </p>
-            </PCard>
-          </div>
-
-          <section className="flex flex-wrap items-center gap-3 rounded-[20px] border border-line bg-surface p-4 shadow-card">
-            <span className="flex items-center gap-2 pr-2 text-[0.92rem] font-bold">
-              <CircleCheck size={17} className="text-brand" /> QC Status <span className="text-red">*</span>
-            </span>
-            <div role="radiogroup" aria-label="QC Status" className="grid min-w-0 flex-1 gap-3 sm:grid-cols-2">
-              <StatusOpt on={st.status === 'Pass'} onClick={() => set('status', 'Pass')} icon={<Check size={15} className="text-green" />} label="Pass (Approve Packing)" />
-              <StatusOpt on={st.status === 'Fail'} onClick={() => set('status', 'Fail')} icon={<X size={15} className="text-red" />} label="Fail (Reject & Rework)" />
-            </div>
-          </section>
-
-          <div className="flex flex-wrap gap-3">
-            <button type="button" onClick={approve} disabled={!!busy} className={pbtn('orange', 'h-12 min-w-[12rem] flex-1 sm:flex-none')}>
-              {busy === 'approve' ? 'Approving…' : 'Approve Packing'} <Check size={16} />
-            </button>
-            <button type="button" onClick={reject} disabled={!!busy} className={pbtn('outline-orange', 'h-12 min-w-[12rem] flex-1 sm:flex-none')}>
-              Reject &amp; Rework <RotateCcw size={15} />
-            </button>
-            <button type="button" onClick={saveNotes} disabled={!!busy} className={pbtn('white', 'h-12 min-w-[12rem] flex-1 sm:flex-none')}>
-              {busy === 'save' ? 'Saving…' : 'Save QC Notes'} <Save size={15} />
-            </button>
-          </div>
-        </div>
-
-        <PCard title="Order Summary" icon={<FileText size={18} />} action={<PTag tone="green">Packed</PTag>}>
-          <dl className="space-y-3 text-[0.86rem]">
-            {data.summary.map(([k, v]) => (
-              <div key={k} className="flex items-start justify-between gap-3">
-                <dt className="text-ink-2">{k}</dt>
-                <dd className="text-right font-bold">{v}</dd>
-              </div>
-            ))}
-          </dl>
-          <div className="mt-5 border-t border-line pt-4">
-            <p className="mb-3 flex items-center gap-2 text-[0.92rem] font-bold">
-              <Box size={15} className="text-brand" /> Products ({data.products.length})
-            </p>
-            <div className="space-y-2.5">
-              {data.products.map(p => (
-                <div key={p.sku} className="flex items-center gap-3 rounded-xl border border-line bg-muted/40 p-2.5">
-                  <Thumb emoji={p.emoji} />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[0.84rem] leading-tight font-bold">{p.name}</p>
-                    <p className="mt-0.5 text-[0.72rem] text-ink-3">{p.sku}</p>
-                  </div>
-                  <span className="rounded-lg bg-orange-soft px-2.5 py-1 text-[0.74rem] leading-tight font-semibold text-brand">{p.qty}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </PCard>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <NumField label="Gross weight" value={f.gross} onChange={set('gross')} unit="kg" disabled={!editable} />
+        <label className="block min-w-0">
+          <span className="text-[0.78rem] font-semibold text-ink-2">Seal number</span>
+          <input value={f.seal} onChange={e => set('seal')(e.target.value)} maxLength={40} disabled={!editable} placeholder="Scan or type the seal" className={cn(inputCls, 'mt-1.5')} />
+        </label>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-3">
+        <NumField label="Length" value={f.l} onChange={set('l')} unit="cm" disabled={!editable} />
+        <NumField label="Width" value={f.w} onChange={set('w')} unit="cm" disabled={!editable} />
+        <NumField label="Height" value={f.h} onChange={set('h')} unit="cm" disabled={!editable} />
       </div>
 
-      <Modal open={preview !== null} onClose={() => setPreview(null)} label="Image proof preview" className="max-w-2xl">
-        {preview !== null ? (
-          <>
-            <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
-              <h2 className="font-bold">
-                {data.images[preview].label} <span className="text-[0.84rem] font-normal text-ink-2">· {data.header.order}</span>
-              </h2>
-              <ModalClose onClick={() => setPreview(null)} />
-            </div>
-            <div className="relative aspect-[16/10] bg-muted">
-              <Image src={data.images[preview].src} alt={data.images[preview].label} fill sizes="672px" className="object-contain" />
-            </div>
-            <div className="flex justify-center gap-2 p-3">
-              {data.images.map((img, i) => (
-                <button key={img.label} type="button" onClick={() => setPreview(i)} className={cn('relative h-12 w-16 overflow-hidden rounded-lg border-2', i === preview ? 'border-brand' : 'border-transparent')} aria-label={img.label}>
-                  <Image src={img.src} alt="" fill sizes="64px" className="object-cover" />
-                </button>
-              ))}
-            </div>
-          </>
-        ) : null}
-      </Modal>
+      <div>
+        <p className="mb-2 font-bold">Checklist</p>
+        <ul className="divide-y divide-line rounded-2xl border border-line">
+          {BOX_CHECKS.map(k => (
+            <li key={k} className="flex flex-wrap items-center gap-3 px-4 py-3">
+              <span className="min-w-0 flex-[1_1_180px] text-[0.9rem] font-medium">{name(k)}</span>
+              <span role="radiogroup" aria-label={name(k)} className="flex gap-2">
+                {([true, false] as const).map(pass => {
+                  const on = checks[k] === pass;
+                  return (
+                    <button key={String(pass)} type="button" role="radio" aria-checked={on} disabled={!editable} onClick={() => setChecks(c => ({...c, [k]: pass}))} className={cn('inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-[0.82rem] font-semibold transition disabled:opacity-60', on ? (pass ? 'border-green bg-green-soft text-[#128a5c] dark:text-green' : 'border-red bg-red-soft text-red') : 'border-line hover:border-brand/50')}>
+                      {pass ? <Check size={13} strokeWidth={3} /> : <X size={13} strokeWidth={3} />}
+                      {pass ? 'Pass' : 'Fail'}
+                    </button>
+                  );
+                })}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <div>
+        <p className="mb-2 flex items-center gap-2 font-bold">
+          <Camera size={16} className="text-brand" /> Photo proof
+        </p>
+        <EvidenceInput items={photos} onChange={setPhotos} title="Add photo of the sealed box" photoOnly disabled={!editable} />
+      </div>
+
+      {failed.length ? (
+        <label className="block">
+          <span className="text-[0.82rem] font-semibold text-ink-2">What is wrong?</span>
+          <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={300} disabled={!editable} className={cn(areaCls, 'mt-1.5')} />
+        </label>
+      ) : null}
+
+      {editable ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="min-w-0 flex-[1_1_180px] text-[0.84rem] text-ink-2">{missing ?? (failed.length ? 'The box will be held for repacking.' : 'Everything is filled in.')}</p>
+          <button type="button" disabled={!!missing || w.busy} onClick={() => void submit()} className={pbtn(failed.length ? 'outline-red' : 'orange', 'min-w-[170px]')}>
+            {w.busy ? 'Saving…' : failed.length ? 'Report issue' : box.status === 'VERIFIED' ? 'Verify again' : 'Pass this box'}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
 
-function StatusOpt({on, onClick, icon, label}: {on: boolean; onClick: () => void; icon: ReactNode; label: string}) {
+function Finish({v, reload}: {v: PackingView; reload: () => void}) {
+  const router = useRouter();
+  const can = useCan();
+  const w = useWrite();
+  const [note, setNote] = useState('');
+  const id = v.shipment.id;
+  if (v.shipment.status !== 'PACKING') return null;
+  const finish = async () => {
+    const r = await w.run(k => repo.complete(id, note.trim() ? {note: note.trim()} : {}, {idempotencyKey: k}), {success: 'Packing completed', onError: refused('Packing is not complete', reload)});
+    if (r) router.push(floorHref(PP.handover, {shipment: id}));
+  };
   return (
-    <button type="button" role="radio" aria-checked={on} onClick={onClick} className={cn('flex items-center gap-3 rounded-xl border px-4 py-3 text-left text-[0.88rem] font-semibold transition', on ? 'border-brand bg-orange-soft/50' : 'border-line hover:border-brand/50')}>
-      <span className={cn('grid size-4 shrink-0 place-items-center rounded-full border', on ? 'border-brand' : 'border-line-strong')}>{on ? <span className="size-2 rounded-full bg-brand" /> : null}</span>
-      {icon}
-      {label}
-    </button>
+    <PCard title="Finish packing" icon={<ShieldCheck size={17} />}>
+      {v.readiness.blockers.length ? (
+        <ul className="space-y-2 text-[0.86rem]">
+          {v.readiness.blockers.map(b => (
+            <li key={b} className="flex items-start gap-2.5">
+              <span className="mt-1.5 size-2 shrink-0 rounded-full bg-amber" />
+              <span className="min-w-0">{b}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-[0.86rem] text-ink-2">Every item is scanned and every box is verified.</p>
+      )}
+      <label className="mt-4 block">
+        <span className="text-[0.82rem] font-semibold text-ink-2">Inspector note (optional)</span>
+        <textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={300} className={cn(areaCls, 'mt-1.5')} />
+      </label>
+      {can('fulfilment.manage') ? (
+        <button type="button" disabled={!v.readiness.canComplete || v.shipment.holdActive || w.busy} onClick={() => void finish()} className={pbtn('orange', 'mt-3 w-full')}>
+          {w.busy ? 'Finishing…' : 'Complete packing'} <ArrowRight size={15} />
+        </button>
+      ) : null}
+      {!v.readiness.allScanned ? (
+        <Link href={floorHref(PP.station, {shipment: id})} className={pbtn('white', 'mt-2.5 w-full')}>
+          Scan the remaining items
+        </Link>
+      ) : null}
+    </PCard>
   );
+}
+
+function Qc({v, ids, reload}: {v: PackingView; ids: FloorIds; reload: () => void}) {
+  const [boxNo, setBoxNo] = useState<number | undefined>(undefined);
+  const box = v.packages.find(b => b.boxNo === boxNo) ?? v.packages.find(b => b.status !== 'VERIFIED') ?? v.packages[0];
+  return (
+    <div className="space-y-4">
+      <PackState v={v} ids={ids} screen="pack" />
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
+        <PCard
+          title="Packing QC and seal verification"
+          sub="Check every box before it leaves the station."
+          action={
+            <PTag tone={v.readiness.allVerified ? 'green' : 'orange'} check={v.readiness.allVerified}>
+              {nf(v.totals.verified)} of {nf(v.totals.packages)} verified
+            </PTag>
+          }>
+          {box ? (
+            <>
+              <BoxTabs boxes={v.packages} value={box.boxNo} onChange={setBoxNo} />
+              <div className="mt-5">
+                <BoxQc key={`${box.id}-${box.version}`} v={v} box={box} reload={reload} />
+              </div>
+            </>
+          ) : (
+            <>
+              <EmptyState title="No box to check" body="Choose and weigh the box first." />
+              <div className="flex justify-center pb-4">
+                <Link href={floorHref(PP.station, {shipment: v.shipment.id})} className={pbtn('orange')}>
+                  Choose a box <ArrowRight size={15} />
+                </Link>
+              </div>
+            </>
+          )}
+        </PCard>
+        <div className="min-w-0 space-y-4">
+          {box ? (
+            <PCard title="Box label">
+              <p className="text-[1.15rem] font-bold tracking-tight [overflow-wrap:anywhere]">{box.code ?? `Box ${box.boxNo}`}</p>
+              <KV
+                className="mt-1"
+                rows={[
+                  ['Box type', box.material?.name ?? label(box.packageType)],
+                  ['Seal', box.sealNo ?? '—'],
+                  ['Expected weight', box.expectedGrossKg === null ? '—' : `${nf(box.expectedGrossKg, 2)} kg`],
+                  ['Temperature', box.tempMinC === null || box.tempMaxC === null ? '—' : `${nf(box.tempMinC, 1)} to ${nf(box.tempMaxC, 1)} °C`],
+                  ['Photos', nf(box.photoKeys.length)],
+                ]}
+              />
+            </PCard>
+          ) : null}
+          <Finish v={v} reload={reload} />
+          <PackSummary v={v} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function QcScreen({ids}: {ids: FloorIds}) {
+  const pack = usePacking(ids);
+  return (
+    <div className="space-y-5">
+      <PickHeader crumb="Packing QC" title="Packing QC & Seal Verification" subtitle="Weight, seal, contents and photo proof of every box." noToday />
+      <PackSteps step={2} ids={ids} />
+      <Gate s={pack} has={!!(ids.task || ids.shipment)} chooser={<ShipmentPicker stage="packing" title="Choose a shipment to check" empty="No shipment is being packed" />}>
+        {v => <Qc v={v} ids={ids} reload={pack.retry} />}
+      </Gate>
+    </div>
+  );
+}
+
+export default function PackingQcPage() {
+  return <WithIds>{ids => <QcScreen ids={ids} />}</WithIds>;
 }

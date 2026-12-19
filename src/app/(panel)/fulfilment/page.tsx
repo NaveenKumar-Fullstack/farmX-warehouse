@@ -4,12 +4,14 @@ import Link from 'next/link';
 import {useRouter} from 'next/navigation';
 import {useState, type ReactNode} from 'react';
 import {AlertTriangle, ArrowRight, Box, CalendarDays, ChevronRight, ClipboardList, Clock, CreditCard, Database, Filter, Gauge, Package, PieChart, RefreshCw, TrendingUp, Truck, User, Warehouse, Zap} from 'lucide-react';
+import {ASSETS} from '@/constants/assets';
 import {useLoad} from '@/api/useOp';
 import {Block, DeltaText, label, minutesText, money, nf, pctText, timeText, useDashScope} from '@/components/dashboard/useDash';
 import {flowHref, shipmentHref, StageTag} from '@/components/fulfilment/FlowKit';
 import {CountTabs, RangeSelect, useList} from '@/components/fulfilment/FlowScreens';
 import {MiniSelect, orangeBtn} from '@/components/refill/RefillKit';
 import {ColorDonut} from '@/components/charts';
+import {CardLink, rowLink} from '@/components/ui/CardLink';
 import {ComingSoon} from '@/components/ui/ApiStates';
 import {cn} from '@/lib/hooks';
 import {fulfilmentFlowRepository as repo} from '@/repositories/fulfilment-flow.repository';
@@ -26,6 +28,8 @@ const OPS_TABS = [
 ] as const;
 type OpsTab = (typeof OPS_TABS)[number]['key'];
 const COUNT_KEY = {priority: 'priority', high_value: 'highValue', delayed: 'delayed', all: 'all'} as const;
+/** Where each stage of the order funnel is worked on. */
+const STAGE_PAGE: Record<string, string> = {NEW: '/fulfilment/new', ALLOCATED: '/fulfilment/tasks', PICKING: '/pick-pack/queue', PACKING: '/pick-pack/packing', READY: '/dispatch/ready', DISPATCHED: '/fulfilment/dispatched', DELIVERED: '/fulfilment/delivered', FULFILLED: '/fulfilment/delivered'};
 const small = 'text-[0.68rem]';
 
 function Card({title, note, icon, action, children, className}: {title: string; note?: string; icon: ReactNode; action?: ReactNode; children: ReactNode; className?: string}) {
@@ -102,7 +106,7 @@ export default function FulfilmentOperationsPage() {
       {/* Hero */}
       <section className="relative overflow-hidden rounded-[20px] border border-line bg-surface p-5 shadow-card">
         <div className="pointer-events-none absolute inset-y-0 right-0 hidden w-[42%] [mask-image:linear-gradient(90deg,transparent,#000_45%)] md:block">
-          <Image src="/Forklift with Pallets (3).png" alt="" fill sizes="520px" priority className="object-cover" />
+          <Image src={ASSETS.warehouse.src} alt="" fill sizes="520px" priority className="object-contain object-right-bottom" />
         </div>
         <div className="relative space-y-3">
           <div className="flex flex-wrap gap-2.5 text-[0.82rem]">
@@ -153,24 +157,24 @@ export default function FulfilmentOperationsPage() {
         {k => (
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
             {[
-              {label: 'Orders received', value: nf(k.ordersReceived.today), hint: <DeltaText pct={k.ordersReceived.change} className={small} />, icon: Box},
-              {label: 'Dispatched', value: nf(k.dispatched.today), hint: <DeltaText pct={k.dispatched.change} className={small} />, icon: Truck},
-              {label: 'On-time dispatch', value: pctText(k.onTimeDispatchPct.today), hint: <DeltaText pct={k.onTimeDispatchPct.change} className={small} />, icon: Clock},
-              {label: 'Avg cycle (7 days)', value: minutesText(k.avgCycleMinutes.last7Days), hint: <DeltaText pct={k.avgCycleMinutes.change} vs="previous 7 days" className={small} />, icon: Gauge},
-              {label: 'Open exceptions', value: nf(k.openExceptions.now), hint: `${nf(k.openExceptions.openedToday)} opened today`, icon: AlertTriangle},
-              {label: 'On hold', value: nf(strip.data?.onHold), hint: 'Held shipments', icon: ClipboardList},
-              {label: 'Active pick tasks', value: nf(strip.data?.activePickTasks), hint: 'In progress', icon: Package},
+              {label: 'Orders received', value: nf(k.ordersReceived.today), hint: <DeltaText pct={k.ordersReceived.change} className={small} />, icon: Box, href: flowHref('new')},
+              {label: 'Dispatched', value: nf(k.dispatched.today), hint: <DeltaText pct={k.dispatched.change} className={small} />, icon: Truck, href: flowHref('dispatched')},
+              {label: 'On-time dispatch', value: pctText(k.onTimeDispatchPct.today), hint: <DeltaText pct={k.onTimeDispatchPct.change} className={small} />, icon: Clock, href: flowHref('processing')},
+              {label: 'Avg cycle (7 days)', value: minutesText(k.avgCycleMinutes.last7Days), hint: <DeltaText pct={k.avgCycleMinutes.change} vs="previous 7 days" className={small} />, icon: Gauge, href: flowHref('processing')},
+              {label: 'Open exceptions', value: nf(k.openExceptions.now), hint: `${nf(k.openExceptions.openedToday)} opened today`, icon: AlertTriangle, href: flowHref('exceptions')},
+              {label: 'On hold', value: nf(strip.data?.onHold), hint: 'Held shipments', icon: ClipboardList, href: flowHref('holds')},
+              {label: 'Active pick tasks', value: nf(strip.data?.activePickTasks), hint: 'In progress', icon: Package, href: '/pick-pack/queue'},
             ].map(t => (
-              <div key={t.label} className="flex min-w-0 gap-2.5 rounded-[16px] border border-line bg-surface p-3.5 shadow-card">
+              <CardLink key={t.label} href={t.href} className="flex min-w-0 gap-2.5 rounded-[16px] border border-line bg-surface p-3.5 shadow-card">
                 <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-orange-soft text-brand">
                   <t.icon size={15} />
                 </span>
                 <div className="min-w-0">
-                  <p className="truncate text-[0.76rem] text-ink-2">{t.label}</p>
+                  <p className="text-[0.76rem] leading-tight text-ink-2">{t.label}</p>
                   <p className="text-[1.35rem] leading-tight font-bold">{t.value}</p>
                   <div className="text-[0.68rem] text-ink-3">{t.hint}</div>
                 </div>
-              </div>
+              </CardLink>
             ))}
           </div>
         )}
@@ -185,7 +189,8 @@ export default function FulfilmentOperationsPage() {
                 {d.buckets
                   .filter(b => b.key !== 'EXCEPTIONS')
                   .map((b, i) => (
-                    <li key={b.key} className="flex items-center gap-3">
+                    <li key={b.key}>
+                      <Link href={STAGE_PAGE[b.key] ?? '/fulfilment/processing'} className={cn(rowLink, 'flex items-center gap-3')}>
                       <span className="flex w-[118px] shrink-0 justify-center">
                         <span className="block truncate rounded-sm py-1.5 text-center text-[0.68rem] font-semibold" style={{width: `${100 - i * 8}%`, background: FUNNEL[i], color: i < 3 ? '#fff' : 'var(--ink)'}}>
                           {b.label}
@@ -193,6 +198,7 @@ export default function FulfilmentOperationsPage() {
                       </span>
                       <span className="text-[0.84rem] font-semibold">{nf(b.count)}</span>
                       <span className="text-[0.66rem] text-ink-3">({pctText(b.pct)})</span>
+                      </Link>
                     </li>
                   ))}
               </ul>

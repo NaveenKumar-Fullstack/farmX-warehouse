@@ -75,6 +75,11 @@ export interface CountLine {
   countedQty: number | null;
   recountQty: number | null;
 }
+/** GET …/lines and PUT …/progress. */
+export interface CountSheet {
+  count: Pick<CountDetail, 'id' | 'countNo' | 'status' | 'blind'> & {systemQtyHidden: boolean};
+  lines: CountLine[];
+}
 export type Tier = {tier: number; permission: string; label: string};
 export interface VarianceLine extends CountLine {
   counted: number | null;
@@ -138,8 +143,16 @@ export const countRepository = {
   /** `page` with total; COMPLETED / CANCELLED need from + to (IST days, ≤ 92). */
   list: (f: CountFilter, page: number, limit: number, o: Sig = {}): Promise<Page<CountTask>> => op('GET /v1/wms/counts').page<CountTask>({query: {...q(f), page, limit}, signal: o.signal}),
   get: (id: string, o: Sig = {}) => op('GET /v1/wms/counts/{id}').call<CountDetail>({params: {id}, signal: o.signal}),
-  lines: (id: string, o: Sig = {}) => op('GET /v1/wms/counts/{id}/lines').call<CountLine[]>({params: {id}, signal: o.signal}),
-  variance: (id: string, o: Sig = {}) => op('GET /v1/wms/counts/{id}/variance').call<Variance>({params: {id}, signal: o.signal}),
+  /** The server wraps the lines with a short count header; the screens only need the lines. */
+  lines: async (id: string, o: Sig = {}) => (await op('GET /v1/wms/counts/{id}/lines').call<CountSheet>({params: {id}, signal: o.signal})).lines,
+  /** The variance answer carries only a short count header, so the full count is read with it. */
+  variance: async (id: string, o: Sig = {}): Promise<Variance> => {
+    const [count, v] = await Promise.all([
+      op('GET /v1/wms/counts/{id}').call<CountDetail>({params: {id}, signal: o.signal}),
+      op('GET /v1/wms/counts/{id}/variance').call<Omit<Variance, 'count'> & {count: Partial<CountDetail>}>({params: {id}, signal: o.signal}),
+    ]);
+    return {...v, count: {...count, ...v.count}};
+  },
   freezePreview: (f: {countId?: string; warehouseId?: string; binIds?: string[]}, o: Sig = {}) => op('GET /v1/wms/counts/freeze-preview').call<FreezePreview>({query: q(f), signal: o.signal}),
   settings: (warehouseId?: string, o: Sig = {}) => op('GET /v1/wms/counts/settings').call<CountSettings>({query: wh(warehouseId), signal: o.signal}),
   schedules: (warehouseId: string | undefined, month?: string, o: Sig = {}) => op('GET /v1/wms/counts/schedules').call<Schedule[]>({query: q({warehouseId, month}), signal: o.signal}),
@@ -151,7 +164,7 @@ export const countRepository = {
   cancel: (id: string, reason: string, idempotencyKey: string) => op('POST /v1/wms/counts/{id}/cancel').call<CountDetail>({params: {id}, body: {reason}, idempotencyKey}),
   pause: (id: string, reason: string, idempotencyKey: string) => op('POST /v1/wms/counts/{id}/pause').call<CountDetail>({params: {id}, body: {reason}, idempotencyKey}),
   resume: (id: string, idempotencyKey: string) => op('POST /v1/wms/counts/{id}/resume').call<CountDetail>({params: {id}, body: {}, idempotencyKey}),
-  progress: (id: string, lines: {lineId: string; countedQty: number}[], idempotencyKey: string) => op('PUT /v1/wms/counts/{id}/progress').call<CountDetail>({params: {id}, body: {lines}, idempotencyKey}),
+  progress: (id: string, lines: {lineId: string; countedQty: number}[], idempotencyKey: string) => op('PUT /v1/wms/counts/{id}/progress').call<CountSheet>({params: {id}, body: {lines}, idempotencyKey}),
   submit: (id: string, body: {lines: SubmitLine[]; unexpected?: {binId: string; code: string; qty: number}[]; remarks?: string}, idempotencyKey: string) =>
     op('POST /v1/wms/counts/{id}/submit').call<CountDetail>({params: {id}, body, idempotencyKey}),
   recount: (id: string, body: {counterId: string; lineIds?: string[]; remarks?: string}, idempotencyKey: string) => op('POST /v1/wms/counts/{id}/recount').call<CountDetail>({params: {id}, body, idempotencyKey}),

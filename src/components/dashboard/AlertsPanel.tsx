@@ -7,6 +7,7 @@ import {saveFile} from '@/api/download';
 import {errorMessage} from '@/api/errors';
 import {useLoad} from '@/api/useOp';
 import {cn} from '@/lib/hooks';
+import {panelLink} from '@/lib/panelLink';
 import {ALERT_TYPES, dashboardRepository as R, type AlertFilter, type AlertSeverity, type AlertType, type WmsAlert} from '@/repositories/dashboard.repository';
 import {toast} from '@/store';
 import {useCan} from '@/store/shell';
@@ -183,7 +184,7 @@ export function AlertsPanel({types, title = 'Operational Alerts', severity: init
                 </FBtn>
               ) : null}
               {open.action?.deepLink ? (
-                <Link href={open.action.deepLink} className="flex h-12 items-center justify-center rounded-xl border border-line bg-surface text-[1.07rem] font-semibold hover:border-line-strong">
+                <Link href={panelLink(open.action.deepLink)} className="flex h-12 items-center justify-center rounded-xl border border-line bg-surface text-[1.07rem] font-semibold hover:border-line-strong">
                   {open.action.label}
                 </Link>
               ) : null}

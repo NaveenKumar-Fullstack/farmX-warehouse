@@ -5,6 +5,7 @@ import {useEffect, useState, type ReactNode} from 'react';
 import {ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, BarChart3, Boxes, CalendarDays, ChevronDown, CircleCheck, Clock3, Download, FileText, Hourglass, LayoutGrid, MoreHorizontal, Package, PieChart, RefreshCw, Rocket, Scale, ScanLine, Search, ShieldCheck, Trash2, TriangleAlert, Truck, User, Waypoints} from 'lucide-react';
 import {saveFile} from '@/api/download';
 import {errorMessage} from '@/api/errors';
+import {ASSETS} from '@/constants/assets';
 import {useLoad} from '@/api/useOp';
 import {ColorDonut} from '@/components/charts';
 import {Block, DeltaText, label, nf, pctText, timeText, useDashScope} from '@/components/dashboard/useDash';
@@ -237,7 +238,7 @@ export default function StockOverviewPage() {
       {/* Hero */}
       <section className="relative overflow-hidden rounded-[20px] border border-line bg-[linear-gradient(100deg,var(--hero-from),var(--surface)_55%)] p-5 shadow-card sm:p-6">
         <div className="pointer-events-none absolute inset-y-0 right-0 hidden w-[46%] [mask-image:linear-gradient(90deg,transparent,#000_40%)] md:block">
-          <Image src="/Forklift with Pallets (3).png" alt="" fill sizes="720px" className="object-cover" priority />
+          <Image src={ASSETS.warehouse.src} alt="" fill sizes="720px" className="object-contain object-right-bottom" priority />
         </div>
         <div className="relative max-w-[640px] space-y-3">
           <span className="inline-flex items-center gap-2 rounded-full border border-line bg-surface px-3 py-1.5 text-[0.8rem] text-ink-2">
@@ -377,9 +378,9 @@ export default function StockOverviewPage() {
             {c => {
               const parts = [...c.segments.map(sg => ({label: sg.name, value: sg.sharePct})), ...(c.others ? [{label: 'Others', value: c.others.sharePct}] : [])].map((p, i) => ({...p, color: PALETTE[i % PALETTE.length]!}));
               return (
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-3">
                   <ColorDonut parts={parts} center={nf(c.total)} sub="packs" size={112} thickness={14} />
-                  <ul className="flex-1 space-y-2 text-[0.8rem]">
+                  <ul className="min-w-0 flex-1 space-y-2 text-[0.8rem]">
                     {parts.map(p => (
                       <li key={p.label} className="flex items-center gap-2">
                         <span className="size-2 rounded-full" style={{background: p.color}} />

@@ -3,6 +3,7 @@ import Link from 'next/link';
 import {usePathname} from 'next/navigation';
 import type {ReactNode} from 'react';
 import {STOCK_TABS} from '@/constants/nav';
+import {CardLink} from '@/components/ui/CardLink';
 import {cn, fmt} from '@/lib/hooks';
 
 /** Breadcrumb + title (+ code badge) + subtitle + action, as on the W4.0x screens. */
@@ -57,15 +58,15 @@ export function StockTabs() {
 export const STAT_COLOR = {green: '#0f8a5f', blue: '#2563eb', orange: '#ea6a0c', red: '#dc2626', ink: 'var(--ink)'} as const;
 
 /** "On-hand stock 887 · Total physical packs" tile. */
-export function StatTile({label, value, hint, color = 'ink'}: {label: string; value: ReactNode; hint: string; color?: keyof typeof STAT_COLOR}) {
+export function StatTile({label, value, hint, color = 'ink', href}: {label: string; value: ReactNode; hint: string; href?: string; color?: keyof typeof STAT_COLOR}) {
   return (
-    <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
+    <CardLink href={href} className="block rounded-xl border border-line bg-surface p-4 shadow-card">
       <p className="text-[0.84rem] text-ink-2">{label}</p>
       <p className="mt-1 text-[1.75rem] leading-tight font-bold tracking-tight" style={{color: STAT_COLOR[color]}}>
         {typeof value === 'number' ? fmt(value) : value}
       </p>
       <p className="text-[0.78rem] text-ink-3">{hint}</p>
-    </div>
+    </CardLink>
   );
 }
 

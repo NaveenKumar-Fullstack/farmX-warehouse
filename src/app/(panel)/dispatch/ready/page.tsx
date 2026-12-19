@@ -1,296 +1,183 @@
 'use client';
-import Image from 'next/image';
-import Link from 'next/link';
-import {useMemo, useState, type ReactNode} from 'react';
-import {ArrowDown, ArrowRight, ArrowUp, BarChart3, Box, CalendarDays, CircleCheck, Clock, Filter, History, MapPin, Package, PieChart, Search, Truck} from 'lucide-react';
-import {PCheck, PickSelect, PTag, Thumb} from '@/components/pickpack/PickKit';
-import {DHeader, DR} from '@/components/dispatch/DispatchKit';
+import {useRouter} from 'next/navigation';
+import {useState} from 'react';
+import {ArrowRight, Box, CheckCircle2, ClipboardCheck, FileCheck2, MapPin, RotateCcw, Truck, X} from 'lucide-react';
+import {useLoad} from '@/api/useOp';
+import {Block, nf, pctText} from '@/components/dashboard/useDash';
+import {DHeader, DR, FlowStepper} from '@/components/dispatch/DispatchKit';
 import {OrderDetailsModal} from '@/components/dispatch/OrderDetailsModal';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {ASSETS} from '@/constants/assets';
-import {cn, useResource} from '@/lib/hooks';
-import {dispatchOpsRepository as repo, type ReadyData} from '@/repositories/dispatch-ops.repository';
-import type {Priority, ReadyKpi, ReadyOrder} from '@/mocks/dispatch-ops.mock';
+import {BOARD_EMPTY, BOARD_TABS, BoardTable} from '@/components/dispatch/plan/Board';
+import {ctl, kg, SearchBox, Segments, useWh} from '@/components/dispatch/plan/PlanKit';
+import {PCard, pbtn} from '@/components/pickpack/PickKit';
+import {ApiErrorState, EmptyState, Pager, Skeleton} from '@/components/ui/ApiStates';
+import {cn} from '@/lib/hooks';
+import {dispatchOpsRepository as repo, type BoardRow, type BoardTab, type ShipmentPriority} from '@/repositories/dispatch-ops.repository';
+import {CHANNELS} from '@/repositories/fulfilment-flow.types';
+import {useCan} from '@/store/shell';
+
+const CHANNEL_LABEL: Record<(typeof CHANNELS)[number], string> = {APP: 'App', WEB: 'Web', ASSISTED: 'Assisted'};
+/** POST /dispatch/trips takes up to 100 shipments. */
+const MAX = 100;
 
 export default function ReadyForDispatchPage() {
-  const {status, data, error, retry} = useResource(repo.ready);
-  if (status === 'error') return <ErrorState error={error} onRetry={retry} />;
-  if (!data) return <PageSkeleton />;
-  return <ReadyList data={data} />;
+  const warehouseId = useWh();
+  return <Ready key={warehouseId ?? 'all'} warehouseId={warehouseId} />;
 }
 
-const KPI_ICON: Record<ReadyKpi['icon'], ReactNode> = {
-  box: <Box size={18} />,
-  pack: <Package size={18} />,
-  truck: <Truck size={18} />,
-  clock: <Clock size={18} />,
-  check: <CircleCheck size={18} />,
-};
-const PRIORITY_TONE: Record<Priority, 'red' | 'amber' | 'green'> = {High: 'red', Medium: 'amber', Low: 'green'};
-type Chip = 'all' | 'high' | 'urgent';
-
-function Donut({segments, size, stroke, children}: {segments: {value: number; color: string}[]; size: number; stroke: number; children: ReactNode}) {
-  const r = (size - stroke) / 2;
-  const c = 2 * Math.PI * r;
-  let acc = 0;
-  return (
-    <div className="relative shrink-0" style={{width: size, height: size}}>
-      <svg viewBox={`0 0 ${size} ${size}`} className="-rotate-90" aria-hidden>
-        {segments.map((s, i) => {
-          const len = (s.value / 100) * c;
-          const el = <circle key={i} cx={size / 2} cy={size / 2} r={r} fill="none" stroke={s.color} strokeWidth={stroke} strokeDasharray={`${Math.max(len - 1, 0)} ${c - len + 1}`} strokeDashoffset={-acc} />;
-          acc += len;
-          return el;
-        })}
-      </svg>
-      <div className="absolute inset-0 grid place-items-center text-center">{children}</div>
-    </div>
-  );
-}
-
-const inVehicleBand = (band: string, pallets: number) => (band.startsWith('Up to') ? pallets <= 5 : band.startsWith('6') ? pallets >= 6 && pallets <= 8 : band.startsWith('9') ? pallets >= 9 : true);
-
-function ReadyList({data}: {data: ReadyData}) {
-  const f = data.filters;
-  const [date, setDate] = useState(f.dates[0]);
+function Ready({warehouseId}: {warehouseId?: string}) {
+  const router = useRouter();
+  const can = useCan();
+  const [tab, setTab] = useState<BoardTab>('ready');
   const [q, setQ] = useState('');
-  const [zone, setZone] = useState(f.zones[0]);
-  const [prio, setPrio] = useState(f.priorities[0]);
-  const [veh, setVeh] = useState(f.vehicle[0]);
-  const [chip, setChip] = useState<Chip>('all');
-  const [sel, setSel] = useState<string[]>(data.orders.length ? [data.orders[0].id] : []);
+  const [zone, setZone] = useState('');
+  const [priority, setPriority] = useState<ShipmentPriority | ''>('');
+  const [channel, setChannel] = useState('');
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [picked, setPicked] = useState<Map<string, BoardRow>>(new Map());
   const [open, setOpen] = useState<string | null>(null);
+  const filter = {warehouseId, zone, priority: priority || undefined, channel};
+  const list = useLoad(s => repo.board(tab, {...filter, q}, {page, limit}, s), [warehouseId, tab, q, zone, priority, channel, page, limit]);
+  const kpis = useLoad(s => repo.kpis(filter, s), [warehouseId, zone, priority, channel]);
 
-  const rows = useMemo(() => {
-    const term = q.trim().toLowerCase();
-    return data.orders.filter(
-      o =>
-        (!term || o.id.toLowerCase().includes(term) || o.customer.toLowerCase().includes(term) || o.items.some(i => i.name.toLowerCase().includes(term))) &&
-        (zone === f.zones[0] || o.zone === zone) &&
-        (prio === f.priorities[0] || o.priority === prio) &&
-        (veh === f.vehicle[0] || inVehicleBand(veh, o.pallets)) &&
-        (chip === 'all' || (chip === 'high' ? o.priority === 'High' : o.urgent)),
-    );
-  }, [data.orders, q, zone, prio, veh, chip, f]);
-  const allOn = rows.length > 0 && rows.every(r => sel.includes(r.id));
-  const toggle = (id: string, on: boolean) => setSel(s => (on ? [...s, id] : s.filter(x => x !== id)));
-
-  const tabs = [
-    {label: `Ready for Dispatch (${data.counts.ready})`, icon: <Truck size={16} />, href: null},
-    {label: 'Dispatch Batches', icon: <Package size={16} />, href: DR.logistics},
-    {label: 'Live Deliveries', icon: <MapPin size={16} />, href: DR.tracking},
-    {label: 'Delivery History', icon: <History size={16} />, href: DR.pod},
-  ];
-  const chips: {id: Chip; label: string; cls: string; on: string}[] = [
-    {id: 'all', label: `All Orders (${data.counts.ready})`, cls: 'border-brand/40 bg-orange-soft text-brand', on: 'ring-2 ring-brand/40'},
-    {id: 'high', label: `High (${data.counts.high})`, cls: 'border-red/30 bg-red-soft text-red', on: 'ring-2 ring-red/40'},
-    {id: 'urgent', label: `Urgent (${data.counts.urgent})`, cls: 'border-[#f6c56b] bg-[#fff6e0] text-[#b4570d]', on: 'ring-2 ring-[#f6c56b]'},
-  ];
+  const go = (f: () => void) => {
+    f();
+    setPage(1);
+  };
+  const rows = [...picked.values()];
+  const site = rows[0]?.warehouseId;
+  const block = (r: BoardRow) => (r.holdActive ? 'The order is on hold' : site && r.warehouseId !== site ? 'Belongs to another warehouse than the shipments already selected' : rows.length >= MAX ? `Up to ${MAX} shipments on one trip` : null);
+  const toggle = (r: BoardRow) =>
+    setPicked(m => {
+      const next = new Map(m);
+      if (!next.delete(r.shipmentId)) next.set(r.shipmentId, r);
+      return next;
+    });
+  const canPlan = can('logistics.dispatch_assign');
+  const filtered = !!(q || zone || priority || channel);
 
   return (
     <div className="space-y-5">
       <DHeader
-        home={false}
         crumbs={[{label: 'Dispatch & Delivery', href: DR.dashboard}, {label: 'Ready for Dispatch'}]}
-        title="07.02 Ready for Dispatch – Orders List"
-        subtitle="Orders that are packed, verified, and ready to be loaded for delivery."
+        title="Ready for Dispatch"
+        subtitle="Choose packed shipments and put them on a vehicle."
         right={
-          <span className="relative inline-flex items-center">
-            <CalendarDays size={16} className="pointer-events-none absolute left-4 z-10 text-ink-2" />
-            <PickSelect label="Dispatch date" value={date} options={f.dates} onChange={setDate} className="w-[218px] [&_select]:h-12 [&_select]:rounded-2xl [&_select]:pl-11 [&_select]:text-[0.92rem]" />
-          </span>
+          <div className="no-scrollbar max-w-full overflow-x-auto">
+            <FlowStepper active={0} />
+          </div>
         }
       />
-
-      <nav aria-label="Dispatch views" className="no-scrollbar flex w-fit max-w-full gap-1 overflow-x-auto rounded-2xl border border-line bg-surface p-1.5 shadow-card">
-        {tabs.map(t =>
-          t.href ? (
-            <Link key={t.label} href={t.href} className="inline-flex shrink-0 items-center gap-2 rounded-xl px-5 py-2.5 text-[0.88rem] text-ink-2 hover:text-ink">
-              {t.icon} {t.label}
-            </Link>
-          ) : (
-            <span key={t.label} aria-current="page" className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-[linear-gradient(180deg,#ff7a2f,#ff5a14)] px-5 py-2.5 text-[0.88rem] font-semibold text-white shadow-[0_8px_18px_-10px_#ff5a14]">
-              {t.icon} {t.label}
-            </span>
-          ),
+      <Block s={kpis} h="h-24">
+        {k => (
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {[
+              {t: 'Ready to dispatch', v: nf(k.readyToDispatch), sub: `${k.redelivery} re-deliveries`, icon: <Box size={18} />, cls: 'bg-orange-soft text-brand'},
+              {t: 'Already planned', v: pctText(k.planCoveragePct), sub: `${k.vehiclesScheduled} trips waiting to leave`, icon: <ClipboardCheck size={18} />, cls: 'bg-purple-soft text-purple'},
+              {t: 'In transit', v: nf(k.shipmentsInTransit), sub: `${k.tripsInTransit} trips on the road`, icon: <MapPin size={18} />, cls: 'bg-blue-soft text-blue'},
+              {t: 'Delivered today', v: nf(k.delivered), sub: `${k.delta.previous.delivered} yesterday`, icon: <CheckCircle2 size={18} />, cls: 'bg-green-soft text-green'},
+            ].map(c => (
+              <div key={c.t} className="flex min-w-0 items-center gap-3 rounded-[18px] border border-line bg-surface p-4 shadow-card">
+                <span className={cn('hidden size-11 shrink-0 place-items-center rounded-xl sm:grid', c.cls)}>{c.icon}</span>
+                <div className="min-w-0">
+                  <p className="text-[0.8rem] text-ink-2">{c.t}</p>
+                  <p className="text-[1.35rem] leading-tight font-bold">{c.v}</p>
+                  <p className="text-[0.74rem] text-ink-3">{c.sub}</p>
+                </div>
+              </div>
+            ))}
+          </div>
         )}
-      </nav>
+      </Block>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-        {data.kpis.map(k => (
-          <section key={k.label} className="flex min-w-0 items-center gap-3 rounded-[18px] border border-line bg-surface px-4 py-4 shadow-card">
-            <span className="grid size-10 shrink-0 place-items-center rounded-full bg-muted text-ink-2">{KPI_ICON[k.icon]}</span>
-            <div className="min-w-0">
-              <p className="truncate text-[0.76rem] text-ink-2">{k.label}</p>
-              <p className="mt-0.5 flex items-baseline gap-1.5">
-                <span className="text-[1.5rem] leading-none font-bold">{k.value}</span>
-                <span className={cn('inline-flex items-center text-[0.72rem] font-semibold', k.good ? 'text-green' : 'text-red')}>
-                  {k.up ? <ArrowUp size={11} /> : <ArrowDown size={11} />}
-                  {k.delta}
-                </span>
-              </p>
+      <PCard>
+        <div className="flex flex-wrap items-center gap-3">
+          <Segments name="Dispatch board" tabs={BOARD_TABS} value={tab} onChange={t => go(() => setTab(t))} />
+          <SearchBox key={`q-${q}`} value={q} onChange={v => go(() => setQ(v))} placeholder="Order, shipment or customer" className="w-full md:ml-auto md:w-72" />
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <SearchBox key={`z-${zone}`} value={zone} onChange={v => go(() => setZone(v))} placeholder="District" className="w-full sm:w-48" />
+          <select aria-label="Priority" value={priority} onChange={e => go(() => setPriority(e.target.value as ShipmentPriority | ''))} className={cn(ctl, 'sm:w-44')}>
+            <option value="">All priorities</option>
+            <option value="PRIORITY">Priority</option>
+            <option value="STANDARD">Standard</option>
+          </select>
+          <select aria-label="Channel" value={channel} onChange={e => go(() => setChannel(e.target.value))} className={cn(ctl, 'sm:w-44')}>
+            <option value="">All channels</option>
+            {CHANNELS.map(c => (
+              <option key={c} value={c}>
+                {CHANNEL_LABEL[c]}
+              </option>
+            ))}
+          </select>
+          {filtered ? (
+            <button
+              type="button"
+              onClick={() =>
+                go(() => {
+                  setQ('');
+                  setZone('');
+                  setPriority('');
+                  setChannel('');
+                })
+              }
+              className="inline-flex items-center gap-1.5 text-[0.84rem] font-semibold text-brand hover:underline">
+              <RotateCcw size={14} /> Clear filters
+            </button>
+          ) : null}
+        </div>
+
+        <div className="mt-4">
+          {list.status === 'error' ? (
+            <ApiErrorState error={list.error} onRetry={list.retry} className="shadow-none" />
+          ) : !list.data ? (
+            <Skeleton className="h-72" />
+          ) : list.data.items.length === 0 ? (
+            <EmptyState title={filtered ? 'Nothing matches these filters' : 'No shipments here'} body={filtered ? 'Change or clear the filters. The district must be the full name.' : BOARD_EMPTY[tab]} />
+          ) : (
+            <>
+              <BoardTable rows={list.data.items} tab={tab} onOpen={setOpen} dim={list.status === 'loading'} pick={tab === 'ready' && canPlan ? {ids: new Set(picked.keys()), toggle, block} : undefined} />
+              <Pager meta={list.data.meta} page={page} limit={limit} onPage={setPage} onLimit={n => go(() => setLimit(n))} loading={list.status === 'loading'} rowsShown={list.data.items.length} />
+            </>
+          )}
+        </div>
+      </PCard>
+
+      <PCard title="Document readiness" icon={<FileCheck2 size={17} />} sub="Over the ready and planned shipments of the current filters.">
+        <Block s={kpis} h="h-20">
+          {k => (
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              {k.documents.map(d => (
+                <div key={d.key} className="min-w-0 rounded-xl border border-line p-3.5">
+                  <p className="truncate text-[0.82rem] text-ink-2">{d.label}</p>
+                  <p className="mt-0.5 text-[1.1rem] font-bold">
+                    {d.done} <span className="text-[0.84rem] font-normal text-ink-3">of {d.total}</span>
+                  </p>
+                  <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-[var(--track)]">
+                    <span className="block h-full rounded-full bg-green" style={{width: `${d.total ? Math.min(100, (d.done / d.total) * 100) : 0}%`}} />
+                  </span>
+                </div>
+              ))}
             </div>
-          </section>
-        ))}
-      </div>
+          )}
+        </Block>
+      </PCard>
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_1.25fr_0.82fr]">
-        <section className="min-w-0 rounded-[20px] border border-line bg-surface p-5 shadow-card">
-          <h2 className="flex items-center gap-2 text-[0.98rem] font-bold">
-            <PieChart size={16} /> Dispatch Mix by Channel
-          </h2>
-          <div className="mt-4 flex items-center gap-4">
-            <Donut segments={data.channels.map(c => ({value: c.pct, color: c.color}))} size={116} stroke={20}>
-              <span>
-                <b className="block text-[1.4rem] leading-none">{data.counts.ready}</b>
-                <span className="text-[0.72rem] text-ink-2">Orders</span>
-              </span>
-            </Donut>
-            <ul className="min-w-0 flex-1 space-y-2 text-[0.78rem]">
-              {data.channels.map(c => (
-                <li key={c.label} className="flex items-center gap-2">
-                  <span className="size-2 shrink-0 rounded-full" style={{background: c.color}} />
-                  <span className="min-w-0 flex-1 truncate">{c.label}</span>
-                  <b>{c.pct}%</b>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
-
-        <section className="min-w-0 rounded-[20px] border border-line bg-surface p-5 shadow-card">
-          <h2 className="flex items-center gap-2 text-[0.98rem] font-bold">
-            <BarChart3 size={16} /> Orders by Zone
-          </h2>
-          <ul className="mt-4 space-y-2.5 text-[0.78rem]">
-            {data.zones.map(z => (
-              <li key={z.label} className="flex items-center gap-3">
-                <span className="w-[104px] shrink-0">{z.label}</span>
-                <span className="h-2 flex-1 overflow-hidden rounded-full bg-muted">
-                  <span className="block h-full rounded-full" style={{width: `${(z.pct / 40) * 100}%`, background: z.color}} />
-                </span>
-                <b className="w-9 text-right">{z.pct}%</b>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section className="relative hidden min-h-[180px] overflow-hidden rounded-[20px] border border-[#fde3cf] bg-[#fdf3ea] p-2 shadow-card lg:block">
-          <div className="relative h-full min-h-[120px] overflow-hidden rounded-xl">
-            <Image src={ASSETS.truckPhoto.src} alt={ASSETS.truckPhoto.alt} fill sizes="260px" className="object-cover" />
-          </div>
-        </section>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2.5">
-        <label className="relative min-w-[200px] flex-1 basis-[220px]">
-          <span className="sr-only">Search orders</span>
-          <Search size={15} className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-ink-3" />
-          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search orders, customers or items..." className="h-10 w-full rounded-full border border-line bg-surface pr-4 pl-10 text-[0.8rem] shadow-card outline-none focus:border-brand" />
-        </label>
-        <span className="relative inline-flex items-center">
-          <Filter size={13} className="pointer-events-none absolute left-3.5 z-10 text-ink-2" />
-          <PickSelect label="Zone" value={zone} options={f.zones} onChange={setZone} className="w-[122px] [&_select]:h-10 [&_select]:rounded-full [&_select]:pl-9 [&_select]:text-[0.8rem]" />
-        </span>
-        <PickSelect label="Priority" value={prio} options={f.priorities} onChange={setPrio} className="w-[124px] [&_select]:h-10 [&_select]:rounded-full [&_select]:text-[0.8rem]" />
-        <PickSelect label="Vehicle need" value={veh} options={f.vehicle} onChange={setVeh} className="w-[124px] [&_select]:h-10 [&_select]:rounded-full [&_select]:text-[0.8rem]" />
-        {chips.map(c => (
-          <button key={c.id} type="button" aria-pressed={chip === c.id} onClick={() => setChip(c.id)} className={cn('h-9 rounded-full border px-3.5 text-[0.8rem] font-semibold', c.cls, chip === c.id && c.on)}>
-            {c.label}
+      {rows.length ? (
+        <div className="sticky bottom-4 z-20 flex flex-wrap items-center gap-3 rounded-2xl border border-brand/40 bg-surface p-3 pl-5 shadow-[0_18px_40px_-18px_rgba(0,0,0,.35)]">
+          <Truck size={18} className="shrink-0 text-brand" />
+          <p className="min-w-0 flex-1 text-[0.9rem]">
+            <b>{rows.length}</b> selected · {kg(rows.reduce((n, r) => n + r.weightKg, 0))} · {rows.reduce((n, r) => n + r.packages, 0)} boxes
+          </p>
+          <button type="button" onClick={() => setPicked(new Map())} className={pbtn('white', 'h-10 px-4')}>
+            <X size={15} /> Clear
           </button>
-        ))}
-      </div>
-
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[960px] border-separate border-spacing-0 text-left text-[0.8rem]">
-          <thead>
-            <tr className="text-[0.7rem] tracking-wide text-ink-2 uppercase">
-              <th className="w-10 px-3 py-3">
-                <PCheck checked={allOn} onChange={on => setSel(on ? rows.map(r => r.id) : [])} className="[&>span:first-of-type]:mt-0">
-                  <span className="sr-only">Select all</span>
-                </PCheck>
-              </th>
-              {['Order ID', 'Customer', 'Items', 'Route Zone', 'Packed Status', 'Priority', 'Vehicle Need', 'Dispatch ETA'].map(h => (
-                <th key={h} className="px-3 py-3 font-semibold">
-                  {h}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map(o => (
-              <Row key={o.id} o={o} on={sel.includes(o.id)} assigned={data.assigned.includes(o.id)} onToggle={v => toggle(o.id, v)} onOpen={() => setOpen(o.id)} />
-            ))}
-            {rows.length === 0 ? (
-              <tr>
-                <td colSpan={9} className="py-10 text-center text-ink-2">
-                  No orders match these filters.
-                </td>
-              </tr>
-            ) : null}
-          </tbody>
-        </table>
-      </div>
-      {sel.length ? (
-        <div className="flex flex-wrap items-center justify-end gap-3 text-[0.82rem] text-ink-2">
-          {sel.length} order{sel.length > 1 ? 's' : ''} selected
-          <Link href={`${DR.assign}?order=${encodeURIComponent(sel[0])}`} className="inline-flex items-center gap-1 font-semibold text-brand hover:underline">
-            Assign Delivery Partner <ArrowRight size={13} />
-          </Link>
+          <button type="button" onClick={() => router.push(`${DR.assign}?shipments=${rows.map(r => r.shipmentId).join(',')}`)} className={pbtn('orange', 'h-10 px-4')}>
+            Assign vehicle <ArrowRight size={16} />
+          </button>
         </div>
       ) : null}
-
-      <OrderDetailsModal orderId={open} onClose={() => setOpen(null)} />
+      <OrderDetailsModal shipmentId={open} onClose={() => setOpen(null)} />
     </div>
-  );
-}
-
-function Row({o, on, assigned, onToggle, onOpen}: {o: ReadyOrder; on: boolean; assigned: boolean; onToggle: (v: boolean) => void; onOpen: () => void}) {
-  const td = 'px-3 py-3 border-y-2 border-transparent';
-  return (
-    <tr
-      onClick={onOpen}
-      tabIndex={0}
-      onKeyDown={e => (e.key === 'Enter' ? onOpen() : undefined)}
-      aria-label={`Open ${o.id}`}
-      className={cn(
-        'cursor-pointer outline-none hover:[&>td]:bg-muted/50 focus-visible:[&>td]:bg-muted/60',
-        on ? '[&>td]:border-brand [&>td]:bg-orange-soft/40 [&>td:first-child]:rounded-l-xl [&>td:first-child]:border-l-2 [&>td:last-child]:rounded-r-xl [&>td:last-child]:border-r-2' : '[&>td]:border-b-line',
-      )}>
-      <td className={cn(td, 'border-l-2 border-l-transparent')} onClick={e => e.stopPropagation()}>
-        <PCheck checked={on} onChange={onToggle} className="[&>span:first-of-type]:mt-0">
-          <span className="sr-only">Select {o.id}</span>
-        </PCheck>
-      </td>
-      <td className={cn(td, 'font-bold whitespace-nowrap')}>{o.id}</td>
-      <td className={cn(td, 'whitespace-nowrap')}>
-        <span className="inline-flex items-center gap-2">
-          <span className={cn('size-2 rounded-full', o.dot === 'green' ? 'bg-green' : 'bg-brand')} />
-          {o.customer}
-        </span>
-      </td>
-      <td className={td}>
-        <span className="inline-flex items-center gap-1">
-          {o.items.slice(0, 2).map(i => (
-            <Thumb key={i.name} emoji={i.emoji} size="sm" />
-          ))}
-          {o.items.length > 2 ? <span className="ml-1 rounded-full bg-muted px-1.5 py-0.5 text-[0.68rem] text-ink-2">+{o.items.length - 2}</span> : null}
-        </span>
-      </td>
-      <td className={td}>{o.zone}</td>
-      <td className={cn(td, 'whitespace-nowrap')}>
-        <span className="inline-flex items-center gap-1.5 text-green">
-          <span className="size-1.5 rounded-full bg-green" /> Packed
-        </span>
-        {assigned ? <PTag tone="blue" className="ml-1.5 px-1.5 py-0.5 text-[0.64rem]">Assigned</PTag> : null}
-      </td>
-      <td className={td}>
-        <PTag tone={PRIORITY_TONE[o.priority]} className="rounded-md border-0 px-1.5 py-1 text-[0.72rem]">
-          {o.priority}
-        </PTag>
-      </td>
-      <td className={cn(td, 'whitespace-nowrap')}>{o.pallets} Pallets</td>
-      <td className={cn(td, 'border-r-2 border-r-transparent whitespace-nowrap')}>{o.eta}</td>
-    </tr>
   );
 }

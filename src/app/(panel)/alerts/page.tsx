@@ -14,6 +14,7 @@ import {Pager} from '@/components/ui/ApiStates';
 import {Dropdown} from '@/components/ui/Dropdown';
 import {addDays, istToday} from '@/lib/dateRange';
 import {cn} from '@/lib/hooks';
+import {panelLink} from '@/lib/panelLink';
 import {REASSIGN_KEY, commandRepository as C, type InboxStatus, type InboxSubject, type MyTask, type ProductHit, type TeamTaskRow, type TeamTaskStatus, type TeamTaskType, type VendorHit} from '@/repositories/command.repository';
 import {dashboardRepository as R} from '@/repositories/dashboard.repository';
 import {shellRepository} from '@/repositories/shell.repository';
@@ -180,7 +181,7 @@ function ActionRequired({warehouseId, tick}: {warehouseId?: string; tick: number
                 <Chip tone={a.count > 0 ? 'amber' : 'green'} className="px-2 text-[0.82rem]">
                   {nf(a.count)}
                 </Chip>
-                <Link href={a.deepLink} className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-3 text-[0.8rem] font-semibold shadow-card hover:border-line-strong">
+                <Link href={panelLink(a.deepLink)} className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-3 text-[0.8rem] font-semibold shadow-card hover:border-line-strong">
                   Open <ArrowRight size={12} />
                 </Link>
               </li>
@@ -292,7 +293,7 @@ function MyTasksTab({warehouseId, tick}: {warehouseId?: string; tick: number}) {
             <DrawerRow>{open.label}</DrawerRow>
             <p className="mt-5 text-[0.95rem] text-ink-2">Start, scan and finish the task in its own workspace.</p>
             {open.deepLink ? (
-              <Link href={open.deepLink} className="mt-4 inline-flex h-12 items-center rounded-xl border border-line bg-surface px-4 text-[1.07rem] font-semibold hover:border-line-strong">
+              <Link href={panelLink(open.deepLink)} className="mt-4 inline-flex h-12 items-center rounded-xl border border-line bg-surface px-4 text-[1.07rem] font-semibold hover:border-line-strong">
                 Open workspace
               </Link>
             ) : null}
@@ -479,7 +480,7 @@ function StaffTab({warehouseId, onChanged}: {warehouseId: string; onChanged: () 
               </form>
             ) : null}
             {open.deepLink ? (
-              <Link href={open.deepLink} className="mt-6 inline-flex h-12 items-center rounded-xl border border-line bg-surface px-4 text-[1.07rem] font-semibold hover:border-line-strong">
+              <Link href={panelLink(open.deepLink)} className="mt-6 inline-flex h-12 items-center rounded-xl border border-line bg-surface px-4 text-[1.07rem] font-semibold hover:border-line-strong">
                 Open task
               </Link>
             ) : null}
@@ -559,7 +560,7 @@ function ApprovalsTab({warehouseId, refillFor, onRefillOpened}: {warehouseId?: s
                     </Td>
                     <Td>
                       {a.deepLink ? (
-                        <Link href={a.deepLink} className="font-semibold text-maroon-ink hover:underline">
+                        <Link href={panelLink(a.deepLink)} className="font-semibold text-maroon-ink hover:underline">
                           View
                         </Link>
                       ) : (

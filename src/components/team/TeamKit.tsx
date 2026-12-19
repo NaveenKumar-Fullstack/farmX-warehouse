@@ -10,6 +10,7 @@ import {useDashScope} from '@/components/dashboard/useDash';
 import {useLoad} from '@/api/useOp';
 import {RANGE_IDS, type RangeId} from '@/lib/dateRange';
 import {cn} from '@/lib/hooks';
+import {panelLink} from '@/lib/panelLink';
 import {teamRepository, type ApprovalRow, type Operator, type TeamTaskRow} from '@/repositories/team.repository';
 import {useScope} from '@/store';
 import {useMe, useWarehouseOptions} from '@/store/shell';
@@ -345,7 +346,7 @@ function QueueRows({warehouseId, userId}: {warehouseId: string; userId: string})
         <tr key={t.type + t.taskId}>
           <TTd className="font-medium">
             {t.deepLink ? (
-              <Link href={t.deepLink} className="hover:text-brand">
+              <Link href={panelLink(t.deepLink, t.type)} className="hover:text-brand">
                 {t.title}
               </Link>
             ) : (
@@ -397,7 +398,7 @@ export function InboxTable({rows}: {rows: ApprovalRow[]}) {
             <Tag tone={INBOX_TONE[r.status]}>{humanize(r.status)}</Tag>
             {r.decidedAt ? <p className="text-[0.68rem] text-ink-3">{shortTime(r.decidedAt)}</p> : null}
           </TTd>
-          <TTd>{r.deepLink ? <Link href={r.deepLink} className="inline-flex h-8 items-center rounded-lg border border-line bg-surface px-3 text-[0.78rem] font-semibold shadow-card hover:border-brand hover:text-brand">Open record</Link> : <span className="text-ink-3">—</span>}</TTd>
+          <TTd>{r.deepLink ? <Link href={panelLink(r.deepLink)} className="inline-flex h-8 items-center rounded-lg border border-line bg-surface px-3 text-[0.78rem] font-semibold shadow-card hover:border-brand hover:text-brand">Open record</Link> : <span className="text-ink-3">—</span>}</TTd>
         </tr>
       ))}
     </TTable>

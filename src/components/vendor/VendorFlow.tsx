@@ -18,6 +18,7 @@ import {Modal} from '@/components/ui/Modal';
 import {PageSkeleton} from '@/components/ui/primitives';
 import {useKeyset} from '@/api/useKeyset';
 import {useLoad} from '@/api/useOp';
+import {useCanGlobal} from '@/components/fulfilment/FlowScreens';
 import {cn} from '@/lib/hooks';
 import {stockRepository} from '@/repositories/stock.repository';
 import {vendorFlowRepository as repo, type DamageIncident, type ExpiryBucket, type OwnerType, type OwnershipRule, type RuleStatus, type ScorecardRow, type TitleEvent, type TitleKind} from '@/repositories/vendor-flow.repository';
@@ -429,7 +430,9 @@ export function OwnershipScreen() {
   const {warehouseId, can} = useVScope();
   const kpis = useLoad(sig => repo.ownershipKpis(warehouseId, {signal: sig}), [warehouseId]);
   const [ruleTab, setRuleTab] = useState<RuleStatus | ''>('ACTIVE');
-  const rules = useKeyset((c, sig) => repo.rules({status: ruleTab || undefined}, c, {signal: sig}), [ruleTab]);
+  // Rules are company-wide: the server needs the key on every warehouse, so a single-warehouse user never asks for them.
+  const canRules = useCanGlobal()(VK.rules);
+  const rules = useKeyset(async (c, sig) => (canRules ? repo.rules({status: ruleTab || undefined}, c, {signal: sig}) : {items: [], meta: {limit: 20, nextCursor: null}}), [ruleTab, canRules]);
   const [titleTab, setTitleTab] = useState<'no' | 'yes' | ''>('no');
   const [kind, setKind] = useState<TitleKind | ''>('');
   const titles = useKeyset((c, sig) => repo.titleEvents({warehouseId, kind: kind || undefined, reviewed: titleTab === '' ? undefined : titleTab === 'yes'}, c, {signal: sig}), [warehouseId, titleTab, kind]);
@@ -501,7 +504,7 @@ export function OwnershipScreen() {
       </div>
 
       <GFCard title="Ownership rules (vendor × SKU versions)">
-        {can(VK.rules) ? (
+        {canRules ? (
           <>
             <Tabs tabs={RULE_TABS} value={ruleTab} onChange={setRuleTab} />
             <ListState list={rules} empty="No ownership rules here.">

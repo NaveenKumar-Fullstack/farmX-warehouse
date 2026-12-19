@@ -11,6 +11,7 @@ import {useLoad} from '@/api/useOp';
 import {useKeyset} from '@/api/useKeyset';
 import {useDashScope} from '@/components/dashboard/useDash';
 import {cn} from '@/lib/hooks';
+import {panelLink} from '@/lib/panelLink';
 import {HIT_LABEL, panelRouteFor} from '@/lib/panelRoutes';
 import {shellRepository as shell, type InboxItem} from '@/repositories/shell.repository';
 
@@ -47,9 +48,8 @@ function NotificationRow({n, busy, onOpen}: {n: InboxItem; busy: boolean; onOpen
     </>
   );
   const cls = cn('flex w-full items-center gap-4 border-b border-line px-5 py-4 text-left last:border-0 hover:bg-surface-2', critical(n) && !n.read && 'bg-red-soft/40');
-  // Only same-app paths are followed; anything else just marks the item read.
-  return n.deepLink?.startsWith('/') ? (
-    <Link href={n.deepLink} onClick={onOpen} className={cls}>
+  return n.deepLink ? (
+    <Link href={panelLink(n.deepLink)} onClick={onOpen} className={cls}>
       {body}
     </Link>
   ) : (

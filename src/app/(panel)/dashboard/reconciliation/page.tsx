@@ -7,6 +7,7 @@ import {Block, PickWarehouse, label, money, nf, pctText} from '@/components/dash
 import {Dropdown, useClickAway} from '@/components/ui/Dropdown';
 import {DAY_LABEL, dayDates, dayOptions, type DayId} from '@/lib/dateRange';
 import {cn} from '@/lib/hooks';
+import {panelLink} from '@/lib/panelLink';
 import {dashboardRepository as R} from '@/repositories/dashboard.repository';
 import {useScope} from '@/store';
 import {useWarehouseOptions} from '@/store/shell';
@@ -144,7 +145,7 @@ export default function ReconciliationPage() {
             )}
           </Block>
           <Block s={actions} h="h-56">
-            {a => <Panel title="Actions requiring attention" rows={a.items.map(x => ({label: x.label, value: nf(x.count), href: x.deepLink}))} action={{label: 'View stock alerts', href: '/alerts'}} />}
+            {a => <Panel title="Actions requiring attention" rows={a.items.map(x => ({label: x.label, value: nf(x.count), href: panelLink(x.deepLink)}))} action={{label: 'View stock alerts', href: '/alerts'}} />}
           </Block>
         </div>
         <p className="mt-4 text-[0.76rem] text-ink-3">Period {period.from === period.to ? period.from : `${period.from} – ${period.to}`}; reconciliation shows the last day ({period.to}).</p>

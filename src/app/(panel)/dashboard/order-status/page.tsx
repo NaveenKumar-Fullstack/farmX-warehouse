@@ -132,7 +132,7 @@ export default function OrderStatusPage() {
                           </td>
                           <td className="px-2.5 py-3 text-ink-2">{timeText(o.slaDueAt)}</td>
                           <td className="px-2.5 py-3">
-                            <Link href={`/orders/${o.orderId}`} className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-3.5 text-[0.76rem] font-semibold shadow-card hover:border-line-strong">
+                            <Link href={`/fulfilment/allocation?order=${o.orderId}`} className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-3.5 text-[0.76rem] font-semibold shadow-card hover:border-line-strong">
                               Open order <ArrowUpRight size={12} strokeWidth={2.6} />
                             </Link>
                           </td>

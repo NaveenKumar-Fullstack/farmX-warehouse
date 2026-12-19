@@ -141,7 +141,7 @@ export default function FulfilmentPage() {
                 {id: 'dispatched', label: 'Dispatched today', value: nf(k.dispatched.today), change: k.dispatched.change, icon: 'truck', tone: 'green' as const, href: '/dispatch', vs: 'yesterday'},
                 {id: 'ontime', label: 'On-time dispatch', value: pctText(k.onTimeDispatchPct.today), change: k.onTimeDispatchPct.change, icon: 'clock', tone: 'sky' as const, href: '/dashboard/sla', vs: 'yesterday'},
                 {id: 'cycle', label: 'Avg cycle (7 days)', value: minutesText(k.avgCycleMinutes.last7Days), change: k.avgCycleMinutes.change, icon: 'timer', tone: 'purple' as const, href: '/dashboard/sla', vs: 'previous 7 days'},
-                {id: 'exceptions', label: 'Open exceptions', value: nf(k.openExceptions.now), change: null, icon: 'warning', tone: 'red' as const, href: '/orders/exceptions', vs: ''},
+                {id: 'exceptions', label: 'Open exceptions', value: nf(k.openExceptions.now), change: null, icon: 'warning', tone: 'red' as const, href: '/fulfilment/exceptions', vs: ''},
               ].map(c => (
                 <Link key={c.id} href={c.href} className="group rounded-2xl border border-line bg-surface card-pad shadow-card transition hover:-translate-y-0.5 hover:shadow-pop">
                   <div className="flex items-center gap-2.5">

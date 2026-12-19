@@ -9,6 +9,7 @@ import {ApiErrorState, ComingSoon} from '@/components/ui/ApiStates';
 import {PageSkeleton} from '@/components/ui/primitives';
 import {Avatar, dueText, HeroSelects, NeedWarehouse, PillNav, PRIORITY_LABEL, PRIORITY_TONE, TYPE_LABEL} from '@/components/team/TeamKit';
 import {useLoad} from '@/api/useOp';
+import {CardLink} from '@/components/ui/CardLink';
 import {cn} from '@/lib/hooks';
 import {teamRepository as repo, type TeamSummary} from '@/repositories/team.repository';
 import {useCan} from '@/store/shell';
@@ -39,9 +40,9 @@ function Ring({pct, color}: {pct: number; color: string}) {
   );
 }
 
-function Kpi({icon, tone, value, label, hint, ring}: {icon: React.ReactNode; tone: string; value: number; label: string; hint?: string; ring?: {pct: number; color: string}}) {
+function Kpi({icon, tone, value, label, hint, ring, href}: {href?: string; icon: React.ReactNode; tone: string; value: number; label: string; hint?: string; ring?: {pct: number; color: string}}) {
   return (
-    <div className={cn(card, 'flex items-start gap-2.5 p-3.5')}>
+    <CardLink href={href} className={cn(card, 'flex items-start gap-2.5 p-3.5')}>
       <span className={cn('grid size-8 shrink-0 place-items-center rounded-full', tone)}>{icon}</span>
       <div className="min-w-0 flex-1">
         <p className="text-[1.45rem] leading-none font-bold tracking-tight">{value.toLocaleString('en-IN')}</p>
@@ -49,7 +50,7 @@ function Kpi({icon, tone, value, label, hint, ring}: {icon: React.ReactNode; ton
         {hint ? <p className="mt-1.5 text-[0.68rem] leading-snug text-ink-3">{hint}</p> : null}
       </div>
       {ring ? <Ring {...ring} /> : null}
-    </div>
+    </CardLink>
   );
 }
 
@@ -177,11 +178,11 @@ function Body({warehouseId}: {warehouseId: string}) {
   return (
     <>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-        <Kpi icon={<Users size={15} />} tone="bg-orange-soft text-brand" value={d.team.total} label="Total Team" />
-        <Kpi icon={<CalendarDays size={15} />} tone="bg-green-soft text-green" value={d.team.onShift} label="On Shift Now" ring={{pct: pct(d.team.onShift, d.team.total), color: '#22c55e'}} />
-        <Kpi icon={<ClipboardList size={15} />} tone="bg-orange-soft text-brand" value={openAll} label="Open Tasks" hint={`${d.tasks.inProgress} in progress · ${d.tasks.needsReview} to review`} />
-        <Kpi icon={<CheckCircle2 size={15} />} tone="bg-green-soft text-green" value={d.tasks.completedToday} label="Completed Today" />
-        <Kpi icon={<Clock size={15} />} tone="bg-red-soft text-red" value={d.tasks.slaAtRisk} label="SLA At Risk" hint="Due within 2 h or overdue" />
+        <Kpi icon={<Users size={15} />} tone="bg-orange-soft text-brand" value={d.team.total} label="Total Team" href="/team/members" />
+        <Kpi icon={<CalendarDays size={15} />} tone="bg-green-soft text-green" value={d.team.onShift} label="On Shift Now" href="/team/shifts" ring={{pct: pct(d.team.onShift, d.team.total), color: '#22c55e'}} />
+        <Kpi icon={<ClipboardList size={15} />} tone="bg-orange-soft text-brand" value={openAll} label="Open Tasks" href="/team/tasks" hint={`${d.tasks.inProgress} in progress · ${d.tasks.needsReview} to review`} />
+        <Kpi icon={<CheckCircle2 size={15} />} tone="bg-green-soft text-green" value={d.tasks.completedToday} label="Completed Today" href="/team/productivity" />
+        <Kpi icon={<Clock size={15} />} tone="bg-red-soft text-red" value={d.tasks.slaAtRisk} label="SLA At Risk" href="/team/priorities" hint="Due within 2 h or overdue" />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">

@@ -4,13 +4,18 @@
  * extra paths that keep the module highlighted.
  */
 export type NavChild = {label: string; href: string; match?: readonly string[]};
-export type NavItem = {label: string; href: string; icon: string; match?: readonly string[]; children?: readonly NavChild[]};
+export type NavItem = {label: string; href: string; icon: string; match?: readonly string[]; children?: readonly NavChild[]; group?: NavGroup};
+
+/** Headings that split the modules, in the order goods move through the warehouse. */
+export const NAV_GROUPS = ['Home', 'Stock in', 'Stock out', 'Control', 'Manage'] as const;
+export type NavGroup = (typeof NAV_GROUPS)[number];
 
 export const SIDEBAR: readonly NavItem[] = [
   {
     label: 'Dashboard',
     href: '/dashboard',
-    icon: 'home',
+    icon: 'dashboard',
+    group: 'Home',
     match: ['/dashboard', '/alerts', '/search'],
     children: [
       {label: 'Overview', href: '/dashboard', match: ['/dashboard/reconciliation', '/dashboard/smart', '/dashboard/shipments', '/dashboard/role']},
@@ -25,9 +30,11 @@ export const SIDEBAR: readonly NavItem[] = [
   {
     label: 'Inbound Operations',
     href: '/inbound/dashboard',
-    icon: 'truckFill',
+    icon: 'download',
+    group: 'Stock in',
     match: ['/inbound', '/gate', '/receiving', '/qr-label', '/put-away', '/storage'],
     children: [
+      {label: 'Inbound Dashboard', href: '/inbound/dashboard'},
       {label: 'Expected Shipments', href: '/inbound/expected', match: ['/inbound/shipments']},
       {label: 'Review ASN', href: '/gate/asn', match: ['/inbound/asn-review']},
       {label: 'Gate Entry & Weighbridge', href: '/gate', match: ['/gate/entry', '/gate/documents', '/gate/weighbridge', '/gate/weighment', '/gate/variance', '/gate/approval', '/gate/pass', '/gate/shipments', '/gate/security']},
@@ -44,10 +51,11 @@ export const SIDEBAR: readonly NavItem[] = [
   {
     label: 'Inventory Management',
     href: '/in-stock',
-    icon: 'plant',
+    icon: 'boxes',
+    group: 'Stock in',
     match: ['/in-stock'],
     children: [
-      {label: 'Stock Overview', href: '/in-stock', match: ['/in-stock/overview', '/in-stock/products', '/in-stock/product/', '/in-stock/reserved', '/in-stock/reservations', '/in-stock/ownership', '/in-stock/stock-status', '/in-stock/exceptions']},
+      {label: 'Inventory Dashboard', href: '/in-stock', match: ['/in-stock/overview', '/in-stock/products', '/in-stock/product/', '/in-stock/reserved', '/in-stock/reservations', '/in-stock/ownership', '/in-stock/stock-status', '/in-stock/exceptions']},
       {label: 'All Stock', href: '/in-stock/all'},
       {label: 'Physical Stock', href: '/in-stock/physical', match: ['/in-stock/physical']},
       {label: 'Accounting Stock', href: '/in-stock/accounting', match: ['/in-stock/accounting']},
@@ -61,9 +69,11 @@ export const SIDEBAR: readonly NavItem[] = [
   {
     label: 'Stock Refill & Procurement',
     href: '/in-stock/restock',
-    icon: 'boxesFill',
+    icon: 'refresh',
+    group: 'Stock in',
     match: ['/in-stock/restock', '/in-stock/low-stock'],
     children: [
+      {label: 'Refill Dashboard', href: '/in-stock/restock'},
       {label: 'Low Stock Alerts', href: '/in-stock/low-stock'},
       {label: 'Monthly Restock List', href: '/in-stock/restock/monthly'},
       {label: 'Create Refill Request', href: '/in-stock/restock/request'},
@@ -77,9 +87,11 @@ export const SIDEBAR: readonly NavItem[] = [
   {
     label: 'Order Fulfilment',
     href: '/fulfilment',
-    icon: 'cartFill',
+    icon: 'cart',
+    group: 'Stock out',
     match: ['/fulfilment', '/orders', '/dashboard/orders'],
     children: [
+      {label: 'Fulfilment Dashboard', href: '/fulfilment'},
       {label: 'New Orders', href: '/fulfilment/new'},
       {label: 'Warehouse Allocation', href: '/fulfilment/allocation'},
       {label: 'Stock & FEFO Allocation', href: '/fulfilment/fefo'},
@@ -97,10 +109,11 @@ export const SIDEBAR: readonly NavItem[] = [
   {
     label: 'Picking & Packing',
     href: '/pick-pack',
-    icon: 'team',
+    icon: 'packageCheck',
+    group: 'Stock out',
     match: ['/pick-pack', '/orders/fefo', '/orders/FX-ORD-48291/task'],
     children: [
-      {label: 'Overview', href: '/pick-pack'},
+      {label: 'Picking Dashboard', href: '/pick-pack'},
       {label: 'Picking Queue', href: '/pick-pack/queue', match: ['/pick-pack/location', '/pick-pack/scan', '/pick-pack/verify', '/pick-pack/weight', '/pick-pack/review']},
       {label: 'Packing List', href: '/pick-pack/packing', match: ['/pick-pack/station', '/pick-pack/qc', '/pick-pack/dispatch']},
       {label: 'Packing Exceptions', href: '/pick-pack/exceptions'},
@@ -109,7 +122,8 @@ export const SIDEBAR: readonly NavItem[] = [
   {
     label: 'Dispatch & Delivery',
     href: '/dispatch',
-    icon: 'truckFill',
+    icon: 'truck',
+    group: 'Stock out',
     match: ['/dispatch', '/orders/dispatched', '/orders/delivered', '/orders/fulfilled'],
     children: [
       {label: 'Dispatch Dashboard', href: '/dispatch'},
@@ -126,7 +140,8 @@ export const SIDEBAR: readonly NavItem[] = [
   {
     label: 'Warehouse Transfers',
     href: '/transfer',
-    icon: 'gridFill',
+    icon: 'swap',
+    group: 'Stock out',
     match: ['/transfer'],
     children: [
       {label: 'Transfer Dashboard', href: '/transfer', match: ['/transfer/flow']},
@@ -143,10 +158,12 @@ export const SIDEBAR: readonly NavItem[] = [
   },
   {
     label: 'Quality & Compliance',
-    href: '/quality',
-    icon: 'qr',
+    href: '/quality/dashboard',
+    icon: 'badge',
+    group: 'Control',
     match: ['/quality', '/quarantine', '/orders/compliance'],
     children: [
+      {label: 'Quality Dashboard', href: '/quality/dashboard'},
       {label: 'Sampling & COA', href: '/quality'},
       {label: 'Cold Chain', href: '/quality/cold-chain'},
       {label: 'Quarantine & Expiry', href: '/quality/quarantine', match: ['/quarantine']},
@@ -160,10 +177,12 @@ export const SIDEBAR: readonly NavItem[] = [
   },
   {
     label: 'Returns & Reverse Logistics',
-    href: '/returns',
+    href: '/returns/dashboard',
     icon: 'history',
+    group: 'Control',
     match: ['/returns'],
     children: [
+      {label: 'Returns Dashboard', href: '/returns/dashboard'},
       {label: 'Return Requests', href: '/returns'},
       {label: 'RTO & Reverse Pickup', href: '/returns/pickup'},
       {label: 'Return Receiving', href: '/returns/receiving'},
@@ -176,9 +195,11 @@ export const SIDEBAR: readonly NavItem[] = [
   {
     label: 'Vendor & Settlement',
     href: '/vendors',
-    icon: 'team',
+    icon: 'receipt',
+    group: 'Control',
     match: ['/vendors'],
     children: [
+      {label: 'Vendor Dashboard', href: '/vendors'},
       {label: 'Vendor Stock', href: '/vendors/stock'},
       {label: 'Ownership Rules - View', href: '/vendors/ownership'},
       {label: 'Vendor Payables - View', href: '/vendors/payables'},
@@ -190,12 +211,13 @@ export const SIDEBAR: readonly NavItem[] = [
   },
   {
     label: 'Planning & Reports',
-    href: '/reports',
+    href: '/reports/dashboard',
     icon: 'chart',
+    group: 'Manage',
     match: ['/reports'],
     children: [
-      {label: 'Inventory Planning', href: '/reports'},
       {label: 'Reports Dashboard', href: '/reports/dashboard'},
+      {label: 'Inventory Planning', href: '/reports'},
       {label: 'Operational Reports', href: '/reports/operational'},
       {label: 'Inventory Reports', href: '/reports/inventory'},
       {label: 'Logistics Reports', href: '/reports/logistics'},
@@ -208,8 +230,10 @@ export const SIDEBAR: readonly NavItem[] = [
     label: 'Team & Tasks',
     href: '/team',
     icon: 'team',
+    group: 'Manage',
     match: ['/team', '/dashboard/team'],
     children: [
+      {label: 'Team Dashboard', href: '/team'},
       {label: 'Warehouse Team', href: '/team/members'},
       {label: 'My Tasks / Staff Tasks', href: '/team/tasks'},
       {label: 'Task Priorities & SLA', href: '/team/priorities'},
@@ -226,10 +250,12 @@ export const SIDEBAR: readonly NavItem[] = [
 export const SIDEBAR_SECONDARY: readonly NavItem[] = [
   {
     label: 'Warehouse Setup',
-    href: '/setup/storage',
+    href: '/setup/dashboard',
     icon: 'settings',
+    group: 'Manage',
     match: ['/setup', '/settings', '/help'],
     children: [
+      {label: 'Setup Dashboard', href: '/setup/dashboard'},
       {label: 'All Warehouses', href: '/setup', match: ['/setup/add']},
       {label: 'Storage / Dock Configuration', href: '/setup/storage'},
       {label: 'SKU & Vendor Master - View', href: '/setup/sku'},
@@ -375,6 +401,7 @@ export const NAV_ACCESS: Record<string, NavAccess> = {
   '/transfer/replenishment': {perm: ['inventory.transfer', 'inventory.restock_request']},
   '/transfer/variances': {perm: ['inventory.transfer', 'inventory.adjust']},
   // Quality
+  '/quality/dashboard': {perm: ['quality.view']},
   '/quality': {perm: ['quality.view']},
   '/quality/cold-chain': {perm: ['cold_chain.view', 'cold_chain.manage']},
   '/quality/quarantine': {perm: ['quality.view', 'quality.hold_create', 'inventory.quarantine_release']},
@@ -385,6 +412,7 @@ export const NAV_ACCESS: Record<string, NavAccess> = {
   '/quality/licences': {perm: ['compliance.review']},
   '/quality/registers': {perm: ['compliance.review', 'quality.view', 'reports.view']},
   // Returns
+  '/returns/dashboard': {perm: ['returns.view', 'returns.manage']},
   '/returns': {perm: ['returns.view', 'returns.manage']},
   '/returns/pickup': {perm: ['returns.view', 'returns.manage']},
   '/returns/receiving': {perm: ['inventory.receive', 'returns.manage']},
@@ -421,6 +449,7 @@ export const NAV_ACCESS: Record<string, NavAccess> = {
   '/team/reassign': {perm: ['warehouse.team_manage', 'fulfilment.supervise']},
   '/team/approvals': {perm: VIEW},
   // Setup
+  '/setup/dashboard': {perm: VIEW},
   '/setup/storage': {perm: ['warehouse.view', 'warehouse.configure']},
   '/setup': {perm: VIEW, module: 'multiWarehouse'},
   '/setup/sku': {perm: ['catalogue.view', 'vendors.view', 'inventory.view']},
@@ -445,4 +474,32 @@ export function visibleNav(items: readonly NavItem[], allowed: (a: NavAccess | u
     const href = allowed(NAV_ACCESS[it.href]) ? it.href : children[0].href;
     return [{...it, href, children}];
   });
+}
+
+/** The module and page the current path belongs to: the longest matching path wins. */
+export function activeNav(items: readonly NavItem[], pathname: string): {module: string | null; page: string | null} {
+  const depth = (path: string) => {
+    const p = path.replace(/(.)\/$/, '$1');
+    return pathname === p || pathname.startsWith(`${p}/`) ? p.length : -1;
+  };
+  let best: {module: string | null; page: string | null; n: number} = {module: null, page: null, n: -1};
+  for (const it of items) {
+    for (const c of it.children ?? []) {
+      const n = Math.max(...[c.href, ...(c.match ?? [])].map(depth));
+      if (n > best.n) best = {module: it.label, page: c.href, n};
+    }
+    const n = Math.max(...[it.href, ...(it.match ?? [])].map(depth));
+    if (n > best.n) best = {module: it.label, page: null, n};
+  }
+  return {module: best.module, page: best.page};
+}
+
+/** Sidebar page search: every word must be in the page or module name; page-name hits come first. */
+export function searchNav(items: readonly NavItem[], query: string): {label: string; href: string; module: string}[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const pages = items.flatMap(it => (it.children ?? [{label: it.label, href: it.href}]).map(c => ({label: c.label, href: c.href, module: it.label})));
+  const inPage = (p: {label: string}) => words.every(w => p.label.toLowerCase().includes(w));
+  const hits = pages.filter(p => words.every(w => `${p.label} ${p.module}`.toLowerCase().includes(w)));
+  return [...hits.filter(inPage), ...hits.filter(p => !inPage(p))];
 }

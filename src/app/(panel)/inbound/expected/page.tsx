@@ -7,7 +7,6 @@ import {useLoad} from '@/api/useOp';
 import {Chip} from '@/components/dashboard/DashKit';
 import {DashHero, HeroFilters} from '@/components/dashboard/Hero';
 import {FormModal, InboundTabs} from '@/components/inbound/GateKit';
-import {AssetImage} from '@/components/ui/AssetImage';
 import {ApiErrorState, EmptyState, Pager} from '@/components/ui/ApiStates';
 import {cn, fmt} from '@/lib/hooks';
 import {addDays, istToday} from '@/lib/dateRange';
@@ -45,7 +44,7 @@ export default function ExpectedShipmentsPage() {
   );
 
   const hero = (
-    <DashHero title="Expected Shipments" subtitle="Vendor-created shipments due at the warehouse, from ASN to gate arrival." badge={false} art={<AssetImage name="truck" priority sizes="360px" className="hidden h-auto w-full max-w-[360px] justify-self-end md:block" />}>
+    <DashHero title="Expected Shipments" subtitle="Vendor-created shipments due at the warehouse, from ASN to gate arrival.">
       <HeroFilters compact />
     </DashHero>
   );

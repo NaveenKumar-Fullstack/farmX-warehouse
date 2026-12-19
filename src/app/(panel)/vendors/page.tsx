@@ -7,6 +7,7 @@ import {useDashScope} from '@/components/dashboard/useDash';
 import {ApiErrorState, ComingSoon} from '@/components/ui/ApiStates';
 import {PageSkeleton} from '@/components/ui/primitives';
 import {useLoad} from '@/api/useOp';
+import {CardLink} from '@/components/ui/CardLink';
 import {cn} from '@/lib/hooks';
 import {vendorDashboardRepository as repo, type OwnershipKpis, type Scorecard, type TitleEvent, type TopVendor} from '@/repositories/vendor-dashboard.repository';
 
@@ -37,9 +38,9 @@ function Card({title, action, children, className}: {title?: ReactNode; action?:
   );
 }
 
-function Kpi({label, value, icon, tile, delta}: {label: string; value: ReactNode; icon: ReactNode; tile: string; delta?: number}) {
+function Kpi({label, value, icon, tile, delta, href}: {href?: string; label: string; value: ReactNode; icon: ReactNode; tile: string; delta?: number}) {
   return (
-    <div className="flex min-w-0 items-center gap-3 rounded-[18px] border border-line bg-surface px-3.5 py-5 shadow-card">
+    <CardLink href={href} className="flex min-w-0 items-center gap-3 rounded-[18px] border border-line bg-surface px-3.5 py-5 shadow-card">
       <span className={cn('grid size-11 shrink-0 place-items-center rounded-xl', tile)}>{icon}</span>
       <div className="min-w-0">
         <p className="text-[0.74rem] leading-tight text-ink-2">{label}</p>
@@ -52,7 +53,7 @@ function Kpi({label, value, icon, tile, delta}: {label: string; value: ReactNode
           ) : null}
         </p>
       </div>
-    </div>
+    </CardLink>
   );
 }
 
@@ -362,11 +363,11 @@ export default function VendorSettlementPage() {
         <ApiErrorState error={kpis.error} onRetry={kpis.retry} />
       ) : (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-          <Kpi label="SOR Vendors" value={nf(k?.SOR.vendorCount)} tile="bg-orange-soft text-brand" icon={<Users size={19} />} />
-          <Kpi label="SOR Stock Value" value={money(k?.SOR.value)} tile="bg-purple-soft text-purple" icon={<Archive size={19} />} />
-          <Kpi label="Purchase Stock Value" value={money(k?.FARMX.value)} tile="bg-amber-soft text-amber" icon={<Box size={19} />} />
-          <Kpi label="Title Pending" value={money(k?.titlePending.value)} tile="bg-blue-soft text-blue" icon={<ShieldCheck size={19} />} />
-          <Kpi label="Pending Settlement" value={<ComingSoon />} tile="bg-red-soft text-red" icon={<Wallet size={19} />} />
+          <Kpi label="SOR Vendors" href="/vendors/stock" value={nf(k?.SOR.vendorCount)} tile="bg-orange-soft text-brand" icon={<Users size={19} />} />
+          <Kpi label="SOR Stock Value" href="/vendors/stock" value={money(k?.SOR.value)} tile="bg-purple-soft text-purple" icon={<Archive size={19} />} />
+          <Kpi label="Purchase Stock Value" href="/in-stock/ownership" value={money(k?.FARMX.value)} tile="bg-amber-soft text-amber" icon={<Box size={19} />} />
+          <Kpi label="Title Pending" href="/vendors/ownership" value={money(k?.titlePending.value)} tile="bg-blue-soft text-blue" icon={<ShieldCheck size={19} />} />
+          <Kpi label="Pending Settlement" href="/vendors/settlement" value={<ComingSoon />} tile="bg-red-soft text-red" icon={<Wallet size={19} />} />
         </div>
       )}
 

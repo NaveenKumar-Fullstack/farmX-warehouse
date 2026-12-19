@@ -2,16 +2,18 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import {usePathname} from 'next/navigation';
-import {useState, type ReactNode} from 'react';
-import {ArrowLeft, ArrowRight, LayoutGrid, RefreshCw, X} from 'lucide-react';
-import {MiniSelect, orangeBtn} from '@/components/refill/RefillKit';
+import type {ReactNode} from 'react';
+import {ArrowLeft, ArrowRight, LayoutGrid, X} from 'lucide-react';
+import {orangeBtn} from '@/components/refill/RefillKit';
 import {Modal} from '@/components/ui/Modal';
 import {cn} from '@/lib/hooks';
+import {useScope} from '@/store';
+import {useWarehouseOptions} from '@/store/shell';
 
 /**
  * Generic version of the Figma "guided workflow" screen template (same look as the Order Fulfilment flow):
- * "FarmX / Warehouse Manager / Module / Screen  ·  W-code" crumbs, big title + "Module · code · Client-aligned operational workflow",
- * Today + Screen Flow, optional section heading, body cards, and a "← Previous · NN / i · Next →" footer.
+ * "FarmX / Warehouse Manager / Module / Screen  ·  W-code" crumbs, big title + "Module · Step n of m",
+ * All steps, optional section heading, body cards, and a "← Previous · NN / i · Next →" footer.
  * Tables, tags and small buttons: reuse RTable / RTd / Tag / SmallBtn / ProductCell from '@/components/refill/RefillKit'.
  */
 
@@ -32,7 +34,6 @@ export function GFPage({cfg, slug, section, sectionSub, sectionSmall, hero, chil
   const me = cfg.steps[i]!;
   const prev = i > 0 ? {label: cfg.steps[i - 1]!.label, href: stepHref(cfg, cfg.steps[i - 1]!.slug)} : cfg.prevOut;
   const next = i < cfg.steps.length - 1 ? {label: cfg.steps[i + 1]!.label, href: stepHref(cfg, cfg.steps[i + 1]!.slug)} : cfg.nextOut;
-  const [range, setRange] = useState('Today');
   return (
     <div className="rise space-y-5">
       <div className="flex flex-wrap items-center gap-2 text-[0.7rem] text-ink-3">
@@ -40,19 +41,17 @@ export function GFPage({cfg, slug, section, sectionSub, sectionSmall, hero, chil
         <Link href={stepHref(cfg, cfg.steps[0]!.slug)} className="font-semibold text-brand">
           {cfg.module}
         </Link>
-        <span className="ml-4">/ {me.label}</span>
-        <span className="ml-auto">{me.code}</span>
+        <span>/ {me.label}</span>
       </div>
       <div className="flex flex-wrap items-start gap-4">
         <div className="min-w-0 flex-1">
           <h1 className="text-[clamp(1.6rem,2.6vw,2rem)] leading-tight font-bold tracking-tight">{me.label}</h1>
           <p className="mt-1 text-[0.8rem] text-ink-2">
-            {cfg.module} · {me.code} · Client-aligned operational workflow
+            {cfg.module} · Step {i + 1} of {cfg.steps.length}
           </p>
         </div>
-        <MiniSelect label="Date range" value={range} options={['Today', 'This week', 'This month']} onChange={setRange} className="w-[114px]" />
         <Link href={stepHref(cfg, cfg.steps[0]!.slug)} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[0.76rem] font-semibold shadow-card hover:border-brand">
-          Screen Flow <LayoutGrid size={12} />
+          All steps <LayoutGrid size={12} />
         </Link>
       </div>
       {hero}
@@ -72,7 +71,7 @@ export function GFPage({cfg, slug, section, sectionSub, sectionSmall, hero, chil
             {cfg.num} / {i + 1}
           </p>
           <p className="text-[0.7rem] text-ink-3">
-            {me.code} · {cfg.module}
+            {cfg.module}
           </p>
         </div>
         {next ? (
@@ -82,10 +81,6 @@ export function GFPage({cfg, slug, section, sectionSub, sectionSmall, hero, chil
         ) : (
           <span className="px-2 text-[0.76rem] text-ink-3">End of flow</span>
         )}
-      </div>
-      <div className="flex flex-wrap justify-between gap-2 text-[0.66rem] text-ink-3">
-        <span>FarmX Warehouse · 1280px source design · UX prototype / fictional sample data</span>
-        <span>Vendor ASN · ERP prepaid · auto FEFO · Super Admin stock adjustments</span>
       </div>
     </div>
   );
@@ -199,8 +194,12 @@ export function GFModal({open, title, rows, onClose, onConfirm, busy, note, conf
   );
 }
 
-/** Hero card: "✓ FarmX Warehouse · Module" kicker, big title, subtitle, warehouse/Today chips, photo with live timestamp. */
+/** Hero card: "✓ FarmX Warehouse · Module" kicker, big title, subtitle, current warehouse + date chips, photo. */
 export function GFHero({module, title, subtitle}: {module: string; title: string; subtitle: string}) {
+  const options = useWarehouseOptions();
+  const scope = useScope(s => s.warehouse);
+  const warehouse = options.find(o => o.id === scope)?.label ?? options[0]?.label ?? 'Warehouse';
+  const today = new Date().toLocaleDateString('en-IN', {timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric'});
   return (
     <section className="grid overflow-hidden rounded-[20px] border border-line bg-surface shadow-card md:grid-cols-[1.75fr_1fr]">
       <div className="p-5">
@@ -210,15 +209,12 @@ export function GFHero({module, title, subtitle}: {module: string; title: string
         <h2 className="mt-1.5 text-[1.7rem] font-bold tracking-tight">{title}</h2>
         <p className="mt-1 text-[0.74rem] text-ink-2">{subtitle}</p>
         <div className="mt-3 flex gap-2 text-[0.72rem] font-semibold">
-          <span className="rounded-md bg-muted px-2.5 py-1">Mother WH – Eluru</span>
-          <span className="rounded-md bg-orange-soft px-2.5 py-1 text-brand">Today</span>
+          <span className="rounded-md bg-muted px-2.5 py-1">{warehouse}</span>
+          <span className="rounded-md bg-orange-soft px-2.5 py-1 text-brand">{today}</span>
         </div>
       </div>
       <div className="relative hidden min-h-[150px] md:block">
         <Image src="/Warehouse Isometric Exterior.png" alt="" fill sizes="420px" className="object-cover" />
-        <span className="absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-surface/85 px-2.5 py-1 text-[0.72rem] text-ink-2 backdrop-blur">
-          27 Nov 2026, 10:42 AM (2 min ago) <RefreshCw size={11} />
-        </span>
       </div>
     </section>
   );

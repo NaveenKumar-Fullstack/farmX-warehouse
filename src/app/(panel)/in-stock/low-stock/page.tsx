@@ -1,92 +1,78 @@
 'use client';
 import {useRouter} from 'next/navigation';
-import {useState} from 'react';
-import {AlertTriangle, Check, List, PackageCheck} from 'lucide-react';
-import {orangeBtn, ProductCell, RefillCard, RefillHeader, RefillModal, RefillTabs, RTable, RTd, SmallBtn, Tag} from '@/components/refill/RefillKit';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {useResource} from '@/lib/hooks';
-import {refillRepository} from '@/repositories/refill.repository';
+import {useEffect, useState} from 'react';
+import {AlertTriangle, ClipboardList, PackagePlus, PackageX} from 'lucide-react';
+import {useLoad} from '@/api/useOp';
+import {nf, useDashScope} from '@/components/dashboard/useDash';
+import {Chips, ListState, orangeBtn, RefillCard, RefillHeader, RefillModal, RefillRowsTable, RefillTabs, REQUEST_KEY, SearchBox, SmallBtn, StatCard, useDebounced, useRefillSelection} from '@/components/refill/RefillKit';
+import {PageNav} from '@/components/stock/PageNav';
+import {productHref} from '@/components/stock/StockShell';
+import {refillRepository as repo} from '@/repositories/refill.repository';
+import {stockRepository, type Alert} from '@/repositories/stock.repository';
+import {useCan} from '@/store/shell';
 
-const ICON = {alert: AlertTriangle, list: List, check: Check, box: PackageCheck} as const;
+const TYPES = [
+  {key: 'all', label: 'All alerts'},
+  {key: 'low', label: 'Low stock'},
+  {key: 'out', label: 'Out of stock'},
+] as const;
 
+/** W4.06 Low Stock Alerts: SKUs at or below their minimum (stock/alerts), with the suggested refill. */
 export default function LowStockAlertsPage() {
   const router = useRouter();
-  const res = useResource(refillRepository.data);
-  const [open, setOpen] = useState(false);
-  const d = res.data;
-  if (res.status === 'error' && !d) return <ErrorState error={res.error} onRetry={res.retry} />;
-  if (!d) return <PageSkeleton />;
-  const rows = d.items.filter(i => i.stock < i.minimum);
+  const {warehouseId} = useDashScope();
+  const allowed = useCan()(REQUEST_KEY);
+  const [type, setType] = useState<(typeof TYPES)[number]['key']>('all');
+  const [text, setText] = useState('');
+  const q = useDebounced(text.trim());
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [row, setRow] = useState<Alert | null>(null);
+  const selection = useRefillSelection();
+  useEffect(() => setPage(1), [type, q, warehouseId]);
+
+  const kpis = useLoad(signal => stockRepository.alertKpis(warehouseId, {signal}), [warehouseId]);
+  const reqs = useLoad(signal => repo.kpis({warehouseId}, {signal}), [warehouseId]);
+  const list = useLoad(signal => stockRepository.alerts({type, warehouseId, q}, page, limit, {signal}), [type, warehouseId, q, page, limit]);
+  const rows = list.data?.items ?? [];
+  const k = kpis.data;
+  const kFail = kpis.status === 'error';
+  const start = () => {
+    const href = selection.start();
+    if (href) router.push(href);
+  };
 
   return (
     <div className="rise space-y-5">
-      <RefillHeader title="Low Stock Alerts" subtitle="Stock Refill & Procurement · W4.06 · Client-aligned operational workflow" flow />
+      <RefillHeader
+        title="Low Stock Alerts"
+        subtitle="Products at or below their minimum level, with the quantity needed to reach target."
+        actions={
+          allowed ? (
+            <button type="button" onClick={start} className={orangeBtn}>
+              {selection.picked.size ? `Request refill for ${selection.picked.size} selected` : 'Create refill request'}
+            </button>
+          ) : null
+        }
+      />
       <RefillTabs />
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {d.alertKpis.map(k => {
-          const Icon = ICON[k.icon as keyof typeof ICON];
-          return (
-            <div key={k.label} className="flex items-start gap-4 rounded-[20px] border border-line bg-surface p-5 shadow-card">
-              <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-muted text-ink">
-                <Icon size={19} className={k.icon === 'alert' ? 'fill-ink text-surface' : undefined} />
-              </span>
-              <div>
-                <p className="text-[0.76rem] text-ink-2">{k.label}</p>
-                <p className="text-[1.45rem] leading-tight font-bold">{k.value}</p>
-                <p className="mt-1 text-[0.72rem] font-medium text-green">{k.hint}</p>
-              </div>
-            </div>
-          );
-        })}
+        <StatCard icon={AlertTriangle} tone="amber" label="Low stock" value={k && nf(k.lowStock)} hint={k?.lowStockLabel} failed={kFail} />
+        <StatCard icon={PackageX} tone="red" label="Out of stock" value={k && nf(k.outOfStock)} hint={k?.outOfStockLabel} failed={kFail} />
+        <StatCard icon={PackagePlus} tone="orange" label="Suggested restock" value={k && nf(k.suggestedRestock)} hint={k?.suggestedLabel} failed={kFail} />
+        <StatCard icon={ClipboardList} tone="blue" label="Requests under review" value={reqs.data && nf(reqs.data.requests.underReview)} hint="This month, waiting for approval" failed={reqs.status === 'error'} />
       </div>
-      <RefillCard
-        title="Low-stock refill recommendations"
-        action={
-          <button type="button" onClick={() => setOpen(true)} className={orangeBtn}>
-            Create refill request
-          </button>
-        }>
-        <RTable head={['Product image & SKU', 'Brand · Batch', 'Warehouse location', 'Stock', 'Movement', 'Action']}>
-          {rows.map(r => (
-            <tr key={r.sku}>
-              <RTd>
-                <ProductCell name={r.name} sku={r.sku} emoji={r.emoji} />
-              </RTd>
-              <RTd>
-                <p>{r.brand}</p>
-                <p className="text-[0.72rem] text-ink-3">
-                  {r.batch} · {r.expiry}
-                </p>
-              </RTd>
-              <RTd>{r.location}</RTd>
-              <RTd>
-                <b>{r.stock}</b> {r.unit}
-              </RTd>
-              <RTd>
-                <Tag>{r.movement}</Tag>
-              </RTd>
-              <RTd>
-                <SmallBtn arrow onClick={() => router.push(`/storage?q=${encodeURIComponent(r.batch)}`)}>
-                  View batch
-                </SmallBtn>
-              </RTd>
-            </tr>
-          ))}
-        </RTable>
+      <RefillCard title="Low-stock refill recommendations">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <Chips tabs={TYPES} value={type} onChange={setType} label="Alert type" />
+          <SearchBox value={text} onChange={setText} placeholder="Search product or SKU" />
+        </div>
+        <ListState res={list} rows={rows.length} empty={q ? {title: 'No matching alert', body: 'Try another product name or SKU.'} : {title: 'No depletion alert', body: 'Every product with a reorder level is above its minimum. Levels are set in Reorder Rules.'}}>
+          <RefillRowsTable rows={rows} selection={allowed ? selection : undefined} action={r => (allowed ? <SmallBtn onClick={() => setRow(r)}>Request refill</SmallBtn> : <SmallBtn arrow href={productHref(r.product.variantId)}>View stock</SmallBtn>)} />
+        </ListState>
+        {list.data && list.status !== 'error' ? <PageNav meta={list.data.meta} page={page} limit={limit} rows={rows.length} onPage={setPage} onLimit={n => (setLimit(n), setPage(1))} /> : null}
       </RefillCard>
-      <div className="flex flex-wrap justify-between gap-2 text-[0.68rem] text-ink-3">
-        <span>FarmX Warehouse · 1280px source design · UX prototype / fictional sample data</span>
-        <span>Vendor ASN · ERP prepaid · auto FEFO · Super Admin stock adjustments</span>
-      </div>
-      <RefillModal
-        open={open}
-        data={d}
-        onClose={() => setOpen(false)}
-        onDone={() => {
-          setOpen(false);
-          router.push('/in-stock/restock/requests');
-        }}
-      />
+      <RefillModal row={row} onClose={() => setRow(null)} onDone={r => router.push(`/in-stock/restock/requests?id=${r.id}`)} />
     </div>
   );
 }

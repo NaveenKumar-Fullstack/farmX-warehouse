@@ -9,6 +9,7 @@ import {WorkerAvatar} from '@/components/illustrations';
 import {ComingSoon} from '@/components/ui/ApiStates';
 import {Card, LinkAction, Table, Td, Th, TONE_SOFT} from '@/components/ui/primitives';
 import {cn} from '@/lib/hooks';
+import {panelLink} from '@/lib/panelLink';
 import {commandRepository as C} from '@/repositories/command.repository';
 import {useMe, useWarehouseOptions} from '@/store/shell';
 
@@ -142,7 +143,7 @@ export default function RoleHomePage() {
                       <Td>{timeText(t.dueAt)}</Td>
                       <Td className="text-center">
                         {t.deepLink ? (
-                          <Link href={t.deepLink} className="font-semibold text-brand-deep hover:underline dark:text-brand">
+                          <Link href={panelLink(t.deepLink, t.source)} className="font-semibold text-brand-deep hover:underline dark:text-brand">
                             Open
                           </Link>
                         ) : (

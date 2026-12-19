@@ -10,10 +10,12 @@ import {NoActivity} from '@/components/dashboard/NoActivity';
 import {Block, DeltaText, ago, label, nf, useDashScope} from '@/components/dashboard/useDash';
 import {AssetImage} from '@/components/ui/AssetImage';
 import {ComingSoon} from '@/components/ui/ApiStates';
+import {rowLink} from '@/components/ui/CardLink';
 import {Icon} from '@/components/ui/Icon';
 import {TONE_HEX} from '@/components/ui/primitives';
 import {istToday} from '@/lib/dateRange';
 import {cn} from '@/lib/hooks';
+import {panelLink} from '@/lib/panelLink';
 import {dashboardRepository as R, type AlertSeverity, type OpsCards} from '@/repositories/dashboard.repository';
 import {useMe, useWarehouseOptions} from '@/store/shell';
 import type {OpsTile as Tile, StatusTone} from '@/types';
@@ -49,10 +51,10 @@ function Gauge({pct}: {pct: number}) {
 /** dashboard/ops-cards → the five operations tiles. */
 const tiles = (o: OpsCards): Tile[] => [
   {id: 'gate', title: 'Inbound & Gate', subtitle: 'Vehicles and dock arrivals', stats: [{value: nf(o.gate.inQueue), label: 'In Queue'}, {value: nf(o.gate.blocked), label: 'Blocked', tone: 'red'}], art: 'truck', live: true, href: '/gate'},
-  {id: 'putaway', title: 'Put-away', subtitle: 'Completed today vs pending', stats: [{value: nf(o.putaway.done), label: 'Done'}, {value: nf(o.putaway.pending), label: 'Pending'}], art: 'forklift', href: '/receiving'},
+  {id: 'putaway', title: 'Put-away', subtitle: 'Completed today vs pending', stats: [{value: nf(o.putaway.done), label: 'Done'}, {value: nf(o.putaway.pending), label: 'Pending'}], art: 'forklift', href: '/put-away'},
   {id: 'pick', title: 'Pick & Pack', subtitle: 'FEFO waves and scans', stats: [{value: nf(o.pickPack.inProgress), label: 'In Progress'}, {value: o.pickPack.completePct === null ? '—' : `${o.pickPack.completePct}%`, label: 'Complete', tone: 'green'}], art: 'rack', href: '/pick-pack'},
-  {id: 'dock', title: 'Dock Capacity', subtitle: 'Truck utilization', stats: [{value: `${nf(o.dock.inDock)} / ${nf(o.dock.total)}`, label: 'In Dock'}], art: 'dock', progress: o.dock.total > 0 ? Math.round((o.dock.inDock / o.dock.total) * 100) : 0, href: '/dispatch'},
-  {id: 'storage', title: 'Storage & Expiry', subtitle: 'Bin occupancy & near expiry', stats: [{value: nf(o.storage.nearExpiry), label: 'Near Expiry'}, {value: nf(o.storage.quarantine), label: 'Quarantine'}], art: 'box', ring: o.storage.occupiedPct ?? undefined, href: '/quarantine'},
+  {id: 'dock', title: 'Dock Capacity', subtitle: 'Truck utilization', stats: [{value: `${nf(o.dock.inDock)} / ${nf(o.dock.total)}`, label: 'In Dock'}], art: 'dock', progress: o.dock.total > 0 ? Math.round((o.dock.inDock / o.dock.total) * 100) : 0, href: '/gate/dock'},
+  {id: 'storage', title: 'Storage & Expiry', subtitle: 'Bin occupancy & near expiry', stats: [{value: nf(o.storage.nearExpiry), label: 'Near Expiry'}, {value: nf(o.storage.quarantine), label: 'Quarantine'}], art: 'box', ring: o.storage.occupiedPct ?? undefined, href: '/quality/quarantine'},
 ];
 
 export default function OverviewPage() {
@@ -77,9 +79,9 @@ export default function OverviewPage() {
   const k = kpis.data;
   const flow = k
     ? [
-        {label: 'Inbound', done: k.receivingPending.value === 0},
-        {label: 'Fulfilment', done: k.ordersInProcess.value === 0},
-        {label: 'Dispatch', done: k.dispatchReady.value === 0},
+        {label: 'Inbound', href: '/inbound/dashboard', done: k.receivingPending.value === 0},
+        {label: 'Fulfilment', href: '/fulfilment', done: k.ordersInProcess.value === 0},
+        {label: 'Dispatch', href: '/dispatch', done: k.dispatchReady.value === 0},
       ]
     : [];
 
@@ -134,19 +136,21 @@ export default function OverviewPage() {
               <p className="mt-1.5 text-[0.88rem] text-ink-2">Warehouse closing snapshot</p>
               <Block s={recon} h="h-32" className="mt-4">
                 {r => (
-                  <dl className="mt-4 space-y-3.5 border-t border-line pt-4">
+                  <ul className="mt-3 space-y-0.5 border-t border-line pt-3">
                     {[
-                      {label: 'Physical Stock', value: nf(r.physical)},
-                      {label: 'Accounting Stock', value: nf(r.accounting)},
-                      {label: 'Difference', value: r.variance === null ? '—' : `${nf(r.variance)} units`},
-                      {label: 'EOD status', value: r.status === 'NOT_AVAILABLE' ? '—' : label(r.status)},
+                      {label: 'Physical Stock', value: nf(r.physical), href: '/in-stock/physical'},
+                      {label: 'Accounting Stock', value: nf(r.accounting), href: '/in-stock/accounting'},
+                      {label: 'Difference', value: r.variance === null ? '—' : `${nf(r.variance)} units`, href: '/dashboard/reconciliation'},
+                      {label: 'EOD status', value: r.status === 'NOT_AVAILABLE' ? '—' : label(r.status), href: '/dashboard/reconciliation'},
                     ].map(x => (
-                      <div key={x.label} className="flex items-center justify-between text-[0.92rem]">
-                        <dt className="text-ink-2">{x.label}</dt>
-                        <dd className="font-semibold">{x.value}</dd>
-                      </div>
+                      <li key={x.label}>
+                        <Link href={x.href} className={cn(rowLink, 'flex min-h-8 items-center justify-between text-[0.92rem]')}>
+                          <span className="text-ink-2">{x.label}</span>
+                          <span className="font-semibold">{x.value}</span>
+                        </Link>
+                      </li>
                     ))}
-                  </dl>
+                  </ul>
                 )}
               </Block>
               <Link href="/dashboard/reconciliation" className="mt-4 flex items-center justify-center gap-1.5 border-t border-line pt-4 text-[1.07rem] font-semibold text-[#c2410c] hover:underline">
@@ -172,14 +176,14 @@ export default function OverviewPage() {
               {d => (
                 <div className="mt-6 grid grid-cols-3 gap-2">
                   {[
-                    {label: 'Assigned', value: nf(d.pendingTasks.total)},
-                    {label: 'Pick / Pack', value: `${nf(d.pendingTasks.pick)} / ${nf(d.pendingTasks.pack)}`},
-                    {label: 'Dispatch', value: nf(d.dispatchReady.value)},
+                    {label: 'Assigned', value: nf(d.pendingTasks.total), href: '/team/tasks'},
+                    {label: 'Pick / Pack', value: `${nf(d.pendingTasks.pick)} / ${nf(d.pendingTasks.pack)}`, href: '/pick-pack'},
+                    {label: 'Dispatch', value: nf(d.dispatchReady.value), href: '/dispatch/ready'},
                   ].map(x => (
-                    <div key={x.label}>
-                      <p className="text-[0.92rem] text-ink-2">{x.label}</p>
-                      <p className="mt-2 text-[1.3rem] font-semibold">{x.value}</p>
-                    </div>
+                    <Link key={x.label} href={x.href} className={cn(rowLink, 'mx-0 py-1.5')}>
+                      <span className="block text-[0.92rem] text-ink-2">{x.label}</span>
+                      <span className="mt-2 block text-[1.3rem] font-semibold">{x.value}</span>
+                    </Link>
                   ))}
                 </div>
               )}
@@ -188,7 +192,9 @@ export default function OverviewPage() {
             <div className="mt-3 flex items-center gap-2 text-[0.92rem] text-ink-2">
               {flow.map((f, i) => (
                 <span key={f.label} className="flex items-center gap-2">
-                  {f.label}
+                  <Link href={f.href} className="rounded hover:text-brand hover:underline">
+                    {f.label}
+                  </Link>
                   {i < flow.length - 1 ? <span className={cn('h-[5px] w-9 rounded-full', f.done ? 'bg-[#ff7a2f]' : 'bg-track')} /> : null}
                 </span>
               ))}
@@ -207,12 +213,15 @@ export default function OverviewPage() {
         {/* Capacity · Stock by · Alerts */}
         <div className="grid gap-4 lg:grid-cols-3">
           <Panel className="p-4">
-            <p className="flex items-center gap-3 text-[1.3rem] font-semibold">
+            <div className="flex items-center gap-3">
               <span className="grid size-9 place-items-center rounded-full bg-muted">
                 <Box size={18} />
               </span>
-              Capacity &amp; Load
-            </p>
+              <p className="flex-1 text-[1.3rem] font-semibold">Capacity &amp; Load</p>
+              <Link href="/in-stock/locations" className="inline-flex items-center gap-1 text-[0.92rem] font-semibold text-[#ff4a12] hover:underline">
+                View bins <ArrowRight size={14} />
+              </Link>
+            </div>
             <Block s={ops} h="h-32" className="mt-4">
               {o => (
                 <div className="mt-4 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
@@ -297,14 +306,16 @@ export default function OverviewPage() {
                 p.items.length === 0 ? (
                   <p className="mt-5 text-center text-[0.9rem] text-ink-3">No open alerts.</p>
                 ) : (
-                  <ul className="mt-5 space-y-4">
+                  <ul className="mt-4 space-y-1.5">
                     {p.items.slice(0, 4).map(x => (
-                      <li key={x.id} className="flex items-center gap-3 text-[0.92rem]">
+                      <li key={x.id}>
+                        <Link href={x.action?.deepLink ? panelLink(x.action.deepLink) : '/alerts'} className={cn(rowLink, 'flex min-h-8 items-center gap-3 text-[0.92rem]')}>
                         <span className="size-2.5 shrink-0 rounded-full" style={{background: TONE_HEX[SEV_TONE[x.severity]]}} />
                         <span className="min-w-0 flex-1 truncate">
                           {x.subject.label} — {x.detail}
                         </span>
                         <span className="shrink-0 text-[0.8rem] text-ink-3">{ago(x.raisedAt)}</span>
+                        </Link>
                       </li>
                     ))}
                   </ul>

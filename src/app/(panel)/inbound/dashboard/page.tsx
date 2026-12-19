@@ -6,8 +6,8 @@ import {useLoad} from '@/api/useOp';
 import {Chip} from '@/components/dashboard/DashKit';
 import {DashHero, HeroFilters} from '@/components/dashboard/Hero';
 import {ConsignmentCard} from '@/components/inbound/ConsignmentCard';
-import {AssetImage} from '@/components/ui/AssetImage';
 import {ApiErrorState, EmptyState, Pager} from '@/components/ui/ApiStates';
+import {CardLink, rowLink} from '@/components/ui/CardLink';
 import {Dropdown} from '@/components/ui/Dropdown';
 import {cn, fmt} from '@/lib/hooks';
 import {addDays, istToday} from '@/lib/dateRange';
@@ -32,12 +32,12 @@ const RULES = [
   {title: 'Goods Received Note (GRN)', text: 'Generated only after quantity, QC and documents are clear'},
 ];
 const STEPS = [
-  {n: '1.ASN', text: 'Vendor Shipment (Review &Verify)', icon: 'box', href: '/gate/asn'},
-  {n: '2.Gate', text: 'Vehicle Entry& Dock Schedule', icon: 'truck', href: '/gate'},
-  {n: '3.QC', text: 'Receiving & Quality Check', icon: 'shield', href: '/receiving/quality'},
-  {n: '4.GRN', text: 'Goods Received Note', icon: 'file', href: '/inbound'},
-  {n: '5.QR', text: 'Label Generation & Printing', icon: 'qr', href: '/qr-label'},
-  {n: '6.Put-away', text: 'Storage & Inventory Update', icon: 'warehouse', href: '/put-away'},
+  {n: '1. ASN', text: 'Vendor Shipment (Review & Verify)', icon: 'box', href: '/gate/asn'},
+  {n: '2. Gate', text: 'Vehicle Entry & Dock Schedule', icon: 'truck', href: '/gate'},
+  {n: '3. QC', text: 'Receiving & Quality Check', icon: 'shield', href: '/receiving/quality'},
+  {n: '4. GRN', text: 'Goods Received Note', icon: 'file', href: '/inbound'},
+  {n: '5. QR', text: 'Label Generation & Printing', icon: 'qr', href: '/qr-label'},
+  {n: '6. Put-away', text: 'Storage & Inventory Update', icon: 'warehouse', href: '/put-away'},
 ] as const;
 
 const action = (r: ShipmentRow) => (r.stage === 'EXPECTED' ? 'Review' : r.activeEntryId ? 'Track' : 'View');
@@ -61,10 +61,8 @@ export default function InboundDashboardPage() {
   const hero = (
     <DashHero
       title="Inbound Operations"
-      subtitle="Manage inbound shipments from vendor ASN to put-away."
-      badge={false}
-      art={<AssetImage name="truck" priority sizes="360px" className="hidden h-auto w-full max-w-[360px] justify-self-end md:block" />}>
-      <HeroFilters compact />
+      subtitle="Manage inbound shipments from vendor ASN to put-away.">
+      <HeroFilters />
     </DashHero>
   );
   if (!wh)
@@ -78,12 +76,12 @@ export default function InboundDashboardPage() {
   const o = overview.data;
   const n = (v: number | null | undefined) => (v === null || v === undefined ? '—' : fmt(v));
   const kpis = [
-    {label: 'EXPECTED TODAY', value: n(o?.expectedConsignments), icon: 'box'},
-    {label: 'AT GATE', value: n(o?.atGate), icon: 'truck'},
-    {label: 'IN RECEIVING / QC', value: o ? fmt(o.inReceiving + o.awaitingQc) : '—', icon: 'shield'},
-    {label: 'GRN READY', value: n(o?.grnReady), icon: 'file'},
-    {label: 'QR PENDING', value: n(o?.qrPending), icon: 'qr'},
-    {label: 'PUT-AWAY PENDING', value: n(o?.putawayPending), icon: 'warehouse'},
+    {label: 'EXPECTED TODAY', value: n(o?.expectedConsignments), href: '/inbound/expected', icon: 'box'},
+    {label: 'AT GATE', value: n(o?.atGate), href: '/gate', icon: 'truck'},
+    {label: 'IN RECEIVING / QC', value: o ? fmt(o.inReceiving + o.awaitingQc) : '—', href: '/receiving', icon: 'shield'},
+    {label: 'GRN READY', value: n(o?.grnReady), href: '/inbound/grn-queue', icon: 'file'},
+    {label: 'QR PENDING', value: n(o?.qrPending), href: '/qr-label/queue', icon: 'qr'},
+    {label: 'PUT-AWAY PENDING', value: n(o?.putawayPending), href: '/put-away', icon: 'warehouse'},
   ] as const;
   const rows = list.data?.items ?? [];
   const first = rows.find(r => r.stage !== 'COMPLETED') ?? rows[0];
@@ -97,7 +95,7 @@ export default function InboundDashboardPage() {
         {kpis.map(k => {
           const I = ICONS[k.icon];
           return (
-            <div key={k.label} className="rise flex items-center gap-3 rounded-[18px] border border-line bg-surface p-4 shadow-card">
+            <CardLink key={k.label} href={k.href} className="flex items-center gap-3 rounded-[18px] border border-line bg-surface p-4 shadow-card">
               <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-orange-soft text-[#a24a12] dark:text-orange">
                 <I size={18} />
               </span>
@@ -105,7 +103,7 @@ export default function InboundDashboardPage() {
                 <p className="text-[1.6rem] leading-none font-bold">{k.value}</p>
                 <p className="mt-1.5 text-[0.74rem] leading-tight font-semibold tracking-[0.08em] text-ink-2">{k.label}</p>
               </div>
-            </div>
+            </CardLink>
           );
         })}
       </div>
@@ -227,11 +225,15 @@ export default function InboundDashboardPage() {
           <p className="text-[0.74rem] font-semibold tracking-[0.1em] text-ink-2 uppercase">Exceptions</p>
           <h3 className="mt-1 text-[1.15rem] font-semibold">Needs follow-up</h3>
           <ul className="mt-2">
-            <li className="flex items-center justify-between border-b border-line py-2.5 text-[0.88rem]">
-              <span className="text-ink-2">QC holds</span> <b>{n(o?.qcHolds)}</b>
+            <li className="border-b border-line py-1">
+              <Link href="/receiving/quality" className={cn(rowLink, 'flex min-h-9 items-center justify-between text-[0.88rem]')}>
+                <span className="text-ink-2">QC holds</span> <b>{n(o?.qcHolds)}</b>
+              </Link>
             </li>
-            <li className="flex items-center justify-between border-b border-line py-2.5 text-[0.88rem]">
-              <span className="text-ink-2">Open discrepancies</span> <b>{n(o?.discrepancies)}</b>
+            <li className="border-b border-line py-1">
+              <Link href="/receiving/variances" className={cn(rowLink, 'flex min-h-9 items-center justify-between text-[0.88rem]')}>
+                <span className="text-ink-2">Open discrepancies</span> <b>{n(o?.discrepancies)}</b>
+              </Link>
             </li>
           </ul>
           <p className="mt-3 text-[0.8rem] font-semibold tracking-[0.06em] text-ink-2 uppercase">Unloaded without goods receipt</p>

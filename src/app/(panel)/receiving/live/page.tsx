@@ -105,7 +105,7 @@ export default function ReceivingLivePage() {
               <p className="mt-4 text-[0.82rem] text-ink-3">Select a warehouse for gate and GRN totals.</p>
             ) : null}
           </div>
-          <AssetImage name="truck" priority sizes="360px" className="hidden h-auto w-full max-w-[360px] justify-self-end md:block" />
+          <AssetImage name="warehouse" priority sizes="360px" className="hidden h-auto w-full max-w-[360px] justify-self-end md:block" />
         </div>
       </section>
 

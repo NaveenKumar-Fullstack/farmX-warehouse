@@ -1,421 +1,216 @@
 'use client';
-import {useState, type ReactNode} from 'react';
-import Image from 'next/image';
-import {useRouter} from 'next/navigation';
-import {BarChart3, Box, Check, ChevronLeft, ChevronRight, CircleCheck, ClipboardList, Info, MoveDiagonal, MoveHorizontal, MoveVertical, Package, RefreshCw, Scale, ShieldCheck, TriangleAlert} from 'lucide-react';
-import {PickHeader, PickTabs, PP, PTag, pbtn} from '@/components/pickpack/PickKit';
-import {ErrorState, PageSkeleton} from '@/components/ui/primitives';
-import {cn, useResource} from '@/lib/hooks';
-import {toast} from '@/store';
-import {pickVerifyRepository as repo, type WeightPayload, type WeightState} from '@/repositories/pickpack-verify.repository';
+import Link from 'next/link';
+import {useState} from 'react';
+import {AlertTriangle, ArrowRight, Check, Ruler, Scale, Trash2} from 'lucide-react';
+import {useLoad} from '@/api/useOp';
+import {Block, nf} from '@/components/dashboard/useDash';
+import {useWrite} from '@/components/dashboard/useWrite';
+import {Facts} from '@/components/fulfilment/FlowScreens';
+import {FloorTabs, Gate, KV, Notice, NumField, ShipmentPicker, WithIds, floorHref, inputCls, refused, toNum, type FloorIds} from '@/components/pickpack/FloorKit';
+import {BoxTabs, PackKpis, PackState, boxSize, toInput, usePacking} from '@/components/pickpack/PackKit';
+import {PCard, PickHeader, PP, PTag, pbtn} from '@/components/pickpack/PickKit';
+import {ComingSoon, EmptyState} from '@/components/ui/ApiStates';
+import {cn} from '@/lib/hooks';
+import {pickpackPackingRepository as repo, type PackBox, type PackingView} from '@/repositories/pickpack-packing.repository';
+import {useCan} from '@/store/shell';
 
-export default function WeightCheckPage() {
-  const res = useResource(repo.weight);
+const text = (n: number | null) => (n === null ? '' : String(n));
+
+/** Weight, size and seal of one open box. Saving sends every open box again, so the others stay as they are. */
+function BoxForm({v, box, onSaved}: {v: PackingView; box: PackBox; onSaved: (boxNo?: number) => void}) {
+  const can = useCan();
+  const w = useWrite();
+  const [f, setF] = useState({gross: text(box.grossKg), net: text(box.netKg), l: text(box.lengthCm), w: text(box.widthCm), h: text(box.heightCm), seal: box.sealNo ?? ''});
+  const set = (k: keyof typeof f) => (x: string) => setF(s => ({...s, [k]: x}));
+  const editable = box.status === 'OPEN' && v.shipment.status === 'PACKING' && !v.shipment.holdActive && can('fulfilment.manage');
+  const open = v.packages.filter(b => b.status === 'OPEN');
+  const at = open.findIndex(b => b.id === box.id);
+  const gross = toNum(f.gross);
+  const net = toNum(f.net);
+  const dims = [f.l, f.w, f.h].map(toNum);
+  const badDims = dims.some(d => d !== undefined && (d < 0.1 || d > 1000)) || (dims.some(d => d !== undefined) && dims.some(d => d === undefined));
+  const badNet = net !== undefined && gross !== undefined && net > gross;
+  const bad = gross === undefined || gross < 0.001 || gross > 5000 || badDims || badNet;
+
+  const save = async () => {
+    const r = await w.run(
+      k =>
+        repo.setPackages(
+          v.shipment.id,
+          {packages: open.map(b => (b.id === box.id ? {...toInput(b), grossKg: gross, netKg: net, lengthCm: dims[0], widthCm: dims[1], heightCm: dims[2], sealNo: f.seal.trim() || undefined} : toInput(b)))},
+          {idempotencyKey: k},
+        ),
+      {success: `Box ${box.boxNo} saved`, onError: refused('Box not saved', () => onSaved())},
+    );
+    if (r) onSaved(r.packages.filter(b => b.status === 'OPEN')[at]?.boxNo);
+  };
+  const remove = async () => {
+    const r = await w.run(k => repo.setPackages(v.shipment.id, {packages: open.filter(b => b.id !== box.id).map(toInput)}, {idempotencyKey: k}), {success: 'Box removed', onError: refused('Box not removed', () => onSaved())});
+    if (r) onSaved();
+  };
+
   return (
     <div className="space-y-5">
-      <PickHeader crumb="Weight & Dimension Check" title="Weight & Dimension Check" subtitle="Verify the correct SKU, QR code, manufacturer, batch and assigned pallet." noToday />
-      <PickTabs />
-      {res.status === 'error' ? <ErrorState error={res.error} onRetry={res.retry} /> : !res.data ? <PageSkeleton /> : <Weight data={res.data} />}
+      <div className="rounded-2xl border border-[#f6d2b4] bg-[#fff8f1] p-5 dark:bg-orange-soft/40">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-surface text-brand">
+            <Scale size={22} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="font-bold">Weighing station</p>
+            <p className="text-[0.82rem] text-ink-2">Put box {box.boxNo} on the scale and enter the reading.</p>
+          </div>
+          <span className="flex items-center gap-2 text-[0.78rem] text-ink-2">
+            Live scale <ComingSoon />
+          </span>
+        </div>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <NumField label="Gross weight" value={f.gross} onChange={set('gross')} unit="kg" disabled={!editable} />
+          <NumField label="Net weight (contents)" value={f.net} onChange={set('net')} unit="kg" disabled={!editable} error={badNet ? 'Net cannot be more than gross' : undefined} />
+        </div>
+      </div>
+      <div>
+        <p className="mb-3 flex items-center gap-2 font-bold">
+          <Ruler size={16} className="text-brand" /> Dimensions and seal
+        </p>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <NumField label="Length" value={f.l} onChange={set('l')} unit="cm" disabled={!editable} />
+          <NumField label="Width" value={f.w} onChange={set('w')} unit="cm" disabled={!editable} />
+          <NumField label="Height" value={f.h} onChange={set('h')} unit="cm" disabled={!editable} />
+        </div>
+        {badDims ? <p className="mt-2 text-[0.8rem] text-red">Enter all three sides, 0.1 to 1000 cm.</p> : null}
+        <label className="mt-4 block">
+          <span className="text-[0.78rem] font-semibold text-ink-2">Seal number</span>
+          <input value={f.seal} onChange={e => set('seal')(e.target.value)} maxLength={40} disabled={!editable} placeholder="Scan or type the seal" className={cn(inputCls, 'mt-1.5')} />
+        </label>
+      </div>
+      {editable ? (
+        <div className="flex flex-wrap gap-2.5">
+          <button type="button" disabled={w.busy} onClick={() => void remove()} className={pbtn('white')}>
+            <Trash2 size={15} /> Repack (remove box)
+          </button>
+          <button type="button" disabled={w.busy || bad} onClick={() => void save()} className={pbtn('orange', 'flex-1')}>
+            {w.busy ? 'Saving…' : 'Save measurements'}
+          </button>
+        </div>
+      ) : box.status !== 'OPEN' ? (
+        <Notice tone={box.status === 'VERIFIED' ? 'green' : 'red'}>{box.status === 'VERIFIED' ? 'This box is verified. Change its weight in the QC step, which checks it again.' : `QC found a problem: ${box.issueNote ?? 'see the QC step'}. Fix it and check the box again there.`}</Notice>
+      ) : null}
     </div>
   );
 }
 
-type Dim = 'l' | 'w' | 'h';
-const DIMS: {k: Dim; label: string; name: string; icon: ReactNode}[] = [
-  {k: 'l', label: 'L (Length)', name: 'Length', icon: <MoveHorizontal size={14} />},
-  {k: 'w', label: 'W (Width)', name: 'Width', icon: <MoveDiagonal size={14} />},
-  {k: 'h', label: 'H (Height)', name: 'Height', icon: <MoveVertical size={14} />},
-];
-const f3 = (n: number) => n.toFixed(3);
-const f1 = (n: number) => n.toFixed(1);
-const within = (v: number, [a, b]: [number, number]) => v >= a && v <= b;
-
-function Weight({data}: {data: WeightPayload}) {
-  const router = useRouter();
-  const [st, setSt] = useState<WeightState>(data.state);
-  const [wText, setWText] = useState(f3(data.state.weight));
-  const [dText, setDText] = useState<Record<Dim, string>>({l: f1(data.state.dims.l), w: f1(data.state.dims.w), h: f1(data.state.dims.h)});
-  const [weighing, setWeighing] = useState(false);
-  const [photo, setPhoto] = useState(0);
-  const [busy, setBusy] = useState<string | null>(null);
-
-  const persist = (next: WeightState) => {
-    setSt(next);
-    repo.saveWeight(next).catch((e: Error) => toast.error('Could not save measurement', e.message));
-  };
-  const commitWeight = (txt: string) => {
-    const v = Number(txt);
-    if (!Number.isFinite(v) || v <= 0) {
-      toast.error('Invalid weight', 'Enter a weight above 0 kg.');
-      setWText(f3(st.weight));
-      return;
-    }
-    const r = Math.round(v * 1000) / 1000;
-    setWText(f3(r));
-    if (r !== st.weight) persist({...st, weight: r, accepted: false});
-  };
-  const commitDim = (k: Dim, txt: string) => {
-    const v = Number(txt);
-    if (!Number.isFinite(v) || v <= 0) {
-      toast.error('Invalid dimension', 'Enter a size above 0 cm.');
-      setDText(d => ({...d, [k]: f1(st.dims[k])}));
-      return;
-    }
-    const r = Math.round(v * 10) / 10;
-    setDText(d => ({...d, [k]: f1(r)}));
-    if (r !== st.dims[k]) persist({...st, dims: {...st.dims, [k]: r}, accepted: false});
-  };
-  const weighAgain = () => {
-    setWeighing(true);
-    setTimeout(() => {
-      const r = Math.round((st.weight + (Math.random() - 0.5) * 0.06) * 1000) / 1000;
-      setWText(f3(r));
-      persist({...st, weight: r, accepted: false});
-      setWeighing(false);
-      toast.success('Weight captured', `Scale reading: ${f3(r)} kg`);
-    }, 800);
-  };
-
-  const {weight, dims} = st;
-  const [wMin, wMax] = data.weightRange;
-  const volumetric = Math.round(((dims.l * dims.w * dims.h) / data.divisor) * 1000) / 1000;
-  const chargeable = Math.max(weight, volumetric);
-  const weightOk = within(weight, data.weightRange);
-  const dimOk = Object.fromEntries(DIMS.map(d => [d.k, within(dims[d.k], data.dimRange[d.k])])) as Record<Dim, boolean>;
-  const allDimsOk = DIMS.every(d => dimOk[d.k]);
-  const blocking = (weightOk ? 0 : 1) + DIMS.filter(d => !dimOk[d.k]).length;
-
-  // Alerts: out-of-range values block; in-range values off the standard size are minor variances.
-  const alerts: {block: boolean; node: ReactNode}[] = [];
-  if (!weightOk)
-    alerts.push({
-      block: true,
-      node: (
-        <>
-          <b>Weight out of range:</b> measured {f3(weight)} kg is {weight > wMax ? 'above' : 'below'} the acceptable {f3(wMin)} – {f3(wMax)} kg.
-        </>
-      ),
-    });
-  DIMS.forEach(d => {
-    const v = dims[d.k];
-    const [a, b] = data.dimRange[d.k];
-    const nom = data.nominal[d.k];
-    if (!dimOk[d.k])
-      alerts.push({
-        block: true,
-        node: (
-          <>
-            <b>{d.name} out of range:</b> carton {d.name.toLowerCase()} is {f1(v)} cm, outside the acceptable {f1(a)} – {f1(b)} cm.
-          </>
-        ),
-      });
-    else if (Math.abs(v - nom) >= 0.05)
-      alerts.push({
-        block: false,
-        node: (
-          <>
-            <b>Minor variance:</b> Carton {d.name.toLowerCase()} is {v > nom ? '+' : '−'}
-            {f1(Math.abs(v - nom))} cm {v > nom ? 'above' : 'below'} the standard ({f1(nom)} cm) but within the acceptable range ({v > nom ? `≤ ${f1(b)}` : `≥ ${f1(a)}`} cm).
-          </>
-        ),
-      });
-  });
-
-  // Range slider: track spans half a range-width either side of the acceptable band.
-  const pad = (wMax - wMin) / 2;
-  const tMin = wMin - pad;
-  const tMax = wMax + pad;
-  const pos = (v: number) => Math.min(100, Math.max(0, ((v - tMin) / (tMax - tMin)) * 100));
-
-  const go = async (kind: 'accept' | 'qc' | 'repack') => {
-    if (kind === 'accept' && blocking) {
-      toast.error('Cannot accept weight', `${blocking} measurement${blocking > 1 ? 's are' : ' is'} out of range. Repack or send to QC.`);
-      return;
-    }
-    setBusy(kind);
-    try {
-      await repo.saveWeight({...st, accepted: kind === 'accept'});
-      if (kind === 'accept') {
-        toast.success('Weight accepted', `Chargeable weight ${f3(chargeable)} kg recorded.`);
-        router.push(PP.station);
-      } else if (kind === 'qc') {
-        toast.info('Sent to QC', 'Carton queued for packing QC & seal verification.');
-        router.push(PP.qc);
-      } else {
-        toast.info('Repack requested', 'Carton returned to the packing station for repacking.');
-        router.push(PP.station);
-      }
-    } catch (e) {
-      toast.error('Action failed', (e as Error).message);
-      setBusy(null);
-    }
-  };
-
+function Weighing({v, reload}: {v: PackingView; reload: () => void}) {
+  const id = v.shipment.id;
+  const [boxNo, setBoxNo] = useState<number | undefined>(undefined);
+  const rec = useLoad(sig => repo.cartonisation(id, sig), [id]);
+  const box = v.packages.find(b => b.boxNo === boxNo) ?? v.packages.find(b => b.status === 'OPEN' && b.grossKg === null) ?? v.packages[0];
+  const weighed = v.packages.length > 0 && v.packages.every(b => b.grossKg !== null);
+  if (!box)
+    return (
+      <PCard>
+        <EmptyState title="No box yet" body="Choose the box at the packing station, then weigh it here." />
+        <div className="flex justify-center pb-4">
+          <Link href={floorHref(PP.station, {shipment: id})} className={pbtn('orange')}>
+            Choose a box <ArrowRight size={15} />
+          </Link>
+        </div>
+      </PCard>
+    );
+  const weightCheck = box.rangeChecks.find(c => c.key === 'WEIGHT');
+  const diff = box.grossKg !== null && box.expectedGrossKg !== null ? box.grossKg - box.expectedGrossKg : null;
   return (
-    <>
-      <div className="grid items-start gap-5 lg:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_260px]">
-        {/* ---------- Column 1 ---------- */}
-        <div className="min-w-0 space-y-5">
-          <Card title="Weighing Station" icon={<Scale size={18} />} action={<PTag tone="orange">Connected</PTag>}>
-            <div className="grid gap-3 sm:grid-cols-[minmax(0,0.85fr)_minmax(0,1fr)]">
-              <div className="relative min-h-[150px] overflow-hidden rounded-2xl border border-line bg-muted">
-                <Image src={data.stationPhoto} alt="Carton on the weighing scale" fill sizes="(min-width: 1280px) 160px, 50vw" className="object-cover" />
-              </div>
-              <div className="min-w-0 space-y-3">
-                <div className="rounded-2xl border border-line bg-[#fff9f4] p-3 dark:bg-muted">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[0.76rem] text-ink-2">Measured Weight</span>
-                    <button type="button" onClick={weighAgain} disabled={weighing} title="Weigh again" aria-label="Weigh again" className="grid size-6 place-items-center rounded-md text-brand hover:bg-orange-soft disabled:opacity-50">
-                      {weighing ? <RefreshCw size={14} className="animate-spin" /> : <BarChart3 size={15} />}
-                    </button>
-                  </div>
-                  <label className="mt-1 flex items-baseline gap-1">
-                    <input
-                      type="number"
-                      step="0.001"
-                      min={0}
-                      inputMode="decimal"
-                      aria-label="Measured weight in kg"
-                      value={wText}
-                      onChange={e => setWText(e.target.value)}
-                      onBlur={e => commitWeight(e.target.value)}
-                      onKeyDown={e => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
-                      className={cn('w-full min-w-0 bg-transparent text-[1.9rem] leading-none font-bold tracking-tight outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none', !weightOk && 'text-red')}
-                    />
-                    <span className="text-[1rem] font-bold">kg</span>
-                  </label>
-                  <button type="button" onClick={weighAgain} disabled={weighing} className="mt-1 inline-flex items-center gap-1 text-[0.72rem] font-semibold text-brand hover:underline disabled:opacity-50">
-                    <RefreshCw size={11} /> {weighing ? 'Reading scale…' : 'Weigh again'}
-                  </button>
-                </div>
-                <div className="rounded-2xl border border-line bg-[#fff9f4] p-3 dark:bg-muted">
-                  <div className="flex items-start justify-between gap-2 text-[0.76rem]">
-                    <span className="text-ink-2">
-                      Acceptable
-                      <br />
-                      Range
-                    </span>
-                    <span className="text-right font-bold">
-                      {f3(wMin)} – {f3(wMax)}
-                      <br className="sm:hidden" /> kg
-                    </span>
-                  </div>
-                  <div className="relative mt-3 h-1.5 rounded-full bg-orange-soft" aria-hidden>
-                    <span className="absolute inset-y-0 rounded-full bg-[#ffb37a]" style={{left: `${pos(wMin)}%`, right: `${100 - pos(wMax)}%`}} />
-                    <span className={cn('absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow transition-[left]', weightOk ? 'bg-brand' : 'bg-red')} style={{left: `${pos(weight)}%`}} />
-                  </div>
-                </div>
-              </div>
-            </div>
-          </Card>
-
-          <Card
-            title={
-              <>
-                Volumetric Weight<span className="ml-1 text-[0.74rem] font-normal text-ink-3">(Air/Express)</span>
-              </>
-            }
-            icon={<Box size={18} />}
-            action={
-              <PTag tone="orange">
-                L × W × H ÷ {data.divisor.toLocaleString('en-IN')}
-              </PTag>
-            }>
-            <div className="grid gap-3 rounded-2xl border border-line bg-[#fff9f4] p-4 sm:grid-cols-2 dark:bg-muted">
-              <div className="min-w-0 sm:border-r sm:border-line sm:pr-3">
-                <p className="text-[1.55rem] font-bold tracking-tight">{f3(volumetric)} kg</p>
-                <p className="mt-1 text-[0.72rem] text-ink-3">
-                  ({f1(dims.l)} × {f1(dims.w)} × {f1(dims.h)}) ÷ {data.divisor.toLocaleString('en-IN')} = {f3(volumetric)} kg
-                </p>
-              </div>
-              <div className="min-w-0">
-                <p className="flex items-center gap-1 text-[0.76rem] text-ink-2">
-                  Chargeable Weight <Info size={12} className="text-ink-3" />
-                </p>
-                <p className="mt-1 text-[1.2rem] font-bold">{f3(chargeable)} kg</p>
-                <p className="mt-0.5 text-[0.72rem] text-ink-3">
-                  Higher of actual ({f3(weight)} kg) and volumetric ({f3(volumetric)} kg)
-                </p>
-              </div>
-            </div>
-          </Card>
-
-          <Card title="Verification Summary" icon={<CircleCheck size={18} />}>
-            <div className="-mx-1 overflow-x-auto">
-              <table className="w-full min-w-[330px] text-left text-[0.8rem]">
-                <thead className="bg-muted/60 text-[0.74rem] text-ink-2">
-                  <tr>
-                    <th className="rounded-l-lg px-3 py-2.5 font-semibold">Check Item</th>
-                    <th className="px-2 py-2.5 font-semibold">Measured</th>
-                    <th className="px-2 py-2.5 font-semibold">Acceptable Range</th>
-                    <th className="rounded-r-lg px-2 py-2.5 font-semibold">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <SumRow item="Weight (Actual)" measured={`${f3(weight)} kg`} range={`${f3(wMin)} – ${f3(wMax)} kg`} ok={weightOk} />
-                  {DIMS.map(d => (
-                    <SumRow key={d.k} item={d.name} measured={`${f1(dims[d.k])} cm`} range={`${f1(data.dimRange[d.k][0])} – ${f1(data.dimRange[d.k][1])} cm`} ok={dimOk[d.k]} />
-                  ))}
-                  <SumRow item="Volumetric Weight" measured={`${f3(volumetric)} kg`} range="—" tag="Reference" />
-                  <SumRow item="Chargeable Weight" measured={`${f3(chargeable)} kg`} range="—" tag="Final" />
-                </tbody>
-              </table>
-            </div>
-          </Card>
+    <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
+      <PCard title="Weigh and measure" sub="One box at a time.">
+        <BoxTabs boxes={v.packages} value={box.boxNo} onChange={setBoxNo} />
+        <div className="mt-5">
+          <BoxForm
+            key={`${box.id}-${box.version}`}
+            v={v}
+            box={box}
+            onSaved={n => {
+              setBoxNo(n);
+              reload();
+            }}
+          />
         </div>
-
-        {/* ---------- Column 2 ---------- */}
-        <div className="min-w-0 space-y-5">
-          <Card title="Dimension Measurement" icon={<Package size={18} />} action={<PTag tone="grey">Unit: cm</PTag>}>
-            <div className="grid grid-cols-3 gap-2.5">
-              {DIMS.map(d => (
-                <label key={d.k} className={cn('flex min-w-0 flex-col items-center rounded-2xl border bg-[#fff9f4] px-1.5 py-3 text-center dark:bg-muted', dimOk[d.k] ? 'border-line' : 'border-red/50')}>
-                  <span className="text-brand">{d.icon}</span>
-                  <span className="mt-1 text-[0.72rem] text-ink-2">{d.label}</span>
-                  <span className="mt-1 flex items-baseline justify-center">
-                    <input
-                      type="number"
-                      step="0.1"
-                      min={0}
-                      inputMode="decimal"
-                      aria-label={`${d.name} in cm`}
-                      value={dText[d.k]}
-                      onChange={e => setDText(t => ({...t, [d.k]: e.target.value}))}
-                      onBlur={e => commitDim(d.k, e.target.value)}
-                      onKeyDown={e => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
-                      className={cn('w-[3.4ch] min-w-0 bg-transparent text-right text-[1.35rem] font-bold outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none', !dimOk[d.k] && 'text-red')}
-                    />
-                    <span className="text-[0.74rem] font-semibold text-ink-2">cm</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-            <div className="mt-3 rounded-2xl border border-line bg-[#fff9f4] px-3.5 py-3 dark:bg-muted">
-              <p className="text-[0.74rem] text-ink-2">Acceptable Range (L × W × H)</p>
-              <p className="mt-1 text-[0.82rem] font-bold">
-                {DIMS.map(d => `${f1(data.dimRange[d.k][0])} – ${f1(data.dimRange[d.k][1])}`).join(' × ')} cm
-              </p>
-            </div>
-          </Card>
-
-          <Card title="Carton Preview" icon={<Package size={18} />}>
-            <div className="relative rounded-2xl border border-line bg-muted/50 p-3">
-              <div className="relative aspect-[16/9] overflow-hidden rounded-xl bg-muted">
-                <Image key={photo} src={data.photos[photo]} alt={`Carton photo ${photo + 1} of ${data.photos.length}`} fill sizes="(min-width: 1280px) 320px, 90vw" className="fade-in object-cover" />
-              </div>
-              <button type="button" aria-label="Previous photo" onClick={() => setPhoto(p => (p - 1 + data.photos.length) % data.photos.length)} className="absolute top-1/2 left-1 grid size-7 -translate-y-1/2 place-items-center rounded-full border border-line bg-surface shadow-card hover:text-brand">
-                <ChevronLeft size={14} />
-              </button>
-              <button type="button" aria-label="Next photo" onClick={() => setPhoto(p => (p + 1) % data.photos.length)} className="absolute top-1/2 right-1 grid size-7 -translate-y-1/2 place-items-center rounded-full border border-line bg-surface shadow-card hover:text-brand">
-                <ChevronRight size={14} />
-              </button>
-            </div>
-            <div className="mt-3 flex justify-center gap-2.5">
-              {data.photos.map((p, i) => (
-                <button key={p} type="button" aria-label={`Show photo ${i + 1}`} aria-current={i === photo} onClick={() => setPhoto(i)} className={cn('relative h-10 w-14 overflow-hidden rounded-lg border-2 transition', i === photo ? 'border-brand' : 'border-transparent opacity-80 hover:opacity-100')}>
-                  <Image src={p} alt="" fill sizes="56px" className="object-cover" />
-                </button>
-              ))}
-            </div>
-          </Card>
-
-          <Card title="Discrepancy & Alerts" icon={<TriangleAlert size={18} />} action={<PTag tone={blocking ? 'red' : alerts.length ? 'red' : 'green'}>{alerts.length ? `${alerts.length} Issue${alerts.length > 1 ? 's' : ''}` : 'No Issues'}</PTag>}>
-            <div className="space-y-3">
-              {alerts.map((a, i) => (
-                <div key={i} className={cn('flex gap-2.5 rounded-2xl border px-3.5 py-3 text-[0.8rem] leading-relaxed', a.block ? 'border-red/30 bg-red-soft [&_b]:text-red' : 'border-brand/30 bg-orange-soft/60 [&_b]:text-brand')}>
-                  <TriangleAlert size={15} className={cn('mt-0.5 shrink-0', a.block ? 'text-red' : 'text-brand')} />
-                  <p>{a.node}</p>
-                </div>
-              ))}
-              <div className="flex gap-2.5 rounded-2xl border border-line px-3.5 py-3 text-[0.8rem] leading-relaxed text-ink-2">
-                <Info size={15} className="mt-0.5 shrink-0 text-ink-3" />
-                <p>{blocking ? `${blocking} blocking issue${blocking > 1 ? 's' : ''}. Repack the carton or send it to QC before dispatch.` : 'No blocking issues. Continue if packaging is intact and seal is proper.'}</p>
-              </div>
-            </div>
-          </Card>
-        </div>
-
-        {/* ---------- Column 3 ---------- */}
-        <div className="grid min-w-0 gap-5 sm:grid-cols-2 lg:col-span-2 xl:col-span-1 xl:grid-cols-1">
-          <Card title="Shipment Packaging Details" icon={<ClipboardList size={18} />}>
-            <dl className="space-y-3 text-[0.8rem]">
-              {data.shipment.map(([k, v]) => (
-                <div key={k} className="flex items-start justify-between gap-3">
-                  <dt className="text-ink-2">{k}</dt>
-                  <dd className="text-right font-bold">{v}</dd>
-                </div>
-              ))}
-            </dl>
-          </Card>
-
-          <Card title="Shipping Readiness" icon={<Package size={18} />}>
-            <div className="space-y-2.5">
-              <Ready label="Weight Check" ok={weightOk} value={weightOk ? 'Within Range' : 'Out of Range'} />
-              <Ready label="Dimension Check" ok={allDimsOk} value={allDimsOk ? 'Within Range' : 'Out of Range'} />
-              <Ready label="Chargeable Weight" ok value={`${f3(chargeable)} kg`} plain />
-              <Ready label="Packaging Status" ok={!blocking} value={blocking ? 'On Hold' : st.accepted ? 'Accepted' : 'Ready'} plain />
-            </div>
-          </Card>
-        </div>
+      </PCard>
+      <div className="min-w-0 space-y-4">
+        <PCard title="Weight check" action={weightCheck ? weightCheck.ok ? <PTag tone="green" check>In range</PTag> : <PTag tone="red">Out of range</PTag> : <PTag>Not checked</PTag>}>
+          <KV
+            rows={[
+              ['Measured', box.grossKg === null ? '—' : `${nf(box.grossKg, 3)} kg`],
+              ['Expected', box.expectedGrossKg === null ? '—' : `${nf(box.expectedGrossKg, 3)} kg`],
+              ['Allowed difference', box.toleranceKg === null ? '—' : `± ${nf(box.toleranceKg, 3)} kg`],
+              ['Difference', diff === null ? '—' : `${diff > 0 ? '+' : ''}${nf(diff, 3)} kg`],
+              ['Volumetric', box.dimWeightKg === null ? '—' : `${nf(box.dimWeightKg, 3)} kg`],
+              ['Chargeable', box.chargeableKg === null ? '—' : `${nf(box.chargeableKg, 3)} kg`],
+            ]}
+          />
+          {weightCheck && !weightCheck.ok ? (
+            <p role="alert" className="mt-3 flex items-start gap-2 rounded-xl bg-red-soft px-3.5 py-2.5 text-[0.84rem] font-medium text-red">
+              <AlertTriangle size={15} className="mt-0.5 shrink-0" /> The weight does not match the contents. Open the box and check the items.
+            </p>
+          ) : box.expectedGrossKg === null ? (
+            <p className="mt-3 text-[0.8rem] text-ink-3">The expected weight appears when the net weight and the box type are known.</p>
+          ) : null}
+        </PCard>
+        <PCard title="Package details">
+          <Facts
+            rows={[
+              ['Label', box.code ?? '—'],
+              ['Box type', box.material?.name ?? box.packageType],
+              ['Size', boxSize(box)],
+              ['Seal', box.sealNo ?? '—'],
+              ['Shipper', box.shipperTag ?? '—'],
+              ['Temperature', box.tempMinC === null || box.tempMaxC === null ? '—' : `${nf(box.tempMinC, 1)} to ${nf(box.tempMaxC, 1)} °C`],
+            ]}
+          />
+          <div className="mt-4 rounded-xl bg-muted px-3.5 py-2.5 text-[0.82rem] text-ink-2">
+            <Block s={rec} h="h-5">{c => <span>{c.recommended ? `Recommended: ${nf(c.recommended.packageCount)} × ${c.recommended.material.name}` : 'No box recommendation for this shipment'}</span>}</Block>
+          </div>
+        </PCard>
+        <PCard title="Shipping readiness">
+          <ul className="space-y-2.5 text-[0.86rem]">
+            {[
+              {t: 'All items scanned', ok: v.readiness.allScanned && v.totals.picked > 0},
+              {t: 'Every box weighed', ok: weighed},
+              {t: 'Every box verified in QC', ok: v.readiness.allVerified},
+            ].map(x => (
+              <li key={x.t} className="flex items-center gap-2.5">
+                <span className={cn('grid size-5 shrink-0 place-items-center rounded-full', x.ok ? 'bg-green text-white' : 'border border-line-strong')}>{x.ok ? <Check size={12} strokeWidth={3} /> : null}</span>
+                <span className={cn(!x.ok && 'text-ink-2')}>{x.t}</span>
+              </li>
+            ))}
+          </ul>
+          <Link href={floorHref(PP.qc, {shipment: id})} className={pbtn(weighed ? 'orange' : 'white', 'mt-4 w-full')}>
+            Continue to QC <ArrowRight size={15} />
+          </Link>
+        </PCard>
       </div>
-
-      <div className="flex flex-wrap justify-end gap-3 pt-1">
-        <button type="button" onClick={() => go('repack')} disabled={busy !== null} className={pbtn('white', 'h-12 px-6')}>
-          <Package size={16} className="text-brand" /> Repack
-        </button>
-        <button type="button" onClick={() => go('qc')} disabled={busy !== null} className={pbtn('white', 'h-12 px-6')}>
-          <ShieldCheck size={16} className="text-brand" /> Send to QC
-        </button>
-        <button type="button" onClick={() => go('accept')} disabled={busy !== null} className={pbtn('orange', 'h-12 px-7')}>
-          <Check size={16} strokeWidth={3} /> {busy === 'accept' ? 'Accepting…' : 'Accept Weight'}
-        </button>
-      </div>
-    </>
+    </div>
   );
 }
 
-function Card({title, icon, action, children}: {title: ReactNode; icon: ReactNode; action?: ReactNode; children: ReactNode}) {
+function WeightScreen({ids}: {ids: FloorIds}) {
+  const pack = usePacking(ids);
   return (
-    <section className="min-w-0 rounded-[20px] border border-line bg-surface p-4 shadow-card">
-      <div className="mb-3.5 flex items-start gap-2">
-        <span className="mt-0.5 text-brand">{icon}</span>
-        <h2 className="min-w-0 flex-1 text-[1.02rem] font-bold tracking-tight">{title}</h2>
-        {action}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function SumRow({item, measured, range, ok, tag}: {item: string; measured: string; range: string; ok?: boolean; tag?: string}) {
-  return (
-    <tr className="border-b border-line last:border-0">
-      <td className="px-3 py-3 text-ink">{item}</td>
-      <td className="px-2 py-3 font-bold">{measured}</td>
-      <td className="px-2 py-3 text-ink-3">{range}</td>
-      <td className="px-2 py-3">
-        {tag ? (
-          <PTag tone="grey">{tag}</PTag>
-        ) : ok ? (
-          <span className="inline-flex items-start gap-1 rounded-xl bg-orange-soft px-2 py-1 text-[0.72rem] leading-tight font-semibold text-brand">
-            <Check size={11} strokeWidth={3} className="mt-px shrink-0" /> Within Range
-          </span>
-        ) : (
-          <span className="inline-flex items-start gap-1 rounded-xl bg-red-soft px-2 py-1 text-[0.72rem] leading-tight font-semibold text-red">
-            <TriangleAlert size={11} className="mt-px shrink-0" /> Out of Range
-          </span>
+    <div className="space-y-5">
+      <PickHeader crumb="Weight Check" title="Weight & Dimension Check" subtitle="Weigh and measure every box before sealing it." noToday />
+      <FloorTabs ids={ids} />
+      <Gate s={pack} has={!!(ids.task || ids.shipment)} chooser={<ShipmentPicker stage="packing" title="Choose a shipment to weigh" empty="No shipment is being packed" />}>
+        {v => (
+          <div className="space-y-4">
+            <PackState v={v} ids={ids} screen="pack" />
+            <PackKpis v={v} />
+            <Weighing v={v} reload={pack.retry} />
+          </div>
         )}
-      </td>
-    </tr>
+      </Gate>
+    </div>
   );
 }
 
-function Ready({label, value, ok, plain}: {label: string; value: string; ok: boolean; plain?: boolean}) {
-  return (
-    <div className="flex items-center gap-2.5 rounded-xl border border-line bg-[#fff9f4] px-3 py-2.5 text-[0.8rem] dark:bg-muted">
-      <span className={cn('grid size-4 shrink-0 place-items-center rounded-full', ok ? 'bg-orange-soft text-brand' : 'bg-red-soft text-red')}>{ok ? <Check size={10} strokeWidth={3} /> : <TriangleAlert size={9} />}</span>
-      <span className="min-w-0 flex-1 text-ink-2">{label}</span>
-      <span className={cn('text-right font-bold', plain ? 'text-ink' : ok ? 'text-brand' : 'text-red')}>{value}</span>
-    </div>
-  );
+export default function WeightCheckPage() {
+  return <WithIds>{ids => <WeightScreen ids={ids} />}</WithIds>;
 }

@@ -383,3 +383,10 @@ body {
 .slide-in {
   animation: slide-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
+/* Grid and flex-card children may shrink, so a wide table scrolls inside its card instead of widening the page. */
+@layer base {
+  .grid > * {
+    min-width: 0;
+  }
+}

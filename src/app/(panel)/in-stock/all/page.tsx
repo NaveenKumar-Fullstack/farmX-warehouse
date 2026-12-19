@@ -64,7 +64,7 @@ function AllStockView() {
   const scope = useDashScope();
   const warehouseId = sp.get('warehouseId') ?? scope.warehouseId;
   const [tab, setTab] = useState<Velocity | ''>(() => (VELOCITIES as string[]).includes(sp.get('velocity') ?? '') ? (sp.get('velocity') as Velocity) : '');
-  const [f, setF] = useState<F>(EMPTY);
+  const [f, setF] = useState<F>(() => ({...EMPTY, status: (STOCK_STATUSES as string[]).includes(sp.get('status') ?? '') ? sp.get('status')! : ''}));
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(20);

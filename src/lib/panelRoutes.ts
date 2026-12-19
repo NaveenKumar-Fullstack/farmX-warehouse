@@ -6,6 +6,13 @@ const ROUTES: Record<string, (id: string) => string> = {
   receiving: id => `/receiving/${encodeURIComponent(id)}`,
   gate_shipment: id => `/gate/shipments/${encodeURIComponent(id)}`,
   sku: id => `/in-stock/product/${encodeURIComponent(id)}`,
+  bin: id => `/storage/bin/${encodeURIComponent(id)}`,
+  batch: id => `/in-stock/batch/${encodeURIComponent(id)}`,
+  receipt: id => `/inbound/grn/${encodeURIComponent(id)}`,
+  grn: id => `/inbound/grn/${encodeURIComponent(id)}`,
+  restock: id => `/in-stock/restock/requests?id=${encodeURIComponent(id)}`,
+  po: id => `/in-stock/restock/requests?id=${encodeURIComponent(id)}`,
+  asn: id => `/inbound/shipments/${encodeURIComponent(id)}`,
 };
 
 export const panelRouteFor = (type: string, id: string, fallbackQuery?: string): string =>

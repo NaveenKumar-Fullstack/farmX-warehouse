@@ -10,7 +10,7 @@ import {useShellStore} from '@/store/shell';
 import {Sidebar} from './Sidebar';
 import {Topbar} from './Topbar';
 
-const OWN_BAR = ['/dashboard/shipments', '/dashboard/smart', '/inbound/dashboard'];
+const OWN_BAR = ['/dashboard/shipments', '/dashboard/smart'];
 /** Figma draws the shipment dashboard edge to edge; its top nav opens the sidebar as a drawer. */
 const FULL_WIDTH = ['/dashboard/shipments'];
 
@@ -56,7 +56,7 @@ export function PanelShell({children}: {children: React.ReactNode}) {
     // Skeleton of the shell (not a blank page) while the saved session loads.
     return (
       <div className="flex min-h-screen" aria-busy="true" aria-label="Loading workspace">
-        <div className="hidden w-[236px] shrink-0 border-r border-side-line bg-side p-4 lg:block">
+        <div className="hidden w-[268px] shrink-0 border-r border-side-line bg-side p-4 lg:block">
           <div className="skeleton h-10 w-32 rounded-xl" />
           <div className="mt-8 space-y-3">
             {Array.from({length: 12}, (_, i) => (

@@ -36,6 +36,7 @@ import {useDashScope} from '@/components/dashboard/useDash';
 import {useLoad} from '@/api/useOp';
 import {isApiError} from '@/api/errors';
 import {cn} from '@/lib/hooks';
+import {panelLink} from '@/lib/panelLink';
 import {teamRepository as repo, type TeamTask, type TeamTaskPriority, type TeamTaskRow, type TeamTaskStatus, type TeamTaskType} from '@/repositories/team.repository';
 import {toast} from '@/store';
 import {useCan, useMe} from '@/store/shell';
@@ -120,7 +121,7 @@ function Column({warehouseId, status, f, version, supervisor, meId, onOpen, onDr
                     {next === 'DONE' ? 'Done' : 'Next'} <ArrowRight size={11} />
                   </button>
                 ) : !general && t.deepLink ? (
-                  <Link href={t.deepLink} className="ml-auto text-[0.66rem] font-semibold text-brand hover:underline">
+                  <Link href={panelLink(t.deepLink, t.type)} className="ml-auto text-[0.66rem] font-semibold text-brand hover:underline">
                     Open
                   </Link>
                 ) : null}
@@ -373,7 +374,7 @@ function StaffBoard({warehouseId}: {warehouseId: string}) {
               version={version}
               supervisor={supervisor}
               meId={me?.user.id}
-              onOpen={r => (r.type === 'GENERAL' ? setOpen(r.taskId) : r.deepLink ? window.location.assign(r.deepLink) : null)}
+              onOpen={r => (r.type === 'GENERAL' ? setOpen(r.taskId) : r.deepLink ? window.location.assign(panelLink(r.deepLink, r.type)) : null)}
               onDrop={move}
               dropOn={dropOn}
               setDropOn={setDropOn}
@@ -399,7 +400,7 @@ function MyTasks() {
     <tr key={t.source + t.id}>
       <TTd className="font-medium">
         {t.deepLink ? (
-          <Link href={t.deepLink} className="hover:text-brand">
+          <Link href={panelLink(t.deepLink, t.source)} className="hover:text-brand">
             {t.label}
           </Link>
         ) : (

@@ -28,6 +28,7 @@ import {useLoad} from '@/api/useOp';
 import {useDashScope} from '@/components/dashboard/useDash';
 import {humanize, TRANSFER_JOURNEY, whText} from '@/components/transfer/TransferFlow';
 import {PageSkeleton} from '@/components/ui/primitives';
+import {CardLink} from '@/components/ui/CardLink';
 import {cn} from '@/lib/hooks';
 import {paise, transferRepository, type TransferAnalytics, type TransferKpis} from '@/repositories/transfer.repository';
 
@@ -48,16 +49,16 @@ function Panel({title, icon, action, children, className}: {title: ReactNode; ic
   );
 }
 
-function Kpi({label, value, icon, tile, delta}: {label: string; value: number | null | undefined; icon: ReactNode; tile: string; delta: ReactNode}) {
+function Kpi({label, value, icon, tile, delta, href}: {href?: string; label: string; value: number | null | undefined; icon: ReactNode; tile: string; delta: ReactNode}) {
   return (
-    <div className="flex min-w-0 items-center gap-3.5 rounded-[18px] border border-line bg-surface px-4 py-5 shadow-card">
+    <CardLink href={href} className="flex min-w-0 items-center gap-3.5 rounded-[18px] border border-line bg-surface px-4 py-5 shadow-card">
       <span className={cn('grid size-12 shrink-0 place-items-center rounded-xl', tile)}>{icon}</span>
       <div className="min-w-0">
         <p className="text-[0.74rem] leading-tight text-ink-2">{label}</p>
         <p className="mt-0.5 text-[1.55rem] leading-tight font-bold">{fmt(value)}</p>
         <div className="mt-0.5 text-[0.68rem] font-medium">{delta}</div>
       </div>
-    </div>
+    </CardLink>
   );
 }
 
@@ -301,10 +302,10 @@ export default function WarehouseTransfersPage() {
 
       <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-5">
         <Kpi label="Total Transfers" value={k.total} tile="bg-orange-soft text-brand" icon={<ArrowLeftRight size={20} />} delta={<Delta pct={k.delta?.changePct.total} />} />
-        <Kpi label="In Transit" value={k.inTransit} tile="bg-blue-soft text-blue" icon={<Truck size={20} />} delta={<span className="text-ink-3">{paise(k.valueInTransitPaise)} on the way</span>} />
-        <Kpi label="Completed" value={k.completed} tile="bg-green-soft text-green" icon={<CircleCheck size={20} />} delta={<Delta pct={k.delta?.changePct.completed} />} />
+        <Kpi label="In Transit" href="/transfer/in-transit" value={k.inTransit} tile="bg-blue-soft text-blue" icon={<Truck size={20} />} delta={<span className="text-ink-3">{paise(k.valueInTransitPaise)} on the way</span>} />
+        <Kpi label="Completed" href="/transfer/completed" value={k.completed} tile="bg-green-soft text-green" icon={<CircleCheck size={20} />} delta={<Delta pct={k.delta?.changePct.completed} />} />
         <Kpi
-          label="Pending Approval"
+          label="Pending Approval" href="/transfer/approvals"
           value={k.pendingApproval}
           tile="bg-[#fff6d6] text-[#e0a100] dark:bg-amber-soft dark:text-amber"
           icon={<Clock size={20} />}
@@ -315,15 +316,13 @@ export default function WarehouseTransfersPage() {
           }
         />
         <Kpi
-          label="Exceptions"
+          label="Exceptions" href="/transfer/variances"
           value={k.exceptions}
           tile="bg-red-soft text-red"
           icon={<TriangleAlert size={20} />}
           delta={
             k.openClaims ? (
-              <Link href="/transfer/variances" className="text-red hover:underline">
-                {fmt(k.openClaims)} open claims
-              </Link>
+              <span className="text-red">{fmt(k.openClaims)} open claims</span>
             ) : (
               <span className="text-ink-3">No open claims</span>
             )

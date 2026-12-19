@@ -10,7 +10,8 @@ import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {ArrowRight, Download, FileSearch, Loader2} from 'lucide-react';
 import {type FlowConfig, GFCard, GFHero, GFPage, GFTabs} from '@/components/flow/GuidedFlowKit';
 import {orangeBtn, RTable, RTd, SmallBtn, Tag} from '@/components/refill/RefillKit';
-import {useDashScope} from '@/components/dashboard/useDash';
+import {DashKpis, DashPanel, ModuleDashboard} from '@/components/dashboard/ModuleDashboard';
+import {Block, money, nf, useDashScope} from '@/components/dashboard/useDash';
 import {useWrite} from '@/components/dashboard/useWrite';
 import {ApiErrorState, ComingSoon, Pager} from '@/components/ui/ApiStates';
 import {saveFile} from '@/api/download';
@@ -18,6 +19,7 @@ import {errorMessage, isApiError} from '@/api/errors';
 import {useKeyset} from '@/api/useKeyset';
 import {useLoad} from '@/api/useOp';
 import {cn} from '@/lib/hooks';
+import {dashboardRepository} from '@/repositories/dashboard.repository';
 import {CSV, DOCS, reportsRepository as repo, type CsvId, type DocId, type ExportJob, type ExportType, type Query} from '@/repositories/reports.repository';
 import {toast} from '@/store';
 import {useCan} from '@/store/shell';
@@ -464,7 +466,7 @@ function Throughput() {
   if (res.status === 'error') return <ApiErrorState error={res.error} onRetry={res.retry} />;
   const s = res.data?.series ?? [];
   if (!res.data) return <p className="py-10 text-center text-[0.8rem] text-ink-3">Loading…</p>;
-  if (!s.length) return <p className="py-10 text-center text-[0.8rem] text-ink-3">No movements in this period.</p>;
+  if (!s.some(d => d.inbound || d.outbound)) return <p className="py-10 text-center text-[0.8rem] text-ink-3">No movements in this period.</p>;
   const max = Math.max(1, ...s.flatMap(d => [d.inbound, d.outbound]));
   return (
     <div>
@@ -487,52 +489,49 @@ function Throughput() {
   );
 }
 
-const LINKS: {title: string; text: string; href: string; perm: string}[] = [
-  {title: 'Returns analytics', text: 'Trend, reasons, cycle time, return rate', href: '/returns', perm: 'returns.view'},
-  {title: 'Transfer analytics', text: 'Transfers, lead time and variances', href: '/transfer', perm: 'inventory.view'},
-  {title: 'Quality dashboard', text: 'Samples, COAs, quarantine', href: '/quality', perm: 'quality.view'},
-];
-
 export function ReportsDashboardScreen() {
   const can = useCan();
-  const box = 'rounded-[18px] border border-line bg-surface p-4 shadow-card';
+  const {warehouseId, period} = useDashScope();
+  const [tick, setTick] = useState(0);
+  const kpis = useLoad(sig => dashboardRepository.kpis({warehouseId, from: period.from, to: period.to}, {signal: sig}), [warehouseId, period.from, period.to, tick]);
+  const areas = [
+    {label: 'Stock and ownership', href: '/in-stock', perm: 'inventory.view'},
+    {label: 'Order performance', href: '/dashboard/sla', perm: 'fulfilment.view'},
+    {label: 'Transfers and variances', href: '/transfer', perm: 'inventory.view'},
+    {label: 'Returns and reasons', href: '/returns/dashboard', perm: 'returns.view'},
+    {label: 'Samples and quarantine', href: '/quality/dashboard', perm: 'quality.view'},
+  ].filter(l => can(l.perm));
   return (
-    <GFPage cfg={REPORTS_FLOW} slug="dashboard" section="Reports Dashboard" sectionSub="Warehouse throughput from stock movements; other KPI views link to their module.">
-      <GFCard title="Report visuals">
-        <div className="grid gap-3 lg:grid-cols-3">
-          <div className={box}>
-            <h4 className="mb-3 text-[0.86rem] font-bold">Warehouse throughput</h4>
-            {can('inventory.view') ? <Throughput /> : <p className="py-8 text-center text-[0.8rem] text-ink-3">Needs inventory.view.</p>}
-          </div>
-          <div className={box}>
-            <h4 className="text-[0.86rem] font-bold">C&amp;F fill rate · OTIF</h4>
-            <div className="grid place-items-center py-10">
-              <ComingSoon />
-              <p className="mt-2 text-center text-[0.72rem] text-ink-3">Fill rate and OTIF exist only in admin metrics.</p>
-            </div>
-          </div>
-          <div className={box}>
-            <h4 className="text-[0.86rem] font-bold">Logistics ETA accuracy</h4>
-            <div className="grid place-items-center py-10">
-              <ComingSoon />
-              <p className="mt-2 text-center text-[0.72rem] text-ink-3">ETA accuracy exists only in admin metrics.</p>
-            </div>
-          </div>
-        </div>
-      </GFCard>
-      <GFCard title="Module analytics">
-        <div className="grid gap-3 md:grid-cols-3">
-          {LINKS.filter(l => can(l.perm)).map(l => (
-            <Link key={l.href} href={l.href} className="group rounded-[18px] border border-line bg-surface p-4 shadow-card transition hover:border-brand">
-              <p className="flex items-center justify-between text-[0.88rem] font-bold">
-                {l.title} <ArrowRight size={14} className="text-brand transition group-hover:translate-x-0.5" />
-              </p>
-              <p className="mt-1 text-[0.74rem] text-ink-2">{l.text}</p>
-            </Link>
-          ))}
-        </div>
-      </GFCard>
-    </GFPage>
+    <ModuleDashboard module="Planning & Reports" title="Planning & Reports" subtitle="Key warehouse numbers, and every export you can download." onRefresh={() => setTick(n => n + 1)}>
+      <Block s={kpis} h="h-36">
+        {k => (
+          <DashKpis
+            items={[
+              {label: 'Stock on hand', value: nf(k.onHand.value), hint: 'Units in the warehouse', icon: 'boxes', tone: 'orange', href: '/reports/inventory'},
+              {label: 'Stock value', value: money(k.stockValue.amount), hint: {SELLING: 'At selling price', MRP: 'At MRP', MIXED: 'Selling price or MRP'}[k.stockValue.basis], icon: 'receipt', tone: 'blue', href: '/in-stock/ownership'},
+              {label: 'New orders', value: nf(k.newOrders.value), hint: `${nf(k.ordersInProcess.value)} in process`, icon: 'cart', tone: 'green', href: '/reports/operational'},
+              {label: 'Ready to dispatch', value: nf(k.dispatchReady.value), hint: 'Waiting for a trip', icon: 'truck', tone: 'amber', href: '/reports/logistics'},
+            ]}
+          />
+        )}
+      </Block>
+      <div className="grid gap-5 lg:grid-cols-[1.6fr_1fr]">
+        <DashPanel title="Units in and out" note="per day">
+          {can('inventory.view') ? <Throughput key={tick} /> : <p className="py-8 text-center text-[0.92rem] text-ink-3">Your role can’t see stock movements.</p>}
+        </DashPanel>
+        <DashPanel title="Analytics by area">
+          <ul className="divide-y divide-line">
+            {areas.map(l => (
+              <li key={l.href}>
+                <Link href={l.href} className="group flex min-h-11 items-center justify-between text-[0.98rem] font-medium hover:text-brand">
+                  {l.label} <ArrowRight size={15} className="text-ink-3 transition group-hover:translate-x-0.5 group-hover:text-brand" />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </DashPanel>
+      </div>
+    </ModuleDashboard>
   );
 }
 

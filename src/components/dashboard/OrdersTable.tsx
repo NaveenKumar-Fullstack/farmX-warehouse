@@ -44,7 +44,7 @@ export function OrdersTable({orders}: {orders: Row[]}) {
           </Td>
           <Td className="text-right font-medium">{timeText(o.eta)}</Td>
           <Td className="text-center">
-            <Link href={`/orders/${o.orderId}`} aria-label={`View ${o.orderNo}`} className="mx-auto grid size-8 place-items-center rounded-lg text-ink-2 hover:bg-muted hover:text-brand">
+            <Link href={`/fulfilment/allocation?order=${o.orderId}`} aria-label={`View ${o.orderNo}`} className="mx-auto grid size-8 place-items-center rounded-lg text-ink-2 hover:bg-muted hover:text-brand">
               <Eye size={17} />
             </Link>
           </Td>

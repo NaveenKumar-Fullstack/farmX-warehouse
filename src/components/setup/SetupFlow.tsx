@@ -387,7 +387,7 @@ function DevicesBody({warehouseId}: {warehouseId: string}) {
   const scales = useLoad(sig => (can('gate.view') ? setupRepository.scales(warehouseId, {signal: sig}) : Promise.resolve(null)), [warehouseId]);
   return (
     <>
-      <GFCard title="Label printers" action={can('labels.manage') ? <SmallBtn href="/qr-label/settings">Print settings</SmallBtn> : null}>
+      <GFCard title="Label printers" action={can('labels.manage') ? <SmallBtn href="/qr-label/print">Print settings</SmallBtn> : null}>
         <Box res={print}>
           {p =>
             p === null ? (
@@ -593,7 +593,7 @@ const CHANNELS: {key: 'push' | 'email' | 'sms'; ch: NotifChannel; label: string}
 ];
 function Toggle({on, disabled, onChange, label}: {on: boolean; disabled?: boolean; onChange: () => void; label: string}) {
   return (
-    <label className={cn('inline-flex items-center', disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
+    <label className={cn('relative inline-flex items-center', disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
       <input type="checkbox" aria-label={label} checked={on} disabled={disabled} onChange={onChange} className="peer sr-only" />
       <span className={cn('grid size-[18px] place-items-center rounded-[5px] border transition peer-focus-visible:ring-2 peer-focus-visible:ring-brand', on ? 'border-brand bg-brand text-white' : 'border-line-strong bg-surface')}>
         {on ? <Check size={12} strokeWidth={3} /> : null}

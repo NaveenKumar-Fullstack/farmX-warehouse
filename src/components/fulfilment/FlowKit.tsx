@@ -45,17 +45,16 @@ export function FlowPage({slug, section, sectionSub, sectionSmall, hero, actions
         <Link href="/fulfilment" className="font-semibold text-brand">
           Order Fulfilment
         </Link>
-        <span className="ml-4">/ {me.label}</span>
-        <span className="ml-auto">{me.code}</span>
+        <span>/ {me.label}</span>
       </div>
       <div className="flex flex-wrap items-start gap-4">
         <div className="min-w-0 flex-1">
           <h1 className="text-[clamp(1.6rem,2.6vw,2rem)] leading-tight font-bold tracking-tight">{me.label}</h1>
-          <p className="mt-1 text-[0.8rem] text-ink-2">Order Fulfilment · {me.code}</p>
+          <p className="mt-1 text-[0.8rem] text-ink-2">Order Fulfilment · Step {i + 1} of {FLOW.length}</p>
         </div>
         {actions}
         <Link href="/fulfilment" className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[0.76rem] font-semibold shadow-card hover:border-brand">
-          Screen Flow <LayoutGrid size={12} />
+          All steps <LayoutGrid size={12} />
         </Link>
       </div>
       {hero}
@@ -72,7 +71,7 @@ export function FlowPage({slug, section, sectionSub, sectionSmall, hero, actions
         </Link>
         <div className="min-w-[120px] flex-1 text-center">
           <p className="text-[0.9rem] font-bold">05 / {i + 1}</p>
-          <p className="text-[0.7rem] text-ink-3">{me.code} · Order Fulfilment</p>
+          <p className="text-[0.7rem] text-ink-3">Order Fulfilment</p>
         </div>
         <Link href={next.href} className={cn(orangeBtn, 'px-6')}>
           Next: {next.label} <ArrowRight size={14} />

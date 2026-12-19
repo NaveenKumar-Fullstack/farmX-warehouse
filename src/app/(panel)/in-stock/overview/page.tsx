@@ -28,12 +28,12 @@ export default function StockOverviewPage() {
       <StockHeader crumb="Stock Overview" title="Stock Overview" badge="W4.01" subtitle="View stock by warehouse and stock status." action={<Button href="/in-stock/all">View all stock</Button>} />
       <StockTabs />
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
-        <StatTile label="On-hand stock" value={v(k?.onHand)} hint="Total physical packs" color="green" />
-        <StatTile label="Available" value={v(k?.available)} hint="Ready for orders" color="green" />
-        <StatTile label="Reserved" value={v(k?.reserved)} hint="Reserved, picked, packed" color="blue" />
-        <StatTile label="QC hold" value={v(k?.qcHold)} hint="Awaiting release" color="orange" />
-        <StatTile label="Damaged" value={v(k?.damaged)} hint="Not sellable" color="red" />
-        <StatTile label="Quarantined" value={v(k?.quarantined)} hint="Blocked stock" color="red" />
+        <StatTile label="On-hand stock" value={v(k?.onHand)} hint="Total physical packs" href="/in-stock/all" color="green" />
+        <StatTile label="Available" value={v(k?.available)} hint="Ready for orders" href="/in-stock/all?status=AVAILABLE" color="green" />
+        <StatTile label="Reserved" value={v(k?.reserved)} hint="Reserved, picked, packed" href="/in-stock/reservations" color="blue" />
+        <StatTile label="QC hold" value={v(k?.qcHold)} hint="Awaiting release" href="/in-stock/all?status=QC_HOLD" color="orange" />
+        <StatTile label="Damaged" value={v(k?.damaged)} hint="Not sellable" href="/in-stock/all?status=DAMAGED" color="red" />
+        <StatTile label="Quarantined" value={v(k?.quarantined)} hint="Blocked stock" href="/quality/quarantine" color="red" />
       </div>
       <div className="flex flex-wrap gap-x-6 gap-y-1 text-[0.84rem] text-ink-2">
         <span>
