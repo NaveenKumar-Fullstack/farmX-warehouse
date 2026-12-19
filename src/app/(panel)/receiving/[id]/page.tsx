@@ -2,10 +2,11 @@
 import Link from 'next/link';
 import {useParams, useRouter} from 'next/navigation';
 import {useState, type ReactNode} from 'react';
-import {Check, Clock3, Download, IndianRupee, MessageSquare, Printer, QrCode, Send, Warehouse} from 'lucide-react';
+import {Check, Clock3, Download, IndianRupee, MapPin, MessageSquare, Printer, QrCode, Send, Warehouse} from 'lucide-react';
 import {useLoad} from '@/api/useOp';
 import {useWrite} from '@/components/dashboard/useWrite';
 import {FormModal} from '@/components/inbound/GateKit';
+import {InboundMap} from '@/components/maps/PanelMaps';
 import {BackLink} from '@/components/receiving/RecvParts';
 import {ApiErrorState, EmptyState, PageSkeleton, Skeleton} from '@/components/ui/ApiStates';
 import {Modal, ModalClose} from '@/components/ui/Modal';
@@ -23,6 +24,7 @@ import {
   type ChargeKind,
   type ReceivingDetail,
 } from '@/repositories/receiving-core.repository';
+import {gateShipmentsRepository} from '@/repositories/gate-shipments.repository';
 import {toast} from '@/store';
 import {useCan} from '@/store/shell';
 
@@ -50,10 +52,11 @@ function Timeline({id}: {id: string}) {
     <>
       {t.next ? <p className="mb-3 rounded-xl bg-orange-soft px-3 py-2 text-[0.84rem] font-semibold break-words text-[#b4430d] dark:text-orange">Next: {t.next.label}</p> : null}
       {t.items.length ? (
-        <ol className="thin-scroll max-h-80 space-y-3 overflow-y-auto border-l border-line pl-4">
-          {t.items.map(x => (
-            <li key={x.id} className="relative min-w-0">
-              <span className={cn('absolute top-1.5 -left-[21px] size-2.5 rounded-full', x.source === 'GATE' ? 'bg-blue' : 'bg-brand')} />
+        <ol className="thin-scroll max-h-80 overflow-y-auto pr-2">
+          {t.items.map((x, i) => (
+            <li key={x.id} className="relative min-w-0 pb-4 pl-6">
+              {i < t.items.length - 1 ? <span aria-hidden className="absolute top-3 -bottom-1.5 left-[5px] w-px bg-line-strong" /> : null}
+              <span className={cn('absolute top-1.5 left-0 size-[11px] rounded-full ring-2 ring-surface', x.source === 'GATE' ? 'bg-blue' : 'bg-brand')} />
               <p className="text-[0.88rem] font-semibold break-words">{x.label}</p>
               <p className="text-[0.78rem] break-words text-ink-2">
                 {fmtDateTime(x.at)} · {x.by?.name ?? (x.by ? 'Staff' : 'System')} · {x.source === 'GATE' ? 'Gate' : 'Receiving'}
@@ -67,6 +70,15 @@ function Timeline({id}: {id: string}) {
       )}
     </>
   );
+}
+
+/** Where the goods came from: the gate shipment of this receiving, when the role may open it. */
+function Route({shipmentId}: {shipmentId: string}) {
+  const res = useLoad(signal => gateShipmentsRepository.get(shipmentId, {signal}), [shipmentId]);
+  if (res.status === 'error') return <ApiErrorState error={res.error} onRetry={res.retry} />;
+  const s = res.data;
+  if (!s) return <Skeleton className="h-[420px]" />;
+  return <InboundMap warehouseId={s.warehouse.id} vendorName={s.vendor.name} source={s.sourceLocation} arrived={s.stage !== 'EXPECTED' && s.stage !== 'CANCELLED'} />;
 }
 
 function Comments({id, closed}: {id: string; closed: boolean}) {
@@ -485,6 +497,11 @@ export default function ReceiptDetailsPage() {
           <Charges id={r.id} open={!posted && !closed} />
         </Card>
       </div>
+      {r.shipmentId && can('gate.view') ? (
+        <Card title="Route to the warehouse" icon={<MapPin size={17} />}>
+          <Route shipmentId={r.shipmentId} />
+        </Card>
+      ) : null}
       <p className="text-[0.8rem] text-ink-2">
         Need the GRN PDF or approval? <Link href={`/inbound/grn/${r.id}`} className="font-semibold text-brand">Open GRN</Link>
       </p>

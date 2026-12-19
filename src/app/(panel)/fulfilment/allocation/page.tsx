@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import {Suspense, useState} from 'react';
+import {Suspense, useMemo, useState} from 'react';
 import {useSearchParams} from 'next/navigation';
 import {useLoad} from '@/api/useOp';
 import {Block, label, nf, timeText} from '@/components/dashboard/useDash';
@@ -8,14 +8,30 @@ import {useWrite} from '@/components/dashboard/useWrite';
 import {FlowCard, FlowPage, PrepaidTag, shipmentHref, StageTag} from '@/components/fulfilment/FlowKit';
 import {Facts, OrderLookup, ReasonDialog, useCanGlobal} from '@/components/fulfilment/FlowScreens';
 import {InvBtn} from '@/components/inventory/InvKit';
+import {LiveMap, type MapPin} from '@/components/maps/LiveMap';
 import {RTable, RTd, Tag} from '@/components/refill/RefillKit';
 import {ComingSoon, PageSkeleton} from '@/components/ui/ApiStates';
+import {toPoint} from '@/lib/maps';
 import {fulfilmentFlowRepository as repo} from '@/repositories/fulfilment-flow.repository';
-import type {AllocationCandidate, Reallocation} from '@/repositories/fulfilment-flow.types';
+import type {AllocationCandidate, AllocationMap, Reallocation} from '@/repositories/fulfilment-flow.types';
 
 const STEP_TONE = {SELECTED: 'green', STANDBY: 'blue', SKIPPED: 'grey', NOT_AVAILABLE: 'grey'} as const;
 const STOCK_TONE = {ALL: 'green', PARTIAL: 'amber', NONE: 'red'} as const;
 const REALLOC_TONE = {PENDING: 'amber', INVENTORY_DONE: 'blue', COMPLETED: 'green', FAILED: 'red', COMPENSATED: 'red'} as const;
+
+/** Eligible warehouses and the customer; the road route starts at the assigned warehouse. */
+function AllocationRoute({m}: {m: AllocationMap}) {
+  const pins = useMemo<MapPin[]>(() => {
+    const at = toPoint(m.delivery.lat, m.delivery.lng);
+    const area = [m.delivery.district, m.delivery.pinCode].filter(Boolean).join(' ');
+    return [
+      ...m.nodes.map<MapPin>(n => ({key: n.warehouseId, kind: n.assigned ? 'warehouse' : 'origin', label: `${n.code} · ${n.name}`, sub: n.assigned ? 'Assigned warehouse' : n.inArea ? 'Covers this PIN' : 'Outside the area', at: toPoint(n.lat, n.lng)})),
+      {key: 'customer', kind: 'stop', label: 'Delivery', sub: area || null, at, address: area || null, rough: true},
+    ];
+  }, [m]);
+  const from = m.nodes.find(n => n.assigned)?.warehouseId;
+  return <LiveMap pins={pins} routeKeys={from ? [from, 'customer'] : []} />;
+}
 
 function Allocation({orderId}: {orderId: string}) {
   const mayMove = useCanGlobal()('fulfilment.reallocate');
@@ -161,7 +177,8 @@ function Allocation({orderId}: {orderId: string}) {
               <p className="mb-2 text-[0.8rem] text-ink-2">
                 Delivery: {m.header ?? '—'} · PIN {m.delivery.pinCode ?? '—'}
               </p>
-              <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              <AllocationRoute m={m} />
+              <ul className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {m.nodes.map(n => (
                   <li key={n.warehouseId} className="rounded-xl border border-line px-3 py-2 text-[0.8rem]">
                     <p className="font-semibold">

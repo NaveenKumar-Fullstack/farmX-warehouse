@@ -9,6 +9,7 @@ import {FieldModal, FlowField, fieldCls} from '@/components/gate/FieldModal';
 import {ChangeVehicle, dtText, EntryStepBar, entryHref, firstError, human, kgText, SelectWarehouse, useEntryParam, useWh} from '@/components/gate/entries/EntryKit';
 import {BackLink, FlowHead, gateCrumbs, KV} from '@/components/inbound/GateKit';
 import {AssetImage} from '@/components/ui/AssetImage';
+import {InboundMap} from '@/components/maps/PanelMaps';
 import {ApiErrorState, ComingSoon, PageSkeleton} from '@/components/ui/ApiStates';
 import {cn} from '@/lib/hooks';
 import {gateEntriesRepository as repo, VEHICLE_TYPES, type Arrival, type EntryInput, type EntryView, type VehicleType} from '@/repositories/gate-entries.repository';
@@ -328,7 +329,6 @@ function EntryDetail({id}: {id: string}) {
             <KV k="Estimated net" v={kgText(e.estimatedNetKg)} />
             <KV k="Load" v={e.load ? `${e.load.units} units · ${kgText(e.load.declaredKg)} declared` : '—'} />
             <KV k="Document capture" v={<ComingSoon label="Processed via OCR · soon" />} />
-            <KV k="Live route" v={e.liveRoute.status === 'NOT_AVAILABLE' ? <ComingSoon /> : '—'} />
           </div>
           {e.block ? (
             <p className="mt-4 rounded-lg bg-red-soft px-3 py-2 text-[0.88rem] text-red">
@@ -395,6 +395,10 @@ function EntryDetail({id}: {id: string}) {
           )}
         </aside>
       </div>
+      <section className="rounded-[22px] border border-line bg-surface p-5 shadow-card sm:p-6">
+        <h3 className="mb-4 text-[1.1rem] font-semibold">Route to the warehouse</h3>
+        <InboundMap warehouseId={e.warehouseId} vendorName={e.origin?.vendorName} source={e.origin?.location ?? null} arrived />
+      </section>
       {modal === 'edit' ? <EditEntry e={e} onClose={() => setModal(null)} onDone={reload} /> : null}
       {modal === 'cancel' || modal === 'turnAway' ? <ReasonModal kind={modal} e={e} onClose={() => setModal(null)} onDone={reload} /> : null}
     </>

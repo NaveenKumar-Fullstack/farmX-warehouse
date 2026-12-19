@@ -215,48 +215,6 @@ export function DamagePhotoArt({kind, className}: {kind: 'carton' | 'blister'; c
   );
 }
 
-/** Street map with the live route (truck → warehouse). */
-export function RouteMapArt({className, cover}: {className?: string; cover?: boolean}) {
-  const streets = Array.from({length: 9}, (_, i) => i);
-  return (
-    <svg viewBox="0 0 560 330" className={className} role="img" aria-label="Live route map" preserveAspectRatio={cover ? "xMidYMid slice" : undefined}>
-      <rect width="560" height="330" fill="#eef0f2" />
-      <g transform="rotate(-28 280 165)" stroke="#fff" strokeWidth="9">
-        {streets.map(i => (
-          <line key={`h${i}`} x1="-200" x2="760" y1={-120 + i * 70} y2={-120 + i * 70} />
-        ))}
-        {streets.map(i => (
-          <line key={`v${i}`} y1="-200" y2="530" x1={-60 + i * 80} x2={-60 + i * 80} />
-        ))}
-      </g>
-      <g transform="rotate(-28 280 165)" stroke="#d9dde2" strokeWidth="1">
-        {Array.from({length: 18}, (_, i) => (
-          <line key={i} x1="-200" x2="760" y1={-85 + i * 35} y2={-85 + i * 35} />
-        ))}
-      </g>
-      <path d="M36 196 l70 -10 l12 60 l-66 14z" fill="#b9dfb4" />
-      <path d="M400 0 C430 120 410 220 470 330" stroke="#fff" strokeWidth="14" fill="none" />
-      <text x="486" y="200" fontSize="22" fontWeight="700" fill="#6b7280" transform="rotate(-40 486 200)">
-        José Ig
-      </text>
-      <path d="M166 118 L234 82 L360 278" stroke="#f59e0b" strokeWidth="5" fill="none" strokeLinejoin="round" />
-      <path d="M166 118 L234 82 L360 278" stroke="#fff" strokeWidth="2" fill="none" strokeDasharray="6 10" className="route-dash" />
-      <g>
-        <circle cx="166" cy="118" r="18" fill="#f59e0b" stroke="#fff" strokeWidth="3" />
-        <rect x="157" y="111" width="18" height="12" rx="2" fill="#fff" />
-        <circle cx="161" cy="125" r="2" fill="#fff" />
-        <circle cx="171" cy="125" r="2" fill="#fff" />
-      </g>
-      <g>
-        <circle cx="360" cy="278" r="20" fill="#ef4444" stroke="#fff" strokeWidth="3" />
-        <path d="M350 280 l10 -9 l10 9 v8 h-6 v-6 h-8 v6 h-6z" fill="#fff" />
-      </g>
-      <rect x="372" y="12" width="30" height="30" rx="6" fill="#3b82f6" />
-      <rect x="379" y="19" width="16" height="13" rx="2" fill="#fff" />
-    </svg>
-  );
-}
-
 /** Feed product thumbnail: grain sack with a bowl of pellets. `tone` tints the sack label. */
 export function ProductArt({className, tone = '#16a34a'}: {className?: string; tone?: string}) {
   return (

@@ -8,6 +8,7 @@ import {Block} from '@/components/dashboard/useDash';
 import {DHeader, DR} from '@/components/dispatch/DispatchKit';
 import {clock, dt, EKV, kg, Notice, num, SHIP_TONE, TripPicker, until, usePoll, words} from '@/components/dispatch/exec/ExecKit';
 import {ShipmentStop, SpeedChart, TCard, TripActions, TripAlerts, TripTimeline} from '@/components/dispatch/exec/TripLive';
+import {TripMap} from '@/components/maps/PanelMaps';
 import {PBtn, PTag} from '@/components/pickpack/PickKit';
 import {ApiErrorState, PageSkeleton} from '@/components/ui/ApiStates';
 import {cn} from '@/lib/hooks';
@@ -123,6 +124,16 @@ function Live({trip, tick, reload}: {trip: TripDetail; tick: number; reload: () 
           </Link>
         </Notice>
       ) : null}
+
+      <TCard>
+        <div className="mb-3 flex items-center gap-2">
+          <MapPin size={16} className="text-brand" />
+          <h2 className="text-[1rem] font-bold">Live map</h2>
+        </div>
+        <Block s={route} h="h-[480px]">
+          {r => <TripMap warehouseId={trip.warehouseId} status={trip.status} stops={r.stops} position={track.data?.position ?? trip.position} trail={r.breadcrumb} vehicleNo={trip.vehicle?.regNo} lastPingAt={track.data?.lastPingAt} className="h-[480px]" />}
+        </Block>
+      </TCard>
 
       {/* Row 1 */}
       <div className="grid gap-5 lg:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,0.9fr)]">

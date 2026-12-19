@@ -11,6 +11,11 @@ export interface MeWarehouse {
   status: string;
   city: string | null;
   stateName: string | null;
+  /** Saved location; missing until the backend that sends it is live. */
+  latitude?: string | null;
+  longitude?: string | null;
+  addressLine?: string | null;
+  pinCode?: string | null;
   /** Permission keys the user holds AT this warehouse (global grants included). */
   permissions: string[];
 }

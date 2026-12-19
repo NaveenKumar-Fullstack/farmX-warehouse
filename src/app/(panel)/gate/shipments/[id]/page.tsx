@@ -1,15 +1,15 @@
 'use client';
 import Link from 'next/link';
-import {useParams, useRouter} from 'next/navigation';
+import {useParams} from 'next/navigation';
 import {useEffect, useRef, useState} from 'react';
-import {AlarmClock, ArrowLeft, ArrowRight, ClipboardCheck, Copy, FileText, Loader2, Locate, Package, Pencil, PlusCircle, Receipt, Search, Trash2, Truck, X} from 'lucide-react';
+import {AlarmClock, ArrowLeft, ArrowRight, ClipboardCheck, Copy, FileText, Loader2, MapPin, Package, Pencil, PlusCircle, Receipt, Search, Trash2, Truck, Warehouse, X} from 'lucide-react';
 import {errorMessage} from '@/api/errors';
 import {useLoad} from '@/api/useOp';
 import {useWrite} from '@/components/dashboard/useWrite';
 import {Chip} from '@/components/dashboard/DashKit';
 import {ShipmentWizard} from '@/components/gate/ShipmentWizard';
-import {RouteMapArt} from '@/components/illustrations/scenes';
-import {ApiErrorState, ComingSoon, PageSkeleton} from '@/components/ui/ApiStates';
+import {InboundMap} from '@/components/maps/PanelMaps';
+import {ApiErrorState, PageSkeleton} from '@/components/ui/ApiStates';
 import {Modal} from '@/components/ui/Modal';
 import {Button} from '@/components/ui/primitives';
 import {cn, fmt} from '@/lib/hooks';
@@ -42,7 +42,6 @@ const inp = 'h-10 w-full rounded-lg border border-line bg-surface px-3 text-[0.9
 
 export default function ShipmentDetailPage() {
   const {id} = useParams<{id: string}>();
-  const router = useRouter();
   const can = useCan();
   const res = useLoad(sig => repo.get(id, {signal: sig}), [id]);
   const lines = useLoad(sig => repo.lines(id, {signal: sig}), [id]);
@@ -264,14 +263,37 @@ export default function ShipmentDetailPage() {
         </p>
       </section>
 
-      <section className="grid gap-5 rounded-2xl border border-line bg-surface card-pad shadow-card lg:grid-cols-[1fr_1.3fr]">
+      <section className="grid gap-5 rounded-2xl border border-line bg-surface card-pad shadow-card lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
         <div>
           <p className="mb-3 font-semibold">Current stage</p>
           <div className="rounded-xl bg-orange-soft/60 px-4 py-3">
             <p className="font-semibold">{s.stageLabel}</p>
             <p className="text-[0.86rem] text-ink-2">{s.stageHint}</p>
           </div>
-          <p className="mt-4 text-[0.86rem] text-ink-2">
+          <ol className="mt-5">
+            <li className="relative flex gap-3 pb-5">
+              <span aria-hidden className="absolute top-9 bottom-0 left-[17px] border-l-2 border-dashed border-line-strong" />
+              <span className="grid size-9 shrink-0 place-items-center rounded-full bg-blue-soft text-blue">
+                <MapPin size={17} />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[0.76rem] text-ink-3">From</span>
+                <span className="block font-semibold break-words">{s.vendor.name ?? '—'}</span>
+                <span className="block text-[0.84rem] break-words text-ink-2">{s.sourceLocation ?? 'No pickup address saved'}</span>
+              </span>
+            </li>
+            <li className="flex gap-3">
+              <span className="grid size-9 shrink-0 place-items-center rounded-full bg-orange-soft text-brand">
+                <Warehouse size={17} />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[0.76rem] text-ink-3">To</span>
+                <span className="block font-semibold break-words">{s.warehouse.name ?? '—'}</span>
+                <span className="block text-[0.84rem] text-ink-2">{s.bay.code ? `Bay ${s.bay.code}` : 'Bay not assigned'}</span>
+              </span>
+            </li>
+          </ol>
+          <p className="mt-5 text-[0.86rem] text-ink-2">
             Created {dateTimeOf(s.createdAt)} · last updated {dateTimeOf(s.updatedAt)}
           </p>
           {s.activeEntryId ? (
@@ -280,18 +302,7 @@ export default function ShipmentDetailPage() {
             </Link>
           ) : null}
         </div>
-        <div className="relative overflow-hidden rounded-2xl border border-line">
-          <RouteMapArt className="block h-full min-h-64 w-full opacity-50" />
-          <button onClick={() => router.back()} aria-label="Back" className="absolute top-3 left-3 grid size-9 place-items-center rounded-full bg-surface shadow-card">
-            <ArrowLeft size={16} />
-          </button>
-          <p className="absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-2 text-[1.3rem] font-semibold text-[#111318]">
-            Live route <ComingSoon />
-          </p>
-          <span aria-hidden className="absolute top-3 right-3 grid size-9 place-items-center rounded-full bg-surface text-ink-3 shadow-card">
-            <Locate size={16} />
-          </span>
-        </div>
+        <InboundMap warehouseId={s.warehouse.id} vendorName={s.vendor.name} source={s.sourceLocation} arrived={s.stage !== 'EXPECTED' && s.stage !== 'CANCELLED'} className="h-[460px]" />
       </section>
 
       {edit ? (

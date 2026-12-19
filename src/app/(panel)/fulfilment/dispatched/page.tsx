@@ -5,8 +5,10 @@ import {Drawer} from '@/components/dashboard/DashKit';
 import {Block, label, nf, timeText, useDashScope} from '@/components/dashboard/useDash';
 import {FlowCard, FlowPage, StageTag} from '@/components/fulfilment/FlowKit';
 import {CountTabs, Facts, RangeSelect, Rows, SearchBox, useList} from '@/components/fulfilment/FlowScreens';
+import {TripMap} from '@/components/maps/PanelMaps';
 import {RTable, RTd, SmallBtn, Tag} from '@/components/refill/RefillKit';
 import {cn} from '@/lib/hooks';
+import {toPoint} from '@/lib/maps';
 import {fulfilmentFlowRepository as repo} from '@/repositories/fulfilment-flow.repository';
 import type {DispatchedFilter, DispatchedRow} from '@/repositories/fulfilment-flow.types';
 
@@ -73,6 +75,7 @@ export default function DispatchedPage() {
 
 function TrackDrawer({row, onClose}: {row: DispatchedRow; onClose: () => void}) {
   const id = row.shipmentId;
+  const {warehouseId} = useDashScope();
   const summary = useLoad(sig => repo.dispatchSummary(id, sig), [id]);
   const info = useLoad(sig => repo.dispatchInfo(id, sig), [id]);
   const track = useLoad(sig => repo.tracking(id, sig), [id]);
@@ -127,6 +130,17 @@ function TrackDrawer({row, onClose}: {row: DispatchedRow; onClose: () => void}) 
                 <p className="mb-2 text-[0.76rem] text-ink-2">
                   {d.corridorName ?? 'No corridor'} · assigned {timeText(d.assignedAt)} · gate out {d.gateOut ? `${timeText(d.gateOut.at)}${d.gateOut.onTime === false ? ' (late)' : ''}` : '—'}
                 </p>
+                {d.routePath.length ? (
+                  <TripMap
+                    warehouseId={warehouseId}
+                    status={track.data?.status ?? row.trip?.status}
+                    stops={d.routePath}
+                    position={toPoint(track.data?.position?.lat, track.data?.position?.lng)}
+                    vehicleNo={row.trip?.vehicle}
+                    lastPingAt={track.data?.lastPingAt}
+                    className="mb-4 h-[400px]"
+                  />
+                ) : null}
                 {d.routePath.length ? (
                   <ol className="space-y-1.5">
                     {d.routePath.map((s, i) => (

@@ -244,6 +244,7 @@ function HeaderSearch({inputRef}: {inputRef: React.RefObject<HTMLInputElement | 
     if (term.length < 2) {
       setHits(null);
       setError(undefined);
+      setBusy(false);
       return;
     }
     const ctrl = new AbortController();

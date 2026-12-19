@@ -242,9 +242,13 @@ export function ReceivingWizard({receivingId, onClose, onDone}: {receivingId: st
                     <span className="grid size-16 place-items-center rounded-2xl bg-muted text-ink-2">
                       <CloudUpload size={32} />
                     </span>
-                    <p className="mt-3 text-[1.05rem] font-semibold">Upload Challan</p>
-                    <p className="mt-1 text-[0.86rem] text-ink-2">Attaching the challan copy and reading it by OCR are not connected yet.</p>
-                    <ComingSoon className="mt-4" label="Upload & OCR coming soon" />
+                    <p className="mt-3 text-[1.05rem] font-semibold">Challan copy</p>
+                    <p className="mt-1 text-[0.86rem] text-ink-2">{detail.gateEntry ? 'The challan photo or PDF is kept with the gate documents of this vehicle.' : 'This receiving has no gate entry, so no challan copy is attached. Type the number instead.'}</p>
+                    {detail.gateEntry ? (
+                      <Link href={`/gate/documents?entry=${encodeURIComponent(detail.gateEntry.id)}`} className="mt-4 inline-flex h-11 items-center rounded-xl border border-line bg-surface px-5 text-[0.88rem] font-semibold shadow-card hover:border-brand hover:text-brand">
+                        Open gate documents
+                      </Link>
+                    ) : null}
                   </div>
                 </div>
                 {detail.challan.no ? (

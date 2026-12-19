@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import {useSearchParams} from 'next/navigation';
-import {Suspense, useRef, useState, type ReactNode} from 'react';
+import {Suspense, useMemo, useRef, useState, type ReactNode} from 'react';
 import {AlertTriangle, Box, Camera, Check, CircleCheck, CircleDollarSign, Clock, Download, FileText, MapPin, Maximize2, PenLine, Phone, Printer, ShieldCheck, Truck, User, X} from 'lucide-react';
 import {useLoad} from '@/api/useOp';
 import {Block, useDashScope} from '@/components/dashboard/useDash';
@@ -11,11 +11,13 @@ import {day, DocButton, dt, ECard, EKV, ETitle, kg, Notice, num, refusal, rupees
 import {PodForm} from '@/components/dispatch/exec/PodForm';
 import {ReasonDialog} from '@/components/fulfilment/FlowScreens';
 import {FlowField, fieldCls} from '@/components/gate/FieldModal';
+import {LiveMap, type MapPin as Pin} from '@/components/maps/LiveMap';
 import {PBtn, PTag, pbtn} from '@/components/pickpack/PickKit';
 import {ApiErrorState, PageSkeleton} from '@/components/ui/ApiStates';
 import {Modal} from '@/components/ui/Modal';
 import {istToday} from '@/lib/dateRange';
 import {cn} from '@/lib/hooks';
+import {toPoint} from '@/lib/maps';
 import {dispatchDocsRepository, type Readiness} from '@/repositories/dispatch-docs.repository';
 import {dispatchExecRepository as repo, type PodExtras, type SettleResolution} from '@/repositories/dispatch-exec.repository';
 import {fulfilmentFlowRepository as flow} from '@/repositories/fulfilment-flow.repository';
@@ -207,6 +209,9 @@ function Detail({id, info, reload}: {id: string; info: DispatchSummary; reload: 
 }
 
 function Evidence({pod, lines}: {pod: Delivered; lines: ShipmentLine[]}) {
+  const lat = pod.location?.lat;
+  const lng = pod.location?.lng;
+  const spot = useMemo<Pin[]>(() => [{key: 'pod', kind: 'done', label: 'Delivered here', sub: 'GPS position at delivery', at: toPoint(lat, lng)}], [lat, lng]);
   const [view, setView] = useState<number | null>(null);
   const photos = pod.photos.flatMap(p => (p.url ? [p.url] : []));
   const shown = view === null ? undefined : photos[view];
@@ -229,18 +234,6 @@ function Evidence({pod, lines}: {pod: Delivered; lines: ShipmentLine[]}) {
             <EKV k="Seals intact" v={pod.seals.intact === null ? '—' : pod.seals.intact ? 'Yes' : 'No'} />
             <EKV k="Seal numbers" v={pod.seals.sealNos.join(', ') || '—'} />
             <EKV k="Recorded by" v={words(pod.deliveredVia)} />
-            <EKV
-              k="Location"
-              v={
-                pod.location ? (
-                  <a href={`https://www.google.com/maps?q=${pod.location.lat},${pod.location.lng}`} target="_blank" rel="noopener noreferrer" className="text-brand hover:underline">
-                    Open on map
-                  </a>
-                ) : (
-                  '—'
-                )
-              }
-            />
           </div>
         </ECard>
         <ECard>
@@ -258,6 +251,13 @@ function Evidence({pod, lines}: {pod: Delivered; lines: ShipmentLine[]}) {
           <p className="mt-2 text-center text-[0.84rem] font-semibold">{pod.receiverName}</p>
         </ECard>
       </div>
+
+      {pod.location ? (
+        <ECard>
+          <ETitle icon={<MapPin size={17} />}>Delivery Location</ETitle>
+          <LiveMap pins={spot} className="mt-3 h-[360px]" />
+        </ECard>
+      ) : null}
 
       <ECard>
         <ETitle icon={<Camera size={17} />} note={`${photos.length} photo${photos.length === 1 ? '' : 's'}`}>

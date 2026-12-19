@@ -9,11 +9,12 @@ import {useWrite} from '@/components/dashboard/useWrite';
 import {BatchCard, DHeader, DR, FlowStepper} from '@/components/dispatch/DispatchKit';
 import {ctl, DriverAnswer, dt, Field, fromLocal, kg, refused, toLocal, TripTag, useWh} from '@/components/dispatch/plan/PlanKit';
 import {TripTable} from '@/components/dispatch/plan/Trips';
+import {TripMap} from '@/components/maps/PanelMaps';
 import {PCard, PKV, pbtn, PTag} from '@/components/pickpack/PickKit';
 import {ApiErrorState, ComingSoon, EmptyState, PageSkeleton, Skeleton} from '@/components/ui/ApiStates';
 import {cn} from '@/lib/hooks';
 import {dispatchOpsRepository as ops, type TripDetail} from '@/repositories/dispatch-ops.repository';
-import {dispatchPlanRepository as plan, type TripRoute, type TripRouteStop} from '@/repositories/dispatch-plan.repository';
+import {dispatchPlanRepository as plan, type TripRoute} from '@/repositories/dispatch-plan.repository';
 import {useCan} from '@/store/shell';
 
 export default function RoutePage() {
@@ -124,17 +125,11 @@ function Plan({t, r, reload}: {t: TripDetail; r: TripRoute; reload: () => void})
   return (
     <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
       <div className="min-w-0 space-y-5">
-        <PCard title="Stop map" icon={<RouteIcon size={17} />} sub="Positions only: straight lines, not roads.">
-          <Plot stops={ordered} crumbs={r.breadcrumb} />
-          <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[0.78rem] text-ink-2">
-            <Legend color="#ff6b1a" text="Stop" />
-            <Legend color="#12b76a" text="Delivered" />
-            <Legend color="#ef4444" text="Failed" />
-            {r.breadcrumb.length ? <Legend color="#3b82f6" text="Vehicle path" /> : null}
-          </div>
+        <PCard title="Route map" icon={<RouteIcon size={17} />} sub={moved ? 'Showing your new order. Save it to keep it.' : undefined}>
+          <TripMap warehouseId={t.warehouseId} status={t.status} stops={ordered} position={t.position} trail={r.breadcrumb} vehicleNo={t.vehicle?.regNo} lastPingAt={t.lastPingAt} className="h-[480px]" />
         </PCard>
         <PCard title="Automatic optimisation" icon={<Sparkles size={17} />} action={<ComingSoon />}>
-          <p className="text-[0.86rem] text-ink-2">Best order, road distance, travel time, tolls, fuel cost and traffic are not available yet. Until then, set the order of the stops by hand.</p>
+          <p className="text-[0.86rem] text-ink-2">Picking the best order automatically, tolls and fuel cost are not available yet. Until then, set the order of the stops by hand.</p>
         </PCard>
       </div>
       <div className="min-w-0 space-y-5">
@@ -201,51 +196,3 @@ function Plan({t, r, reload}: {t: TripDetail; r: TripRoute; reload: () => void})
   );
 }
 
-const Legend = ({color, text}: {color: string; text: string}) => (
-  <span className="inline-flex items-center gap-1.5">
-    <span className="size-2.5 rounded-full" style={{background: color}} /> {text}
-  </span>
-);
-
-/** Stops and GPS path drawn to scale from their coordinates (no map provider is configured). */
-function Plot({stops, crumbs}: {stops: TripRouteStop[]; crumbs: TripRoute['breadcrumb']}) {
-  const pts = stops.flatMap((s, i) => (s.lat === null || s.lng === null ? [] : [{lat: s.lat, lng: s.lng, s, n: i + 1}]));
-  const all = [...pts, ...crumbs];
-  if (all.length === 0) return <EmptyState title="No map positions" body="The stops of this trip have no coordinates." />;
-  const W = 640;
-  const H = 360;
-  const PAD = 36;
-  const lats = all.map(p => p.lat);
-  const k = Math.cos((lats.reduce((a, b) => a + b, 0) / lats.length) * (Math.PI / 180));
-  const xs = all.map(p => p.lng * k);
-  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...lats), Math.max(...lats)];
-  const scale = Math.min((W - 2 * PAD) / Math.max(x1 - x0, 1e-4), (H - 2 * PAD) / Math.max(y1 - y0, 1e-4));
-  const px = (p: {lat: number; lng: number}) => ({x: W / 2 + (p.lng * k - (x0 + x1) / 2) * scale, y: H / 2 - (p.lat - (y0 + y1) / 2) * scale});
-  const line = (l: {lat: number; lng: number}[]) => l.map(p => `${px(p).x.toFixed(1)},${px(p).y.toFixed(1)}`).join(' ');
-  const here = crumbs[crumbs.length - 1];
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full rounded-2xl border border-line bg-muted/50" role="img" aria-label={`${pts.length} stops on a plain map`}>
-      {[1, 2, 3, 4, 5, 6, 7].map(i => (
-        <line key={`v${i}`} x1={(W / 8) * i} x2={(W / 8) * i} y1={0} y2={H} stroke="var(--track)" />
-      ))}
-      {[1, 2, 3, 4].map(i => (
-        <line key={`h${i}`} y1={(H / 5) * i} y2={(H / 5) * i} x1={0} x2={W} stroke="var(--track)" />
-      ))}
-      <polyline points={line(pts)} fill="none" stroke="#ff6b1a" strokeOpacity={0.55} strokeWidth={2.5} strokeDasharray="7 6" />
-      {crumbs.length > 1 ? <polyline points={line(crumbs)} fill="none" stroke="#3b82f6" strokeWidth={3} strokeLinejoin="round" /> : null}
-      {pts.map(p => {
-        const {x, y} = px(p);
-        return (
-          <g key={p.n}>
-            <title>{p.s.name}</title>
-            <circle cx={x} cy={y} r={13} fill={p.s.outcome === 'DELIVERED' ? '#12b76a' : p.s.outcome === 'FAILED' ? '#ef4444' : '#ff6b1a'} stroke="#fff" strokeWidth={2.5} />
-            <text x={x} y={y + 4} textAnchor="middle" fontSize={12} fontWeight={700} fill="#fff">
-              {p.n}
-            </text>
-          </g>
-        );
-      })}
-      {here ? <circle cx={px(here).x} cy={px(here).y} r={8} fill="#3b82f6" stroke="#fff" strokeWidth={3} /> : null}
-    </svg>
-  );
-}
