@@ -14,7 +14,7 @@ import {MOVEMENT_TYPES, movementRepository as M, resolveBatch, type MovementFilt
 import {gridBins, storageRepository} from '@/repositories/storage.repository';
 import {stockRepository as S} from '@/repositories/stock.repository';
 import {toast} from '@/store';
-import {useCan} from '@/store/shell';
+import {ADJUST_REQUEST, useCan} from '@/store/shell';
 
 type Draft = {sku: string; variantId: string; batch: string; type: string; direction: '' | 'in' | 'out'; refNo: string; from: string; to: string; zoneId: string; binId: string};
 const box = 'flex h-11 items-center gap-2 rounded-xl border border-line bg-surface px-3';
@@ -98,7 +98,7 @@ function MovementsPage() {
             <InvBtn onClick={exportCsv} disabled={busy}>
               <Download size={16} /> Export CSV
             </InvBtn>
-            {can('inventory.adjust') ? (
+            {can(ADJUST_REQUEST) ? (
               <InvBtn variant="orange" href="/in-stock/adjustment">
                 <Plus size={16} /> Create Adjustment
               </InvBtn>

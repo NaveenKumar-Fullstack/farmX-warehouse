@@ -80,6 +80,9 @@ export function keysInScope(me: Me | null, warehouse: string): Set<string> {
   return new Set(list.flatMap(w => w.permissions));
 }
 
+/** May ask for a stock adjustment (Super Admin decides it). Fixing an owner still needs inventory.adjust. */
+export const ADJUST_REQUEST = ['inventory.adjust', 'inventory.adjust_request'] as const;
+
 /** `can(key)` / `can([a, b])` (any of) for the warehouse in scope. */
 export function useCan() {
   const me = useShellStore(s => s.me);

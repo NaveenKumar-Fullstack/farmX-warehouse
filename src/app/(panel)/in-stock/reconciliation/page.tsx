@@ -12,7 +12,7 @@ import {Pager} from '@/components/ui/ApiStates';
 import {cn} from '@/lib/hooks';
 import {accountingRepository as A, paise, type MismatchItem} from '@/repositories/accounting.repository';
 import {adjustmentRepository, countRepository as C} from '@/repositories/inventory-count.repository';
-import {useCan} from '@/store/shell';
+import {ADJUST_REQUEST, useCan} from '@/store/shell';
 
 type Seg = '' | MismatchItem['status'];
 const signed = (n: number) => (n > 0 ? `+${nf(n)}` : nf(n));
@@ -223,7 +223,7 @@ export default function ReconciliationDashboard() {
             <InvBtn href="/in-stock/reconciliation/session" className="w-full justify-start">
               <PlayCircle size={16} /> Review sessions
             </InvBtn>
-            {can('inventory.adjust') ? (
+            {can(ADJUST_REQUEST) ? (
               <InvBtn href="/in-stock/adjustment" className="w-full justify-start">
                 <ClipboardCheck size={16} /> Request adjustment
               </InvBtn>
