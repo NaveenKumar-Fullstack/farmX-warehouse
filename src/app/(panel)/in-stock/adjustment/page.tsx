@@ -12,7 +12,7 @@ import {PageSkeleton} from '@/components/ui/primitives';
 import {cn} from '@/lib/hooks';
 import {ADJUSTMENT_REASONS, adjustmentRepository as Adj, countRepository as C, type Adjustment, type AdjustmentReason} from '@/repositories/inventory-count.repository';
 import {stockRepository, type ProductRow, type RecordRow} from '@/repositories/stock.repository';
-import {useCan} from '@/store/shell';
+import {ADJUST_REQUEST, useCan} from '@/store/shell';
 
 const signed = (n: number) => (n > 0 ? `+${nf(n)}` : nf(n));
 const ADJ_TONE: Record<Adjustment['status'], 'purple' | 'green' | 'red'> = {PENDING_APPROVAL: 'purple', APPLIED: 'green', REJECTED: 'red'};
@@ -38,7 +38,7 @@ function AdjustmentPage() {
         title="03.14 Stock Adjustment Request"
         subtitle="Request an inventory adjustment to correct stock quantity. Approval follows the server's tier rules."
       />
-      {can('inventory.adjust') ? <RequestForm countId={countId} lineIds={lineIds} onDone={() => setTick(t => t + 1)} /> : <p className="rounded-xl bg-surface-2 px-4 py-3 text-[0.88rem] text-ink-2">You can view adjustment requests. Requesting one needs the inventory.adjust permission.</p>}
+      {can(ADJUST_REQUEST) ? <RequestForm countId={countId} lineIds={lineIds} onDone={() => setTick(t => t + 1)} /> : <p className="rounded-xl bg-surface-2 px-4 py-3 text-[0.88rem] text-ink-2">You can view adjustment requests. Requesting one needs the inventory.adjust_request permission.</p>}
 
       <InvCard
         title="Adjustment Requests"

@@ -15,7 +15,7 @@ import {movementRepository} from '@/repositories/inventory-batch.repository';
 import {countRepository as C} from '@/repositories/inventory-count.repository';
 import {exceptionRepository, type StockException} from '@/repositories/ledger.repository';
 import {stockRepository, type ProductRow} from '@/repositories/stock.repository';
-import {useCan} from '@/store/shell';
+import {ADJUST_REQUEST, useCan} from '@/store/shell';
 
 const CRUMBS = [{label: 'Inventory Management', href: '/in-stock'}, {label: 'Reconciliation', href: '/in-stock/reconciliation'}, {label: '03.13 Variance Investigation'}];
 const signed = (n: number) => (n > 0 ? `+${nf(n)}` : nf(n));
@@ -115,7 +115,7 @@ function Investigation({variantId, countId}: {variantId: string; countId: string
             <AlertTriangle size={16} /> Raise Issue
           </InvBtn>
         ) : null}
-        {can('inventory.adjust') && countId && variance.data?.count.status === 'VARIANCE' ? (
+        {can(ADJUST_REQUEST) && countId && variance.data?.count.status === 'VARIANCE' ? (
           <InvBtn variant="orange" href={`/in-stock/adjustment?count=${countId}&lines=${vLines.filter(l => l.variance !== 0).map(l => l.id).join(',')}`}>
             Raise adjustment
           </InvBtn>

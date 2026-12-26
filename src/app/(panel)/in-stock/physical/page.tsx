@@ -14,7 +14,7 @@ import {cn} from '@/lib/hooks';
 import {storageRepository} from '@/repositories/storage.repository';
 import {STOCK_STATUSES, stockRepository as S, type Quality, type RecordFilter, type StockStatus} from '@/repositories/stock.repository';
 import {toast} from '@/store';
-import {useCan} from '@/store/shell';
+import {ADJUST_REQUEST, useCan} from '@/store/shell';
 import type {StatusTone} from '@/types';
 
 const PALETTE = ['#ff6a1a', '#2563eb', '#10b981', '#a855f7', '#f59e0b', '#94a3b8'];
@@ -87,7 +87,7 @@ export default function PhysicalStockPage() {
         actions={
           <>
             <InvBtn href="/in-stock/reconciliation">Reconcile with accounting</InvBtn>
-            {can('inventory.adjust') ? (
+            {can(ADJUST_REQUEST) ? (
               <InvBtn variant="orange" href="/in-stock/adjustment">
                 <Plus size={16} /> Add Adjustment
               </InvBtn>
@@ -273,7 +273,7 @@ export default function PhysicalStockPage() {
                               <Link href={recordHref(r.batch.id)} className="block rounded-lg px-3 py-2 hover:bg-muted">
                                 Batch traceability
                               </Link>
-                              {can('inventory.adjust') ? (
+                              {can(ADJUST_REQUEST) ? (
                                 <Link href="/in-stock/adjustment" className="block rounded-lg px-3 py-2 hover:bg-muted">
                                   Adjust stock
                                 </Link>

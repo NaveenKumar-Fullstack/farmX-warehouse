@@ -14,7 +14,7 @@ import {ComingSoon} from '@/components/ui/ApiStates';
 import {PageSkeleton} from '@/components/ui/primitives';
 import {cn} from '@/lib/hooks';
 import {countRepository as C, type Variance, type VarianceLine} from '@/repositories/inventory-count.repository';
-import {useCan} from '@/store/shell';
+import {ADJUST_REQUEST, useCan} from '@/store/shell';
 
 type Kind = 'all' | 'matched' | 'variance' | 'recount';
 const KIND = (l: VarianceLine): Exclude<Kind, 'all'> => (l.variance === 0 ? 'matched' : l.needsRecount ? 'recount' : 'variance');
@@ -94,7 +94,7 @@ function Review({countId}: {countId: string}) {
             <RotateCcw size={16} /> Request recount{sel.size ? ` (${sel.size})` : ''}
           </InvBtn>
         ) : null}
-        {can('inventory.adjust') && c.status === 'VARIANCE' ? (
+        {can(ADJUST_REQUEST) && c.status === 'VARIANCE' ? (
           <InvBtn variant="orange" href={`/in-stock/adjustment?count=${c.id}${sel.size ? `&lines=${[...sel].join(',')}` : ''}`}>
             <FileEdit size={16} /> Raise adjustment
           </InvBtn>

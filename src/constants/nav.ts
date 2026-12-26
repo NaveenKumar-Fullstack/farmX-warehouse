@@ -347,7 +347,7 @@ export const NAV_ACCESS: Record<string, NavAccess> = {
   '/in-stock/accounting': {perm: ['inventory.view', 'accounting.verify', 'accounting.post']},
   '/in-stock/batch': {perm: INV},
   '/in-stock/movements': {perm: INV},
-  '/in-stock/reconciliation': {perm: ['inventory.adjust', 'counts.manage', 'inventory.adjust_major']},
+  '/in-stock/reconciliation': {perm: ['inventory.adjust', 'inventory.adjust_request', 'counts.manage', 'inventory.adjust_major']},
   '/in-stock/locations': {perm: INV, module: 'storage'},
   '/in-stock/cycle-count': {perm: ['counts.manage', 'counts.count']},
   // Refill

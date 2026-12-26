@@ -16,7 +16,7 @@ import {cn} from '@/lib/hooks';
 import {gridBins, storageRepository} from '@/repositories/storage.repository';
 import {OWNER_LABEL, OWNER_TYPES, STOCK_STATUSES, stockRepository as S, type OwnerType, type RecordFilter, type RecordRow, type StockStatus, type Trend} from '@/repositories/stock.repository';
 import {toast} from '@/store';
-import {useCan} from '@/store/shell';
+import {ADJUST_REQUEST, useCan} from '@/store/shell';
 import type {StatusTone} from '@/types';
 
 const OWN_TONE: Record<OwnerType, StatusTone> = {FARMX: 'orange', SOR: 'purple', JIT: 'blue'};
@@ -542,7 +542,7 @@ export default function StockOverviewPage() {
                               <Link href={recordHref(r.batch.id)} className="block rounded-lg px-3 py-2 hover:bg-muted">
                                 Batch traceability
                               </Link>
-                              {can('inventory.adjust') ? (
+                              {can(ADJUST_REQUEST) ? (
                                 <Link href="/in-stock/adjustment" className="block rounded-lg px-3 py-2 hover:bg-muted">
                                   Adjust stock
                                 </Link>
